@@ -60,13 +60,9 @@ func (t skillTool) Execute(ctx context.Context, call llm.ToolCall) upagent.ToolR
 	return upagent.ToolResult{Content: body + t.skill.ResourceNote(t.def.Function.Name)}
 }
 
-// BindShell implements [kit.ShellBinder]: it returns a copy of the tool
-// whose dynamic-context directives execute via r instead of the default
-// [dyncontext.ShellRunner]. The coding agent binds a runner over its
-// own bash tool so directives pass the same per-command approval,
-// allowlist, and subagent grant gates as a model-issued bash call. Value
-// receiver: the receiver is left untouched, so a discovered tool shared
-// between agents binds independently for each.
+// BindShell implements [kit.ShellBinder]: a copy of the tool whose
+// directives run through r, the host's bash, under its gates. Value
+// receiver: a tool shared between agents binds independently for each.
 func (t skillTool) BindShell(r dyncontext.Runner) upagent.Tool {
 	t.runner = r
 	return t

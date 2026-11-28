@@ -149,3 +149,30 @@ func TestGate_ApprovalCoversOneCallOnly(t *testing.T) {
 		t.Error("an approval must not cover another tool")
 	}
 }
+
+// TestGate_Overlay: an overlay's policies are its own; the mode, the
+// person asked and what was allowed always are the session's.
+func TestGate_Overlay(t *testing.T) {
+	g := New()
+	g.Register("read", func(string) Check { return Check{Skip: true} })
+	a := &answers{next: []Decision{AllowAlways}}
+	g.SetAsker(a.ask)
+	o := g.Overlay()
+	o.Register("write", func(string) Check { return Check{Preview: func() string { return "the diff" }} })
+	g.SetMode(Approve)
+	if o.Mode() != Approve {
+		t.Error("a mode set on the session must reach the overlay")
+	}
+	if res := call(t, o, "1", "read", "{}"); res.Block || len(a.seen) != 0 {
+		t.Errorf("the overlay lost the session's read policy: %+v, asked %d", res, len(a.seen))
+	}
+	if res := call(t, o, "2", "write", "{}"); res.Block || len(a.seen) != 1 || a.seen[0].Preview != "the diff" {
+		t.Errorf("overlay write: %+v, asked %+v", res, a.seen)
+	}
+	if res := call(t, g, "3", "write", "{}"); res.Block || len(a.seen) != 1 {
+		t.Errorf("an always given in the overlay must hold for the session: %+v, asked %d", res, len(a.seen))
+	}
+	if !g.Approved(tc("3", "write", "{}")) {
+		t.Error("the session's approval of its call must be recorded")
+	}
+}

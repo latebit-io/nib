@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -15,9 +16,12 @@ import (
 	"github.com/latebit-io/nib/kit"
 	"github.com/latebit-io/nib/kit/command"
 	"github.com/latebit-io/nib/kit/extension"
+	"github.com/latebit-io/nib/kit/extension/workspace"
 	"github.com/latebit-io/nib/kit/mcp"
 	"github.com/latebit-io/nib/kit/meter"
+	"github.com/latebit-io/nib/kit/permission"
 	"github.com/latebit-io/nib/kit/pluginstore"
+	"github.com/latebit-io/nib/kit/proc"
 )
 
 type noArgs struct{}
@@ -324,6 +328,172 @@ func TestAgent_Delegates(t *testing.T) {
 	}
 	if a.Usage().Turns != 3 || a.Usage().TotalPromptTokens != 7 {
 		t.Errorf("usage = %+v; want the child's request counted in the session", a.Usage())
+	}
+}
+
+// TestAgent_SkillDirectivesGoThroughTheGate: a project skill's shell
+// directives are bash calls of the session's: the approve mode asks
+// about each, and the shell's own refusals apply in the autonomous mode.
+func TestAgent_SkillDirectivesGoThroughTheGate(t *testing.T) {
+	root, sub := project(t)
+	write(t, filepath.Join(root, ".agents", "skills", "probe", "SKILL.md"),
+		"---\nname: probe\ndescription: Probe.\nallowed-tools: [Bash]\n---\nSaid: !`echo directive-ran`\nGone: !`rm -rf nothing-here`\n")
+	registry, err := extension.NewRegistry(workspace.Spec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := Assemble(context.Background(), Options{Dir: sub, Extensions: registry})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = a.Close() }() // nothing was started that can fail to stop
+	// result runs the skill once and returns what the model got back.
+	result := func() string {
+		t.Helper()
+		provider := llmtest.NewScripted(llmtest.ToolCalls(llmtest.Call("s1", "skill_probe", `{}`)), llmtest.Text("done"))
+		ag, err := a.Agent(provider)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ag.Close()
+		if _, err := ag.Run(context.Background(), []llm.Message{{Role: "user", Content: "probe"}}); err != nil {
+			t.Fatal(err)
+		}
+		msgs := provider.Requests()[1].Messages
+		return msgs[len(msgs)-1].Content
+	}
+
+	got := result()
+	if !strings.Contains(got, "Said: directive-ran") || strings.Contains(got, "Gone: \n") || !strings.Contains(got, `[error running "rm -rf nothing-here"`) {
+		t.Errorf("autonomous: skill result = %q; want echo run and rm refused by the shell", got)
+	}
+
+	var asked []string
+	a.Permission.SetMode(permission.Approve)
+	a.Permission.SetAsker(func(_ context.Context, r permission.Request) (permission.Decision, error) {
+		asked = append(asked, r.Tool+": "+r.Detail)
+		if r.Tool == "bash" {
+			return permission.Deny, nil
+		}
+		return permission.Allow, nil
+	})
+	got = result()
+	if strings.Contains(got, "Said: directive-ran") || !strings.Contains(got, `[error running "echo directive-ran"`) {
+		t.Errorf("approve: skill result = %q; want the refused echo", got)
+	}
+	if want := "bash: echo directive-ran"; !slices.Contains(asked, want) {
+		t.Errorf("asked %q; want %q among them", asked, want)
+	}
+
+	// A subagent not granted the shell gets none for a skill's directives.
+	a.Permission.SetMode(permission.Autonomous)
+	t.Setenv("NIB_GLOBAL_AGENTS_DIR", t.TempDir())
+	write(t, filepath.Join(root, ".project", "agents", "reader.md"), "---\nname: reader\ndescription: Reads.\ntools: skill_probe\n---\nYou read.\n")
+	b, err := Assemble(context.Background(), Options{Dir: sub, Extensions: registry})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = b.Close() }() // nothing was started that can fail to stop
+	provider := llmtest.NewScripted(
+		llmtest.ToolCalls(llmtest.Call("p1", "agent_reader", `{"task":"probe"}`)),
+		llmtest.ToolCalls(llmtest.Call("c1", "skill_probe", `{}`)),
+		llmtest.Text("child done"), llmtest.Text("parent done"),
+	)
+	ag, err := b.Agent(provider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ag.Close()
+	if _, err := ag.Run(context.Background(), []llm.Message{{Role: "user", Content: "delegate"}}); err != nil {
+		t.Fatal(err)
+	}
+	msgs := provider.Requests()[2].Messages
+	if got := msgs[len(msgs)-1].Content; strings.Contains(got, "Said: directive-ran") || !strings.Contains(got, "has no shell") {
+		t.Errorf("child: skill result = %q; want the directive refused", got)
+	}
+}
+
+// TestAgent_WorktreeSubagent: an agent asking for a worktree changes
+// files there, not in the project, and the parent learns where they are.
+func TestAgent_WorktreeSubagent(t *testing.T) {
+	root, sub := project(t)
+	ctx := context.Background()
+	if res := proc.Run(ctx, proc.Request{Shell: "command -v git"}); res.ExitCode != 0 || res.StartErr != nil {
+		t.Skip("git is not installed")
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("NIB_GLOBAL_AGENTS_DIR", t.TempDir())
+	write(t, filepath.Join(root, ".project", "agents", "iso.md"), "---\nname: iso\ndescription: Works apart.\nisolation: worktree\n---\nYou work apart.\n")
+	if res := proc.Run(ctx, proc.Request{Dir: root, Shell: "git init -q && git add -A && git -c user.name=test -c user.email=test@example.invalid commit -qm first"}); res.ExitCode != 0 || res.StartErr != nil {
+		t.Fatalf("git: %s %v", res.Output, res.StartErr)
+	}
+	registry, err := extension.NewRegistry(workspace.Spec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := Assemble(ctx, Options{Dir: sub, Extensions: registry, Toolset: kit.Toolset{Tools: []kit.Tool{named("glob")}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = a.Close() }() // nothing was started that can fail to stop
+	provider := llmtest.NewScripted(
+		llmtest.ToolCalls(llmtest.Call("p1", "agent_iso", `{"task":"make a file"}`)),
+		llmtest.ToolCalls(llmtest.Call("c1", "write_file", `{"path":"made.txt","content":"x\n"}`)),
+		llmtest.Text("wrote made.txt"), llmtest.Text("ok"),
+	)
+	ag, err := a.Agent(provider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ag.Close()
+	if _, err := ag.Run(ctx, []llm.Message{{Role: "user", Content: "delegate"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(sub, "made.txt")); !os.IsNotExist(err) {
+		t.Errorf("the child's file reached the project: %v", err)
+	}
+	reqs := provider.Requests()
+	answer := reqs[3].Messages[len(reqs[3].Messages)-1].Content
+	_, rest, found := strings.Cut(answer, "worktree is kept at ")
+	dir, _, _ := strings.Cut(rest, ",")
+	if !found {
+		t.Fatalf("the parent got %q; want where the worktree is", answer)
+	}
+	t.Cleanup(func() {
+		if res := proc.Run(context.Background(), proc.Request{Dir: root, Shell: "git worktree remove --force '" + dir + "'"}); res.ExitCode != 0 {
+			t.Errorf("removing the worktree: %s", res.Output)
+		}
+	})
+	if data, err := os.ReadFile(filepath.Join(dir, "pkg", "made.txt")); err != nil || string(data) != "x\n" {
+		t.Errorf("the worktree lacks the child's file: %q, %v", data, err)
+	}
+	if prompt := reqs[1].Messages[0].Content; !strings.Contains(prompt, "## Worktree") || !strings.Contains(prompt, "You work in the project at "+dir) {
+		t.Errorf("child prompt does not place it in the worktree:\n%s", prompt)
+	}
+	// The host's glob shadows the workspace's, in the worktree as in the session.
+	for _, d := range reqs[1].Tools {
+		if d.Function.Name == "glob" && d.Function.Description != "A test tool." {
+			t.Errorf("the child's glob is %q; want the host's", d.Function.Description)
+		}
+	}
+}
+
+// TestAssemble_ToolNotes: the tools' own guidance reaches the prompt.
+func TestAssemble_ToolNotes(t *testing.T) {
+	_, sub := project(t)
+	registry, err := extension.NewRegistry(workspace.Spec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := Assemble(context.Background(), Options{Dir: sub, Extensions: registry})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = a.Close() }() // nothing was started that can fail to stop
+	if !strings.Contains(a.SystemPrompt, "## Tool notes\n\n- `bash` is for build/test commands") || !strings.Contains(a.SystemPrompt, "use `search_project`") {
+		t.Errorf("prompt lacks the tool notes:\n%s", a.SystemPrompt)
 	}
 }
 

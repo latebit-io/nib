@@ -92,6 +92,19 @@ func CommandOf(arguments string) string {
 	return args.Command
 }
 
+// Name is the tool's name.
+const Name = "bash"
+
+// ArgsOf returns the raw arguments of a call that runs command, as
+// Execute reads them: the counterpart of [CommandOf].
+func ArgsOf(command string) string {
+	data, err := json.Marshal(bashArgs{Command: command})
+	if err != nil {
+		panic(err) // a struct of one string always encodes
+	}
+	return string(data)
+}
+
 // New creates a [Tool] rooted at the given project directory.
 func New(projectRoot string, opts ...Option) *Tool {
 	t := &Tool{projectRoot: projectRoot}
@@ -112,7 +125,7 @@ func (t *Tool) Definition() llm.ToolDef {
 	return llm.ToolDef{
 		Type: "function",
 		Function: llm.FunctionDef{
-			Name: "bash",
+			Name: Name,
 			Description: "Execute a shell command in the project directory. " +
 				"Use this to verify edits compile (go build ./...), run tests (go test ./...), " +
 				"check formatting, or explore the project. " +

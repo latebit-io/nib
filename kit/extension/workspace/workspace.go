@@ -44,9 +44,9 @@ func build(_ context.Context, env extension.Env) (extension.Extension, error) {
 		// The shell still refuses risky commands by itself; an approval
 		// for one call lifts that for the call, and nothing else does.
 		shellOptions = append(shellOptions, bash.ApprovedBy(gate.Approved))
-		gate.Register("bash", shellPolicy)
-		gate.Register("write_file", pathPolicy)
-		gate.Register("edit_file", pathPolicy)
+		gate.Register(bash.Name, shellPolicy)
+		gate.Register("write_file", changePolicy(ft.PreviewWrite))
+		gate.Register("edit_file", changePolicy(ft.PreviewEdit))
 		for _, reader := range []string{"read_file", "glob", "list_dir", "search_project"} {
 			gate.Register(reader, permission.Unasked)
 		}
@@ -78,9 +78,11 @@ func shellPolicy(args string) permission.Check {
 	return permission.Check{Detail: command, Reason: class.Reason(), Scope: command}
 }
 
-// pathPolicy shows the path of a file change. Allowing it always
-// covers the tool, not the one file.
-func pathPolicy(args string) permission.Check {
-	// Arguments that do not parse are still asked about, without a path.
-	return permission.Check{Detail: files.PathOf(args)}
+// changePolicy shows the path of a file change and, through preview,
+// what it would change. Allowing it always covers the tool, not the file.
+func changePolicy(preview func(args string) string) permission.Policy {
+	return func(args string) permission.Check {
+		// Arguments that do not parse are still asked about, without a path.
+		return permission.Check{Detail: files.PathOf(args), Preview: func() string { return preview(args) }}
+	}
 }

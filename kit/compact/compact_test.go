@@ -36,7 +36,7 @@ func transform(t *testing.T, h func(context.Context, []llm.Message) ([]llm.Messa
 func TestHooks_CutsWhatWasAlreadySent(t *testing.T) {
 	big := strings.Repeat("é", 5000)
 	msgs := run([]string{"read_file"}, big, "small", big)
-	h := Hooks(nil).TransformContext
+	h := New(nil).Hooks().TransformContext
 	out := transform(t, h, msgs)
 
 	if len(out[3].Content) > capBytes || !strings.Contains(out[3].Content, "[truncated: 10000 original bytes") || !utf8.ValidString(out[3].Content) {
@@ -68,7 +68,7 @@ func TestHooks_ReducesOlderOutputOnceTheHistoryIsLong(t *testing.T) {
 		bodies[i] = big
 	}
 	msgs := run([]string{"read_file"}, bodies...)
-	h := Hooks(nil).TransformContext
+	h := New(nil).Hooks().TransformContext
 	out := transform(t, h, msgs)
 
 	if !strings.HasPrefix(out[3].Content, "[6000 bytes of output removed") {
@@ -107,11 +107,31 @@ func TestHooks_ExemptTools(t *testing.T) {
 		bodies[i] = big
 	}
 	msgs := run([]string{"skill_notes", "read_file"}, bodies...)
-	out := transform(t, Hooks(func(tool string) bool { return strings.HasPrefix(tool, "skill_") }).TransformContext, msgs)
+	out := transform(t, New(func(tool string) bool { return strings.HasPrefix(tool, "skill_") }).Hooks().TransformContext, msgs)
 	if out[3].Content != big {
 		t.Error("the exempt tool's result was touched")
 	}
 	if out[5].Content == big {
 		t.Error("the other tool's old result must still be trimmed")
+	}
+}
+
+// TestNow: asked, the next request reduces what was sent to a line
+// however short the history, and the mark stays where it moved.
+func TestNow(t *testing.T) {
+	body := strings.Repeat("x", stubMinBytes+1)
+	msgs := append(run([]string{"read_file"}, body, body), llm.Message{Role: "assistant", Content: "done"})
+	trim := New(nil)
+	h := trim.Hooks().TransformContext
+	if out := transform(t, h, msgs); out[3].Content != body {
+		t.Fatalf("a short history must not be reduced unasked: %q", out[3].Content)
+	}
+	trim.Now()
+	out := transform(t, h, msgs)
+	if !strings.Contains(out[3].Content, "removed to save context") || !strings.Contains(out[5].Content, "removed to save context") {
+		t.Errorf("after Now: %q, %q; want both results reduced", out[3].Content, out[5].Content)
+	}
+	if again := transform(t, h, msgs); again[5].Content != out[5].Content {
+		t.Error("the mark must stay where Now moved it")
 	}
 }

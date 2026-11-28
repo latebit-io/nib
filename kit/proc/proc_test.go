@@ -2,6 +2,7 @@ package proc
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -314,5 +315,17 @@ func TestRunDirRespected(t *testing.T) {
 	if !strings.HasSuffix(strings.TrimSpace(res.Output), strings.TrimPrefix(dir, "/private")) &&
 		!strings.HasSuffix(strings.TrimSpace(res.Output), dir) {
 		t.Errorf("pwd = %q, expected suffix %q", res.Output, dir)
+	}
+}
+
+// TestExec_NoShell: arguments reach the program as they are, never
+// parsed by a shell.
+func TestExec_NoShell(t *testing.T) {
+	res := Exec(context.Background(), Command{Name: "echo", Args: []string{"a; echo b", "$HOME"}})
+	if res.StartErr != nil || res.ExitCode != 0 || res.Output != "a; echo b $HOME\n" {
+		t.Errorf("Exec = %+v; want the arguments printed literally", res)
+	}
+	if res := Exec(context.Background(), Command{}); !errors.Is(res.StartErr, ErrEmptyCommand) {
+		t.Errorf("empty command: %+v", res)
 	}
 }

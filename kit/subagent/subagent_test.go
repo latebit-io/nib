@@ -16,6 +16,7 @@ import (
 	"github.com/latebit-io/nib/ai/llmtest"
 	"github.com/latebit-io/nib/kit"
 	"github.com/latebit-io/nib/kit/agentdef"
+	"github.com/latebit-io/nib/kit/dyncontext"
 	"github.com/latebit-io/nib/kit/skill"
 	"github.com/latebit-io/nib/kit/tools/files"
 )
@@ -125,6 +126,79 @@ func TestRefusedDefinitions(t *testing.T) {
 	}
 	if res := tools[0].Execute(context.Background(), call(`{"task":"x"}`)); !res.IsError || !strings.Contains(res.Content, "huge-model") {
 		t.Errorf("result = %+v", res)
+	}
+}
+
+// directed is a skill-like tool that runs a command through its shell.
+type directed struct{ runner dyncontext.Runner }
+
+func (d directed) Definition() llm.ToolDef {
+	return llm.ToolDef{Type: "function", Function: llm.FunctionDef{Name: "skill_probe"}}
+}
+
+func (d directed) Execute(ctx context.Context, _ llm.ToolCall) agent.ToolResult {
+	out, err := d.runner.Run(ctx, "echo hi")
+	if err != nil {
+		return agent.ToolResult{Content: err.Error(), IsError: true}
+	}
+	return agent.ToolResult{Content: out}
+}
+
+func (d directed) BindShell(r dyncontext.Runner) kit.Tool { d.runner = r; return d }
+
+// runnerFunc is a dyncontext.Runner from a function.
+type runnerFunc func(context.Context, string) (string, error)
+
+func (f runnerFunc) Run(ctx context.Context, cmd string) (string, error) { return f(ctx, cmd) }
+
+// TestGrants_ScopedSkillTakesTheChildShell: a skill granted by argument
+// still runs its directives through the child's shell, which a child
+// without bash does not have.
+func TestGrants_ScopedSkillTakesTheChildShell(t *testing.T) {
+	var stopped []string
+	provider := llmtest.NewScripted(llmtest.ToolCalls(llmtest.Call("1", "skill_probe", `{"path":"x"}`)), llmtest.Text("done"))
+	skill := directed{runner: runnerFunc(func(context.Context, string) (string, error) { return "the default shell ran", nil })}
+	tools, errs := AgentTools([]agentdef.Definition{{Name: "reader", Description: "x", AllowedTools: []string{"skill_probe(x)"}}},
+		host(provider, []kit.Tool{skill}, &stopped))
+	if len(errs) != 0 {
+		t.Fatal(errs)
+	}
+	if res := tools[0].Execute(context.Background(), call(`{"task":"probe"}`)); res.IsError {
+		t.Fatalf("result = %+v", res)
+	}
+	got := provider.Requests()[1].Messages
+	if out := got[len(got)-1].Content; strings.Contains(out, "default shell") || !strings.Contains(out, "has no shell") {
+		t.Errorf("the skill's directive got %q; want it refused for want of a shell", out)
+	}
+}
+
+// TestWorktreeAgent: an agent asking for a worktree runs on the host the
+// session makes for it, and the answer says what became of the worktree,
+// even when the child fails.
+func TestWorktreeAgent(t *testing.T) {
+	var calls, stopped []string
+	provider := llmtest.NewScripted(llmtest.ToolCalls(llmtest.Call("1", "write_file", `{"path":"x"}`)), llmtest.Text("changed x"))
+	base := host(provider, []kit.Tool{tool("read_file", &calls)}, &stopped)
+	finished := 0
+	base.Worktree = func(_ context.Context, name string) (Host, func() string, error) {
+		h := host(provider, []kit.Tool{tool("write_file", &calls)}, &stopped)
+		h.Prompt = func(persona string) string { return persona + "\n\nin the worktree of " + name }
+		return h, func() string { finished++; return "kept at /tmp/wt" }, nil
+	}
+	tools, errs := AgentTools([]agentdef.Definition{{Name: "iso", Description: "x", SystemPrompt: "You change.", Isolation: agentdef.IsolationWorktree}}, base)
+	if len(errs) != 0 || len(tools) != 1 {
+		t.Fatalf("tools %d, errs %v", len(tools), errs)
+	}
+	res := tools[0].Execute(context.Background(), call(`{"task":"change x"}`))
+	if res.IsError || res.Content != "changed x\n\nkept at /tmp/wt" || finished != 1 {
+		t.Errorf("result = %+v, finished %d", res, finished)
+	}
+	if got := provider.Requests()[0].Messages[0].Content; got != "You change.\n\nin the worktree of iso" || strings.Join(calls, "|") != "write_file x" {
+		t.Errorf("child prompt %q, calls %v; want the worktree host's", got, calls)
+	}
+	res = tools[0].Execute(context.Background(), call(`{"task":"again"}`)) // the script is spent: the child fails
+	if !res.IsError || !strings.HasSuffix(res.Content, "kept at /tmp/wt") || finished != 2 {
+		t.Errorf("failed child: %+v, finished %d", res, finished)
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -21,6 +22,7 @@ import (
 	"github.com/latebit-io/nib/kit/contextfile"
 	"github.com/latebit-io/nib/kit/elicit"
 	"github.com/latebit-io/nib/kit/extension"
+	"github.com/latebit-io/nib/kit/internal/toolshell"
 	"github.com/latebit-io/nib/kit/mcp"
 	"github.com/latebit-io/nib/kit/memory"
 	"github.com/latebit-io/nib/kit/meter"
@@ -106,10 +108,11 @@ type Assembly struct {
 	running  map[string]extension.Extension // the extensions that are on, by name
 
 	// What a switch leaves alone.
-	meter     *meter.Provider // between the agent and its model
-	machinery kit.Toolset     // the run machinery's hooks; they run first
-	base      kit.Toolset     // the host's tools and the memory tools
-	prompt    string          // the host's prompt
+	meter     *meter.Provider  // between the agent and its model
+	machinery kit.Toolset      // the run machinery's hooks; they run first
+	trimmer   *compact.Trimmer // the session's, in machinery; nil when trimming is off
+	base      kit.Toolset      // the host's tools and the memory tools
+	prompt    string           // the host's prompt
 	skills    skill.Result
 	plugins   installed
 	started   string // what SessionStart hooks added for the model
@@ -166,8 +169,9 @@ func Assemble(ctx context.Context, opts Options) (*Assembly, error) {
 		}})
 	}
 
-	a.machinery = machinery(a.meter, gate, opts.Limits)
 	a.limits = opts.Limits
+	a.trimmer = a.newTrimmer()
+	a.machinery = machinery(a.meter, gate, a.trimmer)
 
 	if opts.Plugins != nil {
 		a.plugins = installed{active: opts.Plugins.ActivePlugins()}
@@ -224,17 +228,34 @@ func (a *Assembly) connect(ctx context.Context, opts Options) {
 	a.Warnings = append(a.Warnings, slices.Concat(a.session.Warnings, a.remote.Warnings)...)
 }
 
-// machinery returns the hooks every run goes through: output
-// trimming, truncation recovery and the permission gate. The budget
-// needs no hook: the meter refuses the request itself.
-func machinery(limit llm.OutputCapEscalator, gate *permission.Gate, limits Limits) kit.Toolset {
+// machinery returns the hooks every run goes through: output trimming
+// (unless trim is nil), truncation recovery and the permission gate. The
+// budget needs no hook: the meter refuses the request itself.
+func machinery(limit llm.OutputCapEscalator, gate *permission.Gate, trim *compact.Trimmer) kit.Toolset {
 	sets := []kit.Toolset{{Hooks: truncation.Hooks(limit)}, {Hooks: gate.Hooks()}}
-	if !limits.NoTrimming {
-		// A skill's instructions arrive as a tool result and must stay whole.
-		skillTool := func(tool string) bool { return strings.HasPrefix(tool, skill.ToolNamePrefix) }
-		sets = append(sets, kit.Toolset{Hooks: compact.Hooks(skillTool)})
+	if trim != nil {
+		sets = append(sets, kit.Toolset{Hooks: trim.Hooks()})
 	}
 	return kit.Merge(sets...)
+}
+
+// newTrimmer returns a fresh output trimmer, or nil when trimming is off.
+func (a *Assembly) newTrimmer() *compact.Trimmer {
+	if a.limits.NoTrimming {
+		return nil
+	}
+	// A skill's instructions arrive as a tool result and must stay whole.
+	return compact.New(func(tool string) bool { return strings.HasPrefix(tool, skill.ToolNamePrefix) })
+}
+
+// Compact has the next request send the session's older tool output as
+// a line each, freeing context. It reports false when trimming is off.
+func (a *Assembly) Compact() bool {
+	if a.trimmer == nil {
+		return false
+	}
+	a.trimmer.Now()
+	return true
 }
 
 // Switch turns extensions on and off to match switches, then rebuilds
@@ -263,9 +284,7 @@ func (a *Assembly) Switch(ctx context.Context, switches extension.Switches) (cha
 		if want[name] {
 			continue
 		}
-		if ext.Close != nil {
-			a.warn(ext.Close())
-		}
+		a.warn(closeExtensions([]extension.Extension{ext}))
 		delete(a.running, name)
 		changed = true
 	}
@@ -279,37 +298,65 @@ func (a *Assembly) compose() {
 	sets := []kit.Toolset{a.machinery, {Hooks: a.Hooks.Hooks()}, a.base}
 	prompt := []string{a.prompt}
 	rows := describe(a.base, "")
-	for _, state := range a.Extensions() {
-		desc := state.Description
-		if !state.On {
+	var on []childExtension
+	at := len(a.base.Tools) // where the next extension's tools start in a child's
+	for _, spec := range a.registry.Specs() {
+		ext, running := a.running[spec.Name]
+		desc := spec.Description
+		if !running {
 			desc = "(off) " + desc
 		}
-		rows = append(rows, kit.Plugin{Kind: kit.KindExtension, Name: state.Name, Description: desc})
-		if ext, on := a.running[state.Name]; on {
+		rows = append(rows, kit.Plugin{Kind: kit.KindExtension, Name: spec.Name, Description: desc})
+		if running {
+			on = append(on, childExtension{spec: spec, prompt: ext.Prompt, from: at, to: at + len(ext.Toolset.Tools)})
+			at += len(ext.Toolset.Tools)
 			sets = append(sets, ext.Toolset)
 			prompt = append(prompt, ext.Prompt)
-			rows = append(rows, describe(ext.Toolset, "extension:"+state.Name)...)
+			rows = append(rows, describe(ext.Toolset, "extension:"+spec.Name)...)
 		}
 	}
 	sets = append(sets, kit.Toolset{Tools: a.skills.Tools},
 		kit.Toolset{Tools: a.session.Tools(), Commands: a.session.Commands()}, kit.Toolset{Tools: a.remote.Tools()})
-	prompt = append(prompt, contextfile.Prompt(a.files), a.session.Prompt())
+	rest := []string{contextfile.Prompt(a.files), a.session.Prompt()}
 
-	join := func(parts []string) string {
-		return strings.Join(slices.DeleteFunc(slices.Clone(parts), func(s string) bool { return s == "" }), "\n\n")
-	}
 	// A subagent gets the session's tools, hooks and project text: not the
 	// run machinery, which keeps state per run, nor the delegation tools.
 	shared := kit.Merge(sets[1:]...)
-	a.child.Store(&child{tools: shared.Tools, hooks: shared.Hooks, prompt: join(prompt[1:])})
+	rest = append(rest, toolNotes(shared.Tools))
+	prompt = append(prompt, rest...)
+	a.child.Store(&child{tools: shared.Tools, hooks: shared.Hooks, extensions: on, rest: rest})
 	if a.started != "" {
 		prompt = append(prompt, "## Session start\n\n"+a.started)
 	}
 	sets = append(sets, kit.Toolset{Tools: a.delegates})
 	a.Toolset = kit.Merge(sets...)
-	a.SystemPrompt = join(prompt)
+	// A skill's directives run as bash calls, through the gate and the hooks.
+	a.Toolset.Tools = toolshell.Bind(a.Toolset.Tools, a.Toolset.Hooks)
+	a.SystemPrompt = joinParts(prompt)
 	a.Plugins = slices.Concat(rows, a.plugins.manifest(), a.agentRows, contextfile.Plugins(a.Root, a.files),
 		skill.Plugins(a.skills), mcp.Plugins(a.servers, a.session), a2a.Plugins(a.remote))
+}
+
+// joinParts joins the prompt parts that are not empty.
+func joinParts(parts []string) string {
+	return strings.Join(slices.DeleteFunc(slices.Clone(parts), func(s string) bool { return s == "" }), "\n\n")
+}
+
+// toolNotes is the prompt section of the tools' own guidance, in tool
+// order, or "" when none has any.
+func toolNotes(tools []kit.Tool) string {
+	var notes []string
+	for _, t := range tools {
+		for _, n := range kit.ToolPromptGuidelines(t) {
+			if !slices.Contains(notes, n) {
+				notes = append(notes, n)
+			}
+		}
+	}
+	if len(notes) == 0 {
+		return ""
+	}
+	return "## Tool notes\n\n- " + strings.Join(notes, "\n- ")
 }
 
 // describe returns the manifest rows for a toolset's tools and slash
@@ -424,13 +471,8 @@ func (a *Assembly) StartSession(ctx context.Context, source string) {
 
 // Close releases every block. A second call does nothing.
 func (a *Assembly) Close() error {
-	var errs []error
-	for name, ext := range a.running {
-		if ext.Close != nil {
-			errs = append(errs, ext.Close())
-		}
-		delete(a.running, name)
-	}
+	errs := []error{closeExtensions(slices.Collect(maps.Values(a.running)))}
+	clear(a.running)
 	errs = append(errs, a.session.Close())
 	a.session = nil
 	errs = append(errs, a.remote.Close())

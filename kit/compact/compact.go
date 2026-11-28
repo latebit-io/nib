@@ -27,25 +27,37 @@ const (
 	stubMinBytes = 200
 )
 
-// Hooks returns the hook that trims tool output before each request.
-// exempt names tools whose results are never touched, such as an
-// activated skill's instructions; nil exempts none.
-func Hooks(exempt func(tool string) bool) kit.Hooks {
-	t := &trimmer{exempt: exempt}
-	return kit.Hooks{TransformContext: t.transform}
-}
-
-// trimmer holds how far the conversation has been reduced. The mark
-// moves only when the history is too long again, so most requests send
-// earlier messages unchanged and a provider's prompt cache stays valid.
-type trimmer struct {
+// Trimmer holds how far the conversation has been reduced. The mark
+// moves only when the history is too long again, or when asked, so most
+// requests send earlier messages unchanged and a prompt cache stays valid.
+type Trimmer struct {
 	exempt func(tool string) bool
 
 	mu      sync.Mutex
-	reduced int // messages before this index have their results reduced
+	reduced int  // messages before this index have their results reduced
+	now     bool // the next request moves the mark, however long the history
 }
 
-func (t *trimmer) transform(_ context.Context, msgs []llm.Message) ([]llm.Message, error) {
+// New returns a Trimmer. exempt names tools whose results are never
+// touched, such as an activated skill's instructions; nil exempts none.
+func New(exempt func(tool string) bool) *Trimmer {
+	return &Trimmer{exempt: exempt}
+}
+
+// Hooks returns the hook that trims tool output before each request.
+func (t *Trimmer) Hooks() kit.Hooks {
+	return kit.Hooks{TransformContext: t.transform}
+}
+
+// Now has the next request reduce every result sent so far to a line,
+// as a long conversation does by itself.
+func (t *Trimmer) Now() {
+	t.mu.Lock()
+	t.now = true
+	t.mu.Unlock()
+}
+
+func (t *Trimmer) transform(_ context.Context, msgs []llm.Message) ([]llm.Message, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.reduced > len(msgs) {
@@ -55,11 +67,12 @@ func (t *trimmer) transform(_ context.Context, msgs []llm.Message) ([]llm.Messag
 	// They go whole, once: cutting them later rewrites nothing a cache holds.
 	seen := lastAssistant(msgs)
 	out := t.apply(msgs, seen)
-	if t.reduced < seen && llm.EstimateMessageTokens(out, nil).History >= threshold {
-		slog.Info("compact: reducing older tool output", "messages", seen, "before", t.reduced)
+	if t.reduced < seen && (t.now || llm.EstimateMessageTokens(out, nil).History >= threshold) {
+		slog.Info("compact: reducing older tool output", "messages", seen, "before", t.reduced, "asked", t.now)
 		t.reduced = seen
 		out = t.apply(msgs, seen)
 	}
+	t.now = false
 	return out, nil
 }
 
@@ -76,7 +89,7 @@ func lastAssistant(msgs []llm.Message) int {
 // apply returns msgs with the tool results before seen trimmed: those
 // before the mark to a line, the rest to a head. msgs is not modified,
 // and is returned as is when nothing changes.
-func (t *trimmer) apply(msgs []llm.Message, seen int) []llm.Message {
+func (t *Trimmer) apply(msgs []llm.Message, seen int) []llm.Message {
 	var out []llm.Message
 	for i, m := range msgs[:seen] {
 		if m.Role != "tool" {

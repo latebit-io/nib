@@ -23,23 +23,9 @@ const (
 	maxRunTail   = 8 << 10  // last 8 KiB kept when output exceeds the cap
 )
 
-// ShellRunner executes commands via `sh -c`, supporting real shell
-// syntax (quotes, pipes, redirects). It is only ever reached after a
-// command clears the [toolperm.Matcher] gate. It is the default runner
-// for skill tools; an agent with a shell gate replaces it with a runner
-// over its own bash tool (kit.ShellBinder), so in nib-code directives
-// pass per-command approval as well.
-//
-// Execution goes through [proc.Run], which runs the command in its own
-// process group with a SIGKILL cancel and pipe-drain grace so a child
-// holding stdout cannot defeat the timeout.
-//
-// CAVEAT: matcher globs match the whole command string, so a broad grant
-// like `Bash(git *)` also matches a chained `git x; rm -rf y` because the
-// `*` spans the separator. Tighter per-command parsing (argv-level gating
-// that blocks shell chaining) is future hardening; today the agent's
-// bash gate (approval, or the plugin trust vouch where a consumer wires
-// no gate) is the backstop. Construct via [NewShellRunner].
+// ShellRunner runs a command the skill's grants allow with `sh -c`, in its
+// own process group and killed at the timeout ([proc.Run]). An agent with a
+// shell gate replaces it with its bash tool (kit.ShellBinder). See [NewShellRunner].
 type ShellRunner struct {
 	timeout time.Duration
 }

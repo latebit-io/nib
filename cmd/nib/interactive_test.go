@@ -147,6 +147,7 @@ func TestExtensionCommand_SwitchesTools(t *testing.T) {
 	tm.say("/ext", "off  workspace")
 	tm.say("/model", "Model:")
 	tm.say("/usage", "2 requests")
+	tm.say("/compact", "Older tool output goes as one line each")
 	tm.quit()
 
 	reqs := provider.Requests()

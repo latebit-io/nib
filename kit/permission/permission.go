@@ -5,6 +5,7 @@ package permission
 
 import (
 	"context"
+	"maps"
 	"strings"
 	"sync"
 
@@ -47,6 +48,10 @@ type Check struct {
 	// Scope names what [AllowAlways] covers. Calls with the same tool
 	// and scope are not asked about again. Empty means this tool, always.
 	Scope string
+	// Preview returns what the call would change, such as a diff, shown
+	// in lines under the question. Called only when the person is asked.
+	// Optional.
+	Preview func() string
 }
 
 // Policy inspects a call's raw JSON arguments.
@@ -63,6 +68,8 @@ type Request struct {
 	Detail string
 	// Reason says why the call is risky, when it is.
 	Reason string
+	// Preview is what the call would change, when its policy shows it.
+	Preview string
 }
 
 // Asker puts a request to the person and returns the answer. It is a
@@ -79,29 +86,45 @@ const (
 	maxDetail = 200
 )
 
-// Gate applies the mode to every tool call. One Gate serves a session.
-// What the person allows is remembered for the session only: a list
-// kept in the project could be planted by the repository itself.
+// Gate applies the mode to every tool call. A session's gates share the
+// mode, who is asked and what was allowed (kept for the session only: a
+// list in the project could be planted by it); each has its own policies.
 type Gate struct {
+	s *session
+
+	mu       sync.Mutex // guards policies
+	policies map[string]Policy
+}
+
+// session is what the gates of one session share.
+type session struct {
 	mu       sync.Mutex
 	mode     Mode
 	asker    Asker
-	policies map[string]Policy
 	always   map[string]bool  // tool + "\x00" + scope
 	approved map[string]grant // calls the person allowed, by ID, until they end
 }
 
 // New returns a Gate in the autonomous mode, with nobody to ask yet.
 func New() *Gate {
-	return &Gate{policies: map[string]Policy{}, always: map[string]bool{}, approved: map[string]grant{}}
+	return &Gate{s: &session{always: map[string]bool{}, approved: map[string]grant{}}, policies: map[string]Policy{}}
+}
+
+// Overlay returns a gate for tools of their own, such as a subagent's in
+// a worktree: its policies start as a copy of g's and stay apart; mode,
+// asker and "always" answers are g's session's, for both alike.
+func (g *Gate) Overlay() *Gate {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return &Gate{s: g.s, policies: maps.Clone(g.policies)}
 }
 
 // SetAsker sets who is asked in the approve mode. Without one, every
 // call that would be asked about is refused.
 func (g *Gate) SetAsker(a Asker) {
-	g.mu.Lock()
-	g.asker = a
-	g.mu.Unlock()
+	g.s.mu.Lock()
+	g.s.asker = a
+	g.s.mu.Unlock()
 }
 
 // Register sets the policy for a tool, replacing an earlier one. A
@@ -114,16 +137,16 @@ func (g *Gate) Register(tool string, p Policy) {
 
 // SetMode switches the mode. It applies from the next tool call.
 func (g *Gate) SetMode(m Mode) {
-	g.mu.Lock()
-	g.mode = m
-	g.mu.Unlock()
+	g.s.mu.Lock()
+	g.s.mode = m
+	g.s.mu.Unlock()
 }
 
 // Mode returns the current mode.
 func (g *Gate) Mode() Mode {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.mode
+	g.s.mu.Lock()
+	defer g.s.mu.Unlock()
+	return g.s.mode
 }
 
 // grant is what one approval covers: the tool and its exact arguments.
@@ -135,10 +158,10 @@ type grant struct {
 // same ID, same tool, same arguments, while it runs. A tool with a
 // refusal of its own lifts it for such a call and no other.
 func (g *Gate) Approved(c llm.ToolCall) bool {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	allowed, ok := g.approved[c.ID]
-	delete(g.approved, c.ID)
+	g.s.mu.Lock()
+	defer g.s.mu.Unlock()
+	allowed, ok := g.s.approved[c.ID]
+	delete(g.s.approved, c.ID)
 	return ok && allowed == grant{tool: c.Function.Name, args: c.Function.Arguments}
 }
 
@@ -149,28 +172,29 @@ func (g *Gate) Hooks() kit.Hooks {
 }
 
 func (g *Gate) after(_ context.Context, c kit.AfterToolCallInput) (kit.AfterToolCallResult, error) {
-	g.mu.Lock()
-	delete(g.approved, c.CallID)
-	g.mu.Unlock()
+	g.s.mu.Lock()
+	delete(g.s.approved, c.CallID)
+	g.s.mu.Unlock()
 	return kit.AfterToolCallResult{}, nil
 }
 
 func (g *Gate) before(ctx context.Context, c kit.BeforeToolCallInput) (kit.BeforeToolCallResult, error) {
-	g.mu.Lock()
-	mode, policy, asker := g.mode, g.policies[c.Name], g.asker
-	g.mu.Unlock()
+	mode, asker := g.Mode(), g.asker()
 	if mode == Autonomous {
 		return kit.BeforeToolCallResult{}, nil
 	}
+	g.mu.Lock()
+	policy := g.policies[c.Name]
+	g.mu.Unlock()
 	// A tool nobody described may do anything, so it is asked about.
 	check := Check{Detail: preview(c.Args)}
 	if policy != nil {
 		check = policy(c.Args)
 	}
 	key := c.Name + "\x00" + check.Scope
-	g.mu.Lock()
-	known := g.always[key]
-	g.mu.Unlock()
+	g.s.mu.Lock()
+	known := g.s.always[key]
+	g.s.mu.Unlock()
 	switch {
 	case check.Skip:
 		return kit.BeforeToolCallResult{}, nil
@@ -179,15 +203,19 @@ func (g *Gate) before(ctx context.Context, c kit.BeforeToolCallInput) (kit.Befor
 	case asker == nil:
 		return kit.BeforeToolCallResult{Block: true, Reason: nobody}, nil
 	}
-	decision, err := asker(ctx, Request{Tool: c.Name, Detail: check.Detail, Reason: check.Reason})
+	req := Request{Tool: c.Name, Detail: check.Detail, Reason: check.Reason}
+	if check.Preview != nil {
+		req.Preview = check.Preview()
+	}
+	decision, err := asker(ctx, req)
 	if err != nil {
 		return kit.BeforeToolCallResult{}, err
 	}
 	switch decision {
 	case AllowAlways:
-		g.mu.Lock()
-		g.always[key] = true
-		g.mu.Unlock()
+		g.s.mu.Lock()
+		g.s.always[key] = true
+		g.s.mu.Unlock()
 		return g.allow(c), nil
 	case Allow:
 		return g.allow(c), nil
@@ -195,11 +223,18 @@ func (g *Gate) before(ctx context.Context, c kit.BeforeToolCallInput) (kit.Befor
 	return kit.BeforeToolCallResult{Block: true, Reason: rejected}, nil
 }
 
+// asker returns who is asked now.
+func (g *Gate) asker() Asker {
+	g.s.mu.Lock()
+	defer g.s.mu.Unlock()
+	return g.s.asker
+}
+
 // allow lets the call run and records the approval for [Gate.Approved].
 func (g *Gate) allow(c kit.BeforeToolCallInput) kit.BeforeToolCallResult {
-	g.mu.Lock()
-	g.approved[c.CallID] = grant{tool: c.Name, args: c.Args}
-	g.mu.Unlock()
+	g.s.mu.Lock()
+	g.s.approved[c.CallID] = grant{tool: c.Name, args: c.Args}
+	g.s.mu.Unlock()
 	return kit.BeforeToolCallResult{}
 }
 

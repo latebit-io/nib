@@ -1,24 +1,6 @@
-// Package proc runs external processes with the defensive defaults the
-// agent loop needs: a process group so child processes are reaped on
-// timeout, a SIGKILL cancel hook for context cancellation, a grace
-// period for pipe drainage, and a [HeadTailWriter] that bounds memory
-// for high-volume output.
-//
-// The package is the shared process-running substrate for kit consumers
-// that invoke external commands with timeouts (today: kit/dyncontext's
-// ShellRunner and the coding smoke runner) and must not block forever on
-// a child that holds a stdout pipe; the patterns here have been hardened
-// against `go run .` and similar fork-and-exit shells.
-//
-// # Shell-only by design
-//
-// [Run] always invokes the command via `sh -c <Request.Shell>` — there
-// is no argv mode. Callers are shell-by-design: smoke commands
-// frequently chain build-and-launch with `&&`. Sanitisation belongs at
-// the caller's trust boundary, not in this helper. If a future caller
-// ever needs argv-style execution, add a separate API; do not add a
-// mode flag that would let untrusted input slip through this entry
-// point with shell semantics still implied.
+// Package proc runs processes so a child cannot hang the caller: its own
+// process group, killed on timeout or cancel, and bounded output. [Run]
+// takes a shell command; [Exec] a program and arguments, never parsed.
 package proc
 
 import (
@@ -130,7 +112,32 @@ func Run(ctx context.Context, req Request) Result {
 	if req.Shell == "" {
 		return Result{StartErr: ErrEmptyCommand}
 	}
+	return run(ctx, req, "sh", "-c", req.Shell)
+}
 
+// Command is a program run without a shell by [Exec].
+type Command struct {
+	// Name is the program, looked up in PATH; Args are its arguments,
+	// passed as they are. Empty Name yields [ErrEmptyCommand].
+	Name string
+	Args []string
+	// Dir, Timeout and Env are as in [Request].
+	Dir     string
+	Timeout time.Duration
+	Env     []string
+}
+
+// Exec runs c with the same process group, cancel, grace period and
+// bounded output as [Run], but no shell: no argument is ever parsed.
+func Exec(ctx context.Context, c Command) Result {
+	if c.Name == "" {
+		return Result{StartErr: ErrEmptyCommand}
+	}
+	return run(ctx, Request{Dir: c.Dir, Timeout: c.Timeout, Env: c.Env}, c.Name, c.Args...)
+}
+
+// run starts name with args under req's settings and captures its output.
+func run(ctx context.Context, req Request, name string, args ...string) Result {
 	timeout := req.Timeout
 	if timeout <= 0 {
 		timeout = DefaultTimeout
@@ -139,7 +146,7 @@ func Run(ctx context.Context, req Request) Result {
 	cmdCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(cmdCtx, "sh", "-c", req.Shell)
+	cmd := exec.CommandContext(cmdCtx, name, args...)
 	cmd.Dir = req.Dir
 	if req.Env != nil {
 		cmd.Env = req.Env

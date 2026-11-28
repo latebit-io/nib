@@ -5,7 +5,9 @@ package mcpadapter
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -31,13 +33,35 @@ func New(client *mcp.Client) *Adapter {
 	return &Adapter{client: client}
 }
 
-// Fetch retrieves a document by path.
+// Fetch retrieves a document by path. It asks for the whole body: newer
+// servers otherwise answer a large document with an outline and a repeat
+// fetch with a notice, and a caller would publish either back as the body.
 func (a *Adapter) Fetch(ctx context.Context, p string) (memory.Document, error) {
-	r, err := a.client.CallToolResult(ctx, "mark_fetch", map[string]any{"url": p})
+	r, err := a.client.CallToolResult(ctx, "mark_fetch", map[string]any{"url": p, "force": true})
 	if err != nil {
 		return memory.Document{}, fmt.Errorf("memory: mark_fetch: %w", err)
 	}
-	return parseDocument(p, r)
+	doc, err := parseDocument(p, r)
+	doc.Body = unfence(doc.Body)
+	return doc, err
+}
+
+// docFence is the line newer servers open a document's body with, to
+// mark it as data; the same name closes it.
+var docFence = regexp.MustCompile(`^<(doc-[0-9a-f]+)>\n`)
+
+// unfence returns the document inside a server's <doc-…> fence, or body
+// itself when it has none (an older server).
+func unfence(body string) string {
+	m := docFence.FindStringSubmatch(body)
+	if m == nil {
+		return body
+	}
+	end := strings.LastIndex(body, "</"+m[1]+">")
+	if end < 0 {
+		return body
+	}
+	return body[len(m[0]):end]
 }
 
 // Publish creates or updates a document with optimistic concurrency.
@@ -87,6 +111,18 @@ func (a *Adapter) List(ctx context.Context, dir string) ([]string, error) {
 	return extractLinks(dir, body), nil
 }
 
+// maxReason caps the server's explanation carried in an error.
+const maxReason = 500
+
+// oneLine is text on one line, cut to limit runes.
+func oneLine(text string, limit int) string {
+	text = strings.Join(strings.Fields(text), " ")
+	if r := []rune(text); len(r) > limit {
+		text = string(r[:limit]) + "…"
+	}
+	return text
+}
+
 // parseDocument turns a CallToolResult into a Document or a sentinel error.
 // It handles both handler-reported errors (IsError == true) and protocol-level
 // failures surfaced through the "status:" header.
@@ -99,6 +135,11 @@ func parseDocument(p string, r mcp.ToolResult) (memory.Document, error) {
 		return memory.Document{}, err
 	}
 	if err := statusError(p, meta); err != nil {
+		// A refused write says why in its body, which the caller needs to
+		// act on: a near-duplicate names the document to update instead.
+		if reason := oneLine(body, maxReason); reason != "" && errors.Is(err, memory.ErrServer) {
+			err = fmt.Errorf("%w: %s", err, reason)
+		}
 		return memory.Document{}, err
 	}
 	version, verr := parseVersion(meta["version"])
@@ -113,12 +154,13 @@ func parseDocument(p string, r mcp.ToolResult) (memory.Document, error) {
 	}, nil
 }
 
-// statusError maps the response "status:" header to a [memory] sentinel
-// error. "ok" and "created" yield nil; every other value (including a
-// missing header) is an error so no caller treats a failure body as data.
+// statusError maps the status word to a [memory] sentinel: only ok,
+// created and appended succeed, so a failure body is never data. Newer
+// servers follow the word with more ("created v3 (was v2)").
 func statusError(p string, meta map[string]string) error {
-	switch meta["status"] {
-	case "ok", "created":
+	status, _, _ := strings.Cut(meta["status"], " ")
+	switch status {
+	case "ok", "created", "appended":
 		return nil
 	case "not-found":
 		return fmt.Errorf("%w: %s", memory.ErrNotFound, p)

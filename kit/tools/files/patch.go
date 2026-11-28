@@ -240,8 +240,12 @@ func (t *Tools) planPatch(input string) ([]planned, error) {
 			if p == "" {
 				continue
 			}
-			// By the path it reaches: f.txt and ./f.txt are one file.
-			key, err := t.rel(p)
+			// By the file a write reaches: f.txt, ./f.txt and a link to it are one.
+			rel, err := t.rel(p)
+			if err != nil {
+				return nil, err
+			}
+			key, _, err := t.target(rel)
 			if err != nil {
 				return nil, err
 			}

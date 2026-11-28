@@ -176,3 +176,24 @@ func TestPatch_EdgeCases(t *testing.T) {
 		t.Error("a file was written")
 	}
 }
+
+// TestPatch_LinkedNameIsTheSameFile: a link and its target in one patch
+// are one file named twice.
+func TestPatch_LinkedNameIsTheSameFile(t *testing.T) {
+	root, _ := workspace(t)
+	if err := os.WriteFile(filepath.Join(root, "pkg", "f.txt"), []byte("A\nB\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("f.txt", filepath.Join(root, "pkg", "alias.txt")); err != nil {
+		t.Fatal(err)
+	}
+	ft, err := New(root, filepath.Join(root, "pkg"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ft.Close() }() // nothing buffered
+	patch := "*** Begin Patch\n*** Update File: f.txt\n-A\n+A1\n*** Update File: alias.txt\n-B\n+B1\n*** End Patch"
+	if _, err := ft.planPatch(patch); err == nil || !strings.Contains(err.Error(), "twice") {
+		t.Errorf("a link and its target: %v; want them refused as one file", err)
+	}
+}

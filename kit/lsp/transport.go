@@ -320,11 +320,15 @@ func (c *conn) readMessage() ([]byte, error) {
 // deliver hands a response to its caller.
 func (c *conn) deliver(m message) {
 	id, err := strconv.Atoi(string(m.ID))
+	if err != nil { // not one of ours (a null id, say): no call of ours is dropped for it
+		slog.Debug("lsp: a response nobody waits for", "id", string(m.ID))
+		return
+	}
 	c.mu.Lock()
 	ch, ok := c.pending[id]
 	delete(c.pending, id)
 	c.mu.Unlock()
-	if err != nil || !ok {
+	if !ok {
 		slog.Debug("lsp: a response nobody waits for", "id", string(m.ID))
 		return
 	}

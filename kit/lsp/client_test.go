@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -15,7 +16,7 @@ func idle(t *testing.T, c *Client, language string, room int) *session {
 	t.Helper()
 	s := &session{ready: make(chan struct{}), conf: Server{Language: language},
 		conn: &conn{outbox: make(chan []byte, room), closed: make(chan struct{})},
-		docs: map[string]*document{}, diags: map[string][]diagnostic{}, diagsFor: map[string]int{}, pub: make(chan struct{})}
+		docs: map[string]*document{}, diags: map[string][]diagnostic{}, diagsFor: map[string]int{}, last: map[string]int{}, pub: make(chan struct{})}
 	close(s.ready)
 	c.running[language] = s
 	return s
@@ -140,5 +141,53 @@ func TestClient_StartCancelled(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("Close waited for a server that never started")
+	}
+}
+
+// TestSession_VersionsOnlyGrow: a file closed and opened again gets a new
+// version, so a wait for the old text cannot take the new one's report.
+func TestSession_VersionsOnlyGrow(t *testing.T) {
+	c := New(t.TempDir(), []Server{{Language: "x", Extensions: []string{".x"}}})
+	s := idle(t, c, "x", 10)
+	path := filepath.Join(c.root, "a.x")
+	if err := c.Sync(t.Context(), path, "A"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Drop(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Sync(t.Context(), path, "B"); err != nil {
+		t.Fatal(err)
+	}
+	if v := s.docs[fileURI(path)].version; v != 2 {
+		t.Errorf("version after a reopen = %d; want 2", v)
+	}
+}
+
+// TestSession_NoOpenPastTheLimit: when room cannot be made, no file is
+// opened past maxOpen.
+func TestSession_NoOpenPastTheLimit(t *testing.T) {
+	c := New(t.TempDir(), []Server{{Language: "x", Extensions: []string{".x"}}})
+	s := idle(t, c, "x", maxOpen)
+	for i := range maxOpen {
+		if err := c.Sync(t.Context(), filepath.Join(c.root, strconv.Itoa(i)+".x"), "x"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.conn.outbox = make(chan []byte, 1) // room for one notice: the close, not the open after it
+	if err := c.Sync(t.Context(), filepath.Join(c.root, "new.x"), "x"); err == nil {
+		t.Error("an open with no room made must fail")
+	}
+	if len(s.docs) > maxOpen {
+		t.Errorf("%d documents open; want at most %d", len(s.docs), maxOpen)
+	}
+}
+
+// TestConn_NullIDKeepsCalls: a response with a null id drops no call.
+func TestConn_NullIDKeepsCalls(t *testing.T) {
+	c := &conn{pending: map[int]chan reply{0: make(chan reply, 1)}}
+	c.deliver(message{ID: json.RawMessage("null")})
+	if _, ok := c.pending[0]; !ok {
+		t.Error("the call with id 0 was dropped")
 	}
 }

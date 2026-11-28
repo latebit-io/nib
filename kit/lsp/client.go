@@ -101,6 +101,7 @@ type session struct {
 	used     []string             // open URIs, least recently used first
 	diags    map[string][]diagnostic
 	diagsFor map[string]int // the version each URI's diagnostics are for
+	last     map[string]int // the last version each URI had, kept past a close
 	pub      chan struct{}  // closed and replaced at each publish
 }
 
@@ -158,7 +159,7 @@ func (c *Client) session(ctx context.Context, path string) (*session, error) {
 
 // start runs the server and completes the handshake.
 func (s *session) start(stop context.Context, root string) (err error) {
-	s.docs, s.diags, s.diagsFor, s.pub = map[string]*document{}, map[string][]diagnostic{}, map[string]int{}, make(chan struct{})
+	s.docs, s.diags, s.diagsFor, s.last, s.pub = map[string]*document{}, map[string][]diagnostic{}, map[string]int{}, map[string]int{}, make(chan struct{})
 	s.stderr = proc.NewHeadTailWriter(0, 0)
 	s.cmd = exec.Command(s.conf.Command, s.conf.Args...)
 	s.cmd.Dir, s.cmd.Stderr = root, s.stderr
@@ -331,36 +332,38 @@ func (c *Client) open(ctx context.Context, path, text string) (*session, int, er
 	return s, v, err
 }
 
-// sync, with s.mu held, opens or changes path to text and closes the least
-// recently used past maxOpen. State changes only once a notice is queued,
-// so a send that failed is tried again by the next sync.
+// sync, with s.mu held, opens or changes path to text, closing the least
+// recently used first so no more than maxOpen are open. State changes only
+// once a notice is queued, so a send that failed is tried again later.
 func (s *session) sync(path, text string) (int, error) {
 	uri := fileURI(path)
+	// Versions only grow, past a close too: a wait for one text must not
+	// take the diagnostics of another opened since under the same number.
+	next := s.last[uri] + 1
 	switch d := s.docs[uri]; {
 	case d == nil:
+		// Room first: a file opened past the limit would stay past it.
+		for len(s.used) >= maxOpen {
+			if err := s.closeDoc(s.used[0]); err != nil {
+				return 0, err
+			}
+		}
 		if err := s.conn.notifyServer("textDocument/didOpen", map[string]any{
-			"textDocument": map[string]any{"uri": uri, "languageId": languageID(s.conf, path), "version": 1, "text": text},
+			"textDocument": map[string]any{"uri": uri, "languageId": languageID(s.conf, path), "version": next, "text": text},
 		}); err != nil {
 			return 0, err
 		}
-		s.docs[uri] = &document{version: 1, text: text}
+		s.docs[uri], s.last[uri] = &document{version: next, text: text}, next
 	case d.text != text:
-		next := d.version + 1
 		if err := s.conn.notifyServer("textDocument/didChange", map[string]any{
 			"textDocument":   map[string]any{"uri": uri, "version": next},
 			"contentChanges": []map[string]string{{"text": text}},
 		}); err != nil {
 			return 0, err
 		}
-		d.version, d.text = next, text
+		d.version, d.text, s.last[uri] = next, text, next
 	}
 	s.used = append(slices.DeleteFunc(s.used, func(u string) bool { return u == uri }), uri)
-	for len(s.used) > maxOpen {
-		if err := s.closeDoc(s.used[0]); err != nil {
-			slog.Debug("lsp: close", "err", err)
-			break // closed by a later sync
-		}
-	}
 	return s.docs[uri].version, nil
 }
 

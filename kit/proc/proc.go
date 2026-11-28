@@ -156,13 +156,8 @@ func run(ctx context.Context, req Request, name string, args ...string) Result {
 	// shell but every descendant. `go run .` and `make run` are the
 	// canonical reasons this matters — they fork helpers that hold
 	// the stdout pipe and would otherwise prevent Run() from returning.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error {
-		if cmd.Process == nil {
-			return nil
-		}
-		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-	}
+	Group(cmd)
+	cmd.Cancel = func() error { return KillGroup(cmd) }
 	cmd.WaitDelay = DefaultGraceAfterCancel
 
 	htw := NewHeadTailWriter(req.HeadCap, req.TailCap)
@@ -205,11 +200,9 @@ func run(ctx context.Context, req Request, name string, args ...string) Result {
 		// state, or otherwise pollute subsequent smoke runs.
 		// Reap explicitly here. ESRCH means the group is already
 		// gone (race with natural exit), which is fine.
-		if cmd.Process != nil {
-			if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
-				slog.Warn("proc: failed to reap lingering descendants after WaitDelay",
-					"err", err, "duration", elapsed)
-			}
+		if err := KillGroup(cmd); err != nil {
+			slog.Warn("proc: failed to reap lingering descendants after WaitDelay",
+				"err", err, "duration", elapsed)
 		}
 		// Log without `req.Shell` — slog reaches /tmp/nib-debug.log
 		// under --debug, and that file gets attached to bug reports,
@@ -335,4 +328,22 @@ func (w *HeadTailWriter) String() string {
 		"%s\n\n[... %d bytes collapsed — showing first %d and last %d bytes ...]\n\n%s",
 		headStr, dropped, len(w.head), len(tailStr), tailStr,
 	)
+}
+
+// Group puts cmd, before it starts, in a process group of its own, so
+// [KillGroup] reaches whatever it starts in turn.
+func Group(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+}
+
+// KillGroup kills the process group of a cmd started after [Group]. A
+// group that is already gone is not an error.
+func KillGroup(cmd *exec.Cmd) error {
+	if cmd.Process == nil {
+		return nil
+	}
+	if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+		return err
+	}
+	return nil
 }

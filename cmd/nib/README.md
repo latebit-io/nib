@@ -45,6 +45,10 @@ Other agents are reached over A2A (Agent2Agent v1.0). List them in `<user-config
 
 Extensions add tools. `workspace` (a shell, plus file and search tools confined to the project) is on by default. Its glob and search skip what `.gitignore` leaves out; an edit whose text was copied with `read_file`'s line numbers, or with other indentation, still applies when it can only mean one place. Switch them in `<user-config-dir>/nib/extensions.json` (`{"enable": [], "disable": []}`), per run with `--with` and `--without`, or in a session with `/extension on|off <name>`. The later level decides.
 
+`code` (off by default) asks the project's language servers through one tool, `lsp`: a symbol's definition, references and hover text (named by its line and its text on that line), a file's outline, symbols by name, and a file's problems. After each `edit_file`, `write_file` or `apply_patch`, the result lists the errors and warnings the file's server then reports, or for Go without a server, its syntax errors. Servers found on PATH are used (gopls, rust-analyzer, typescript-language-server, clangd, lua-language-server); `<user-config-dir>/nib/lsp.json` adds or replaces them: `{"servers": {"<language>": {"command": "...", "args": [], "extensions": [".ext"]}}}`. A server starts when a file of its language is first asked about.
+
+`patch` (off by default) adds `apply_patch`, the patch format OpenAI's models are trained on: added, deleted, updated and moved files in one call, every file checked before any is written. In approve mode, the question shows each file's diff.
+
 Optional flags:
 
 - `--root <path>` — working directory for bash and demarkus root (default: cwd)

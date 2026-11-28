@@ -71,9 +71,10 @@ linters:
             - "!**/kit/mcp/*.go"
             - "!**/kit/pluginstore/*.go"
             - "!**/kit/memory/demarkus/server/*.go"
+            - "!**/kit/lsp/*.go"
           deny:
             - pkg: "os/exec"
-              desc: "process execution only in proc, tools/bash, tools/git, dyncontext, hookrun, mcp, pluginstore, memory/demarkus/server"
+              desc: "process execution only in proc, tools/bash, tools/git, dyncontext, hookrun, mcp, pluginstore, memory/demarkus/server, lsp"
 
         # Network access is confined to the demarkus binary installer, the
         # MCP client's HTTP transport and sign-in, A2A, and the origin rules.

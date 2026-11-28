@@ -299,7 +299,6 @@ func (a *Assembly) compose() {
 	prompt := []string{a.prompt}
 	rows := describe(a.base, "")
 	var on []childExtension
-	at := len(a.base.Tools) // where the next extension's tools start in a child's
 	for _, spec := range a.registry.Specs() {
 		ext, running := a.running[spec.Name]
 		desc := spec.Description
@@ -308,8 +307,8 @@ func (a *Assembly) compose() {
 		}
 		rows = append(rows, kit.Plugin{Kind: kit.KindExtension, Name: spec.Name, Description: desc})
 		if running {
-			on = append(on, childExtension{spec: spec, prompt: ext.Prompt, from: at, to: at + len(ext.Toolset.Tools)})
-			at += len(ext.Toolset.Tools)
+			// A child's sets are these less the machinery: one place earlier.
+			on = append(on, childExtension{spec: spec, prompt: ext.Prompt, set: len(sets) - 1})
 			sets = append(sets, ext.Toolset)
 			prompt = append(prompt, ext.Prompt)
 			rows = append(rows, describe(ext.Toolset, "extension:"+spec.Name)...)
@@ -321,10 +320,11 @@ func (a *Assembly) compose() {
 
 	// A subagent gets the session's tools, hooks and project text: not the
 	// run machinery, which keeps state per run, nor the delegation tools.
-	shared := kit.Merge(sets[1:]...)
-	rest = append(rest, toolNotes(shared.Tools))
+	shared := newChild(slices.Clone(sets[1:]), on, nil)
+	rest = append(rest, toolNotes(shared.merged.Tools))
+	shared.rest = rest
 	prompt = append(prompt, rest...)
-	a.child.Store(&child{tools: shared.Tools, hooks: shared.Hooks, extensions: on, rest: rest})
+	a.child.Store(shared)
 	if a.started != "" {
 		prompt = append(prompt, "## Session start\n\n"+a.started)
 	}

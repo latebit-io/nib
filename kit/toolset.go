@@ -163,9 +163,9 @@ func chainBeforeToolCall(fns []func(context.Context, BeforeToolCallInput) (Befor
 	}
 }
 
-// chainAfterToolCall chains after-tool-call hooks. Later non-nil
-// pointer fields (Content, IsError) override earlier. Terminate is
-// OR'd. Errors short-circuit. Returns nil when fns is empty.
+// chainAfterToolCall chains after-tool-call hooks, each seeing the result
+// as the ones before left it (two appends both stay). Later fields win;
+// Terminate is OR'd; errors short-circuit; nil when fns is empty.
 func chainAfterToolCall(fns []func(context.Context, AfterToolCallInput) (AfterToolCallResult, error)) func(context.Context, AfterToolCallInput) (AfterToolCallResult, error) {
 	switch len(fns) {
 	case 0:
@@ -179,9 +179,11 @@ func chainAfterToolCall(fns []func(context.Context, AfterToolCallInput) (AfterTo
 			res, err := fn(ctx, c)
 			if res.Content != nil {
 				merged.Content = res.Content
+				c.Result.Content = *res.Content
 			}
 			if res.IsError != nil {
 				merged.IsError = res.IsError
+				c.Result.IsError = *res.IsError
 			}
 			if res.Terminate {
 				merged.Terminate = true

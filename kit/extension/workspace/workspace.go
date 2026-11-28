@@ -45,9 +45,9 @@ func build(_ context.Context, env extension.Env) (extension.Extension, error) {
 		// for one call lifts that for the call, and nothing else does.
 		shellOptions = append(shellOptions, bash.ApprovedBy(gate.Approved))
 		gate.Register(bash.Name, shellPolicy)
-		gate.Register("write_file", changePolicy(ft.PreviewWrite))
-		gate.Register("edit_file", changePolicy(ft.PreviewEdit))
-		for _, reader := range []string{"read_file", "glob", "list_dir", "search_project"} {
+		gate.Register(files.WriteName, changePolicy(ft.PreviewWrite))
+		gate.Register(files.EditName, changePolicy(ft.PreviewEdit))
+		for _, reader := range []string{files.ReadName, files.GlobName, files.ListName, "search_project"} {
 			gate.Register(reader, permission.Unasked)
 		}
 	}

@@ -81,7 +81,7 @@ func (t *Tools) planEdit(args editArgs) (edited, error) {
 		after, err = loose(text, old, repl)
 		switch {
 		case errors.Is(err, errNoMatch):
-			return edited{}, notFound(args.Path, text, old)
+			return edited{}, notFound(args.Path, text, old, "old_string")
 		case errors.Is(err, errOverCap):
 			return edited{}, tooBig
 		}
@@ -236,11 +236,11 @@ const (
 	maxRegionBytes = 4 << 10
 )
 
-// notFound is the error for an old_string the file does not hold. It
-// shows the lines around the first one that matches old_string's first
-// line, so the model can copy the text without reading the file again.
-func notFound(name, text, old string) error {
-	const plain = "old_string was not found in %s; read the file and copy the text exactly"
+// notFound is the error for text (what names it) the file does not hold.
+// It shows the lines around the first one that matches its first line,
+// so the model can copy the text without reading the file again.
+func notFound(name, text, old, what string) error {
+	plain := what + " was not found in %s; read the file and copy the text exactly"
 	want := lines(old)
 	i := slices.IndexFunc(want, func(s string) bool { return strings.TrimSpace(s) != "" })
 	if i < 0 {

@@ -22,22 +22,27 @@ import (
 )
 
 // child is what a subagent is built from, as compose last left it: the
-// session's tools (without the delegation tools), hooks and project text.
+// session's toolsets (without the run machinery and the delegation
+// tools), merged, and its project text.
 type child struct {
-	tools []kit.Tool
-	hooks kit.Hooks
-	// extensions are the ones that are on, with their prompts; rest is
-	// the project text after them.
+	sets   []kit.Toolset
+	merged kit.Toolset
+	// extensions are the ones that are on: sets[e.set] is each one's, and
+	// its prompt comes before rest, the project text after them.
 	extensions []childExtension
 	rest       []string
 }
 
-// childExtension is an extension that is on, as a child would rebuild it:
-// tools[from:to] of the child are its.
+// childExtension is an extension that is on, as a child would rebuild it.
 type childExtension struct {
-	spec     extension.Spec
-	prompt   string
-	from, to int
+	spec   extension.Spec
+	prompt string
+	set    int
+}
+
+// newChild merges sets into what a child gets.
+func newChild(sets []kit.Toolset, extensions []childExtension, rest []string) *child {
+	return &child{sets: sets, merged: kit.Merge(sets...), extensions: extensions, rest: rest}
 }
 
 // prompt is the child's project text, with the extensions' prompts first.
@@ -87,8 +92,10 @@ func (a *Assembly) worktree(ctx context.Context, base subagent.Host, name string
 		}
 	}
 	var built []extension.Extension
-	here := &child{tools: slices.Clone(c.tools), hooks: c.hooks, rest: c.rest}
-	for _, e := range c.extensions {
+	// Each extension's toolset, hooks included, takes its place: a host
+	// tool of the same name stays first, as in the session.
+	sets, extensions := slices.Clone(c.sets), slices.Clone(c.extensions)
+	for i, e := range extensions {
 		ext, err := e.spec.New(ctx, env)
 		if err != nil {
 			err = errors.Join(fmt.Errorf("extension %s: %w", e.spec.Name, err), closeExtensions(built))
@@ -98,24 +105,13 @@ func (a *Assembly) worktree(ctx context.Context, base subagent.Host, name string
 			return subagent.Host{}, nil, err
 		}
 		built = append(built, ext)
-		// Only the extension's own tools: a host tool of the same name stays,
-		// and comes first, as in the session.
-		local := map[string]kit.Tool{}
-		for _, t := range ext.Toolset.Tools {
-			local[t.Definition().Function.Name] = t
-		}
-		for i := e.from; i < e.to; i++ {
-			if l, ok := local[here.tools[i].Definition().Function.Name]; ok {
-				here.tools[i] = l
-			}
-		}
-		e.prompt = ext.Prompt
-		here.extensions = append(here.extensions, e)
+		sets[e.set], extensions[i].prompt = ext.Toolset, ext.Prompt
 	}
+	here := newChild(sets, extensions, c.rest)
 	prompt := fmt.Sprintf(worktreeNote, tree.Dir, tree.Branch) + "\n\n" + here.prompt()
 	h := base
-	h.Tools = func() []kit.Tool { return here.tools }
-	h.Hooks = a.childHooks(env.Permission, func() kit.Hooks { return here.hooks })
+	h.Tools = func() []kit.Tool { return here.merged.Tools }
+	h.Hooks = a.childHooks(env.Permission, func() kit.Hooks { return here.merged.Hooks })
 	h.Prompt = withPersona(func() string { return prompt })
 	h.Resolve = func(p string) (string, error) { return files.Resolve(env.Root, env.Dir, p) }
 	h.Worktree = nil // a child has no delegation tools
@@ -158,8 +154,8 @@ func (a *Assembly) delegation(defs []agentdef.Definition, providerFor func(model
 			// Counted in the session, budget included.
 			return a.meter.Branch(p), nil
 		},
-		Tools:  func() []kit.Tool { return a.child.Load().tools },
-		Hooks:  a.childHooks(a.Permission, func() kit.Hooks { return a.child.Load().hooks }),
+		Tools:  func() []kit.Tool { return a.child.Load().merged.Tools },
+		Hooks:  a.childHooks(a.Permission, func() kit.Hooks { return a.child.Load().merged.Hooks }),
 		Prompt: withPersona(func() string { return a.child.Load().prompt() }),
 		OnStop: a.Hooks.SubagentStop,
 		Skills: a.skillText,

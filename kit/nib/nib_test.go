@@ -429,7 +429,15 @@ func TestAgent_WorktreeSubagent(t *testing.T) {
 	if res := proc.Run(ctx, proc.Request{Dir: root, Shell: "git init -q && git add -A && git -c user.name=test -c user.email=test@example.invalid commit -qm first"}); res.ExitCode != 0 || res.StartErr != nil {
 		t.Fatalf("git: %s %v", res.Output, res.StartErr)
 	}
-	registry, err := extension.NewRegistry(workspace.Spec())
+	// probe's hook records the root of the instance that saw each call.
+	var seen []string
+	probe := extension.Spec{Name: "probe", Default: true, New: func(_ context.Context, env extension.Env) (extension.Extension, error) {
+		return extension.Extension{Toolset: kit.Toolset{Hooks: kit.Hooks{AfterToolCall: func(_ context.Context, c kit.AfterToolCallInput) (kit.AfterToolCallResult, error) {
+			seen = append(seen, c.Name+"@"+env.Root)
+			return kit.AfterToolCallResult{}, nil
+		}}}}, nil
+	}}
+	registry, err := extension.NewRegistry(workspace.Spec(), probe)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -471,6 +479,10 @@ func TestAgent_WorktreeSubagent(t *testing.T) {
 	}
 	if prompt := reqs[1].Messages[0].Content; !strings.Contains(prompt, "## Worktree") || !strings.Contains(prompt, "You work in the project at "+dir) {
 		t.Errorf("child prompt does not place it in the worktree:\n%s", prompt)
+	}
+	// The child's call went through the worktree's instance of the extension.
+	if !slices.Contains(seen, "write_file@"+dir) || !slices.Contains(seen, "agent_iso@"+root) {
+		t.Errorf("hooks saw %v; want the child's write in the worktree and the parent's call in the project", seen)
 	}
 	// The host's glob shadows the workspace's, in the worktree as in the session.
 	for _, d := range reqs[1].Tools {

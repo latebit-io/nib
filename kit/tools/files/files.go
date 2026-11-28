@@ -40,6 +40,42 @@ const maxMatches = 500
 // stall a call.
 const maxWalked = 50_000
 
+// The tools' names.
+const (
+	ReadName  = "read_file"
+	WriteName = "write_file"
+	EditName  = "edit_file"
+	GlobName  = "glob"
+	ListName  = "list_dir"
+	PatchName = "apply_patch"
+)
+
+// Changed returns the files a successful call of tool left with new
+// content: the path an edit or a write names, a patch's added, updated
+// and moved-to files. Nil for any other tool, or arguments that do not parse.
+func Changed(tool, args string) []string {
+	switch tool {
+	case EditName, WriteName:
+		if p := PathOf(args); p != "" {
+			return []string{p}
+		}
+	case PatchName:
+		changed, _, _ := patchFiles(args)
+		return changed
+	}
+	return nil
+}
+
+// Removed returns the files a call of tool would leave gone: a patch's
+// deleted files and those it moves away. Nil for any other tool.
+func Removed(tool, args string) []string {
+	if tool != PatchName {
+		return nil
+	}
+	_, removed, _ := patchFiles(args)
+	return removed
+}
+
 // Tools is the file tools over one root. Close it when the session ends.
 type Tools struct {
 	root *os.Root
@@ -69,17 +105,17 @@ func (t *Tools) Close() error { return t.root.Close() }
 // Tools returns the five tools, in a stable order.
 func (t *Tools) Tools() []agent.Tool {
 	return []agent.Tool{
-		agent.NewTool("read_file", "Read a text file. Returns its lines prefixed with line numbers. "+
+		agent.NewTool(ReadName, "Read a text file. Returns its lines prefixed with line numbers. "+
 			"Use offset and limit for a large file.", t.read),
-		agent.NewTool("write_file", "Create a file or replace its whole content, creating parent directories. "+
+		agent.NewTool(WriteName, "Create a file or replace its whole content, creating parent directories. "+
 			"To change part of an existing file, use edit_file.", t.write),
-		agent.NewTool("edit_file", "Replace an exact string in a file. old_string must match the file exactly, "+
+		agent.NewTool(EditName, "Replace an exact string in a file. old_string must match the file exactly, "+
 			"whitespace included, and occur once unless replace_all is set. Read the file first, and copy "+
 			"old_string without read_file's line numbers.", t.edit),
-		agent.NewTool("glob", "Find files by pattern, such as **/*.go or cmd/*/main.go. ** matches any number "+
+		agent.NewTool(GlobName, "Find files by pattern, such as **/*.go or cmd/*/main.go. ** matches any number "+
 			"of directories. Returns paths relative to the working directory. What .gitignore leaves out, .git and "+
 			"node_modules are skipped, except in a directory named by path.", t.glob),
-		agent.NewTool("list_dir", "List a directory's entries. Directories end with a slash.", t.list),
+		agent.NewTool(ListName, "List a directory's entries. Directories end with a slash.", t.list),
 	}
 }
 
@@ -163,6 +199,14 @@ func lines(text string) []string {
 		return nil
 	}
 	return strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+}
+
+// unlines joins rows back into text, each ending in a newline.
+func unlines(rows []string) string {
+	if len(rows) == 0 {
+		return ""
+	}
+	return strings.Join(rows, "\n") + "\n"
 }
 
 // readFile returns a regular text file's bytes, refusing one over the
@@ -467,6 +511,43 @@ func listing(names []string, cut bool) string {
 		note = "[the search stopped before the end; narrow the pattern or path]"
 	}
 	return strings.Join(slices.DeleteFunc(slices.Concat(shown, []string{note}), func(s string) bool { return s == "" }), "\n")
+}
+
+// Text returns the absolute path and the content of a text file named as
+// a tool call names it, read as read_file reads it.
+func (t *Tools) Text(name string) (path, text string, err error) {
+	if path, err = t.Abs(name); err != nil {
+		return "", "", err
+	}
+	data, err := t.readFile(name)
+	if err != nil {
+		return "", "", err
+	}
+	return path, string(data), nil
+}
+
+// Abs returns the absolute path of a file named as a tool call names it,
+// which must be inside the project.
+func (t *Tools) Abs(name string) (string, error) {
+	p, err := t.rel(name)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(t.root.Name(), p), nil
+}
+
+// Shown returns an absolute path as the tools show paths: relative to
+// the working directory when it is inside the project, else as it is.
+func (t *Tools) Shown(path string) string {
+	p, err := t.rel(path)
+	if err != nil {
+		return path
+	}
+	shown, err := filepath.Rel(t.base, p)
+	if err != nil {
+		return path
+	}
+	return filepath.ToSlash(shown)
 }
 
 // PathOf returns the path a file tool's call names, or "" when the

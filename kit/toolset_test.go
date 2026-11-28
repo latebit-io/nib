@@ -941,3 +941,20 @@ func TestMergeHooks_CoversEveryHookField(t *testing.T) {
 		}
 	}
 }
+
+// TestMerge_AfterToolCallAppendsCompose: each after-tool-call hook sees
+// the result the one before it left, so two that append both keep
+// their text.
+func TestMerge_AfterToolCallAppendsCompose(t *testing.T) {
+	appender := func(text string) kit.Toolset {
+		return kit.Toolset{Hooks: kit.Hooks{AfterToolCall: func(_ context.Context, c kit.AfterToolCallInput) (kit.AfterToolCallResult, error) {
+			s := c.Result.Content + text
+			return kit.AfterToolCallResult{Content: &s}, nil
+		}}}
+	}
+	res, err := kit.Merge(appender(" +plugin"), appender(" +diagnostics")).Hooks.AfterToolCall(context.Background(),
+		kit.AfterToolCallInput{Result: kit.ToolResult{Content: "edited"}})
+	if err != nil || res.Content == nil || *res.Content != "edited +plugin +diagnostics" {
+		t.Errorf("content = %v, %v; want both appends", res.Content, err)
+	}
+}

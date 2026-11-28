@@ -1,6 +1,6 @@
 // Package httporigin keeps credentials with the server they are for:
-// endpoints must be https unless on this machine, redirects stay within
-// one origin, and configured headers reach only that origin.
+// redirects stay within one origin, configured headers reach only that
+// origin, and plain http to another network is warned about.
 package httporigin
 
 import (
@@ -49,17 +49,30 @@ func Page(address string) (*url.URL, error) {
 	return u, nil
 }
 
-// CheckEndpoint refuses an address a token must not be sent to: one
-// that is not https, unless it is on this machine.
-func CheckEndpoint(address string) error {
-	u, err := Page(address)
-	if err != nil {
-		return err
+// CleartextWarning is the warning for credentials sent to address, or
+// nil. Plain http to another network is not refused: a service mesh or
+// a TLS proxy may secure it, which nib cannot see.
+func CleartextWarning(address string) error {
+	if !cleartext(address) {
+		return nil
 	}
-	if u.Scheme == "http" && !Loopback(u.Hostname()) {
-		return fmt.Errorf("%s must be https unless it is on this machine", address)
+	return fmt.Errorf("credentials go over plain http to %s; use https unless the network secures it", Of(address))
+}
+
+// cleartext reports whether address is plain http to a host that may be
+// on another network: not this machine, a private address or a bare
+// name. ai/llmconfig keeps the same rule for its base URL; change both.
+func cleartext(address string) bool {
+	u, err := url.Parse(address)
+	if err != nil || u.Scheme != "http" {
+		return false
 	}
-	return nil
+	host := u.Hostname()
+	// An address first: an IPv6 one has no dot but may be anywhere.
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return !ip.IsLoopback() && !ip.IsPrivate()
+	}
+	return host != "localhost" && strings.Contains(host, ".")
 }
 
 // Loopback reports whether host names this machine.

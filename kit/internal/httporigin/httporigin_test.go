@@ -7,18 +7,6 @@ import (
 	"testing"
 )
 
-func TestCheckEndpoint(t *testing.T) {
-	for address, ok := range map[string]bool{
-		"https://example.com/": true, "http://127.0.0.1:8/": true, "http://localhost/": true,
-		"http://[::1]/": true, "http://[::1%25lo0]/": true,
-		"http://example.com/": false, "http://10.0.0.1/": false, "file:///etc/passwd": false, "https://": false,
-	} {
-		if err := CheckEndpoint(address); (err == nil) != ok {
-			t.Errorf("%s: %v; want accepted %v", address, err, ok)
-		}
-	}
-}
-
 func TestClient_KeepsHeadersAndRedirectsOnOrigin(t *testing.T) {
 	var got []string
 	other := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
@@ -86,6 +74,21 @@ func TestOf(t *testing.T) {
 	} {
 		if got := Of(address); got != want {
 			t.Errorf("Of(%s) = %s; want %s", address, got, want)
+		}
+	}
+}
+
+// TestCleartextWarning keeps the cases of ai/llmconfig's TestCleartext:
+// the two rules are copies, one per module.
+func TestCleartextWarning(t *testing.T) {
+	for address, want := range map[string]bool{
+		"https://mcp.example/": false, "http://127.0.0.1:9/": false, "http://localhost/": false, "http://[::1]/": false,
+		"http://10.0.0.7/": false, "http://tools/": false, "http://[fd00::5]/": false, "http://[::ffff:127.0.0.1]/": false,
+		"http://mcp.example/": true, "http://litellm-api.litellm/": true, "http://8.8.8.8/": true,
+		"http://[2606:4700:4700::1111]/": true, "http://[fe80::1%25en0]:8000/": true,
+	} {
+		if got := CleartextWarning(address) != nil; got != want {
+			t.Errorf("CleartextWarning(%s) warns = %v; want %v", address, got, want)
 		}
 	}
 }

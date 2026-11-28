@@ -12,6 +12,7 @@ import (
 
 	"github.com/latebit-io/nib/agent"
 	"github.com/latebit-io/nib/ai/llm"
+	"github.com/latebit-io/nib/kit/internal/termsafe"
 )
 
 // Polling a task that is still running when the call returns.
@@ -43,8 +44,8 @@ type remote struct {
 // newRemote returns the tool for a's agent, described from its card.
 func newRemote(a Agent, card *a2a.AgentCard, c *a2aclient.Client) *remote {
 	var desc strings.Builder
-	fmt.Fprintf(&desc, "Sends a message to %s, a remote agent, over A2A and returns its answer. ", clean(card.Name, 80))
-	if d := clean(card.Description, maxDescription); d != "" {
+	fmt.Fprintf(&desc, "Sends a message to %s, a remote agent, over A2A and returns its answer. ", termsafe.Line(card.Name, 80))
+	if d := termsafe.Line(card.Description, maxDescription); d != "" {
 		fmt.Fprintf(&desc, "It describes itself: %s ", d)
 	}
 	for i, s := range card.Skills {
@@ -52,7 +53,7 @@ func newRemote(a Agent, card *a2a.AgentCard, c *a2aclient.Client) *remote {
 			fmt.Fprintf(&desc, "(%d more skills) ", len(card.Skills)-maxSkills)
 			break
 		}
-		fmt.Fprintf(&desc, "Skill %s: %s ", clean(s.Name, 80), clean(s.Description, maxSkillDescription))
+		fmt.Fprintf(&desc, "Skill %s: %s ", termsafe.Line(s.Name, 80), termsafe.Line(s.Description, maxSkillDescription))
 	}
 	desc.WriteString("The message leaves this machine. To go on with a conversation, pass the conversation (and task) an earlier answer named.")
 	params := llm.FunctionParams{Type: "object", Required: []string{"message"}, Properties: map[string]llm.FunctionParam{
@@ -204,7 +205,7 @@ func name(f string) string {
 	if f == "" {
 		return ""
 	}
-	return ", named " + clean(f, 80)
+	return ", named " + termsafe.Line(f, 80)
 }
 
 // failed is an error result.

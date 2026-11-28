@@ -135,5 +135,6 @@ func check(a Agent) error {
 	case a.URL == "":
 		return errors.New("no url")
 	}
-	return httporigin.CheckEndpoint(a.URL)
+	_, err := httporigin.Page(a.URL)
+	return err
 }

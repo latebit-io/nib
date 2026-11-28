@@ -49,14 +49,14 @@ func TestLoadConfig(t *testing.T) {
 	for _, a := range cfg.Agents {
 		got[a.Name] = a
 	}
-	if len(got) != 3 || got["helper"].Headers["Authorization"] != "Bearer abc" || got["both"].URL != "https://from-env.example/" || got["both"].Source != EnvKey {
+	if len(got) != 4 || got["plain"].URL != "http://far.example/" || got["helper"].Headers["Authorization"] != "Bearer abc" || got["both"].URL != "https://from-env.example/" || got["both"].Source != EnvKey {
 		t.Errorf("agents = %+v", cfg.Agents)
 	}
 	var refused []string
 	for _, r := range cfg.Refused {
 		refused = append(refused, r.Agent.Name)
 	}
-	if want := []string{"bad name", "nourl", "plain", "unset"}; !slices.Equal(refused, want) {
+	if want := []string{"bad name", "nourl", "unset"}; !slices.Equal(refused, want) {
 		t.Errorf("refused %v; want %v", refused, want)
 	}
 	if _, err := LoadConfig(filepath.Join(t.TempDir(), "missing.json"), ""); err != nil {
@@ -182,8 +182,12 @@ func TestServer_Token(t *testing.T) {
 	if _, err := NewServer(ServerConfig{Name: "nib", URL: "http://127.0.0.1:1/", Run: run}); err == nil {
 		t.Error("a server without a token was built")
 	}
-	if _, err := NewServer(ServerConfig{Name: "nib", URL: "http://192.168.1.2:1/", Token: "t", Run: run}); err == nil {
-		t.Error("a plain http server on the network was built")
+	// The host decides where it serves, plain http included.
+	if _, err := NewServer(ServerConfig{Name: "nib", URL: "http://10.0.0.7:8080/", Token: "t", Run: run}); err != nil {
+		t.Errorf("a server behind plain http: %v", err)
+	}
+	if _, err := NewServer(ServerConfig{Name: "nib", URL: "ftp://x/", Token: "t", Run: run}); err == nil {
+		t.Error("a server at a non-web address was built")
 	}
 	var seen [][]llm.Message
 	url := nibServer(t, &seen)

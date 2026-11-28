@@ -160,14 +160,25 @@ func canonical(endpoint string) string {
 type authHandler struct {
 	server, endpoint string
 	store            *TokenStore
+	noTLS            error // why the endpoint may not carry a token, if it may not
 
 	mu     sync.Mutex
 	loaded bool // the store was read; a server without a sign-in is not read again
 	source oauth2.TokenSource
 }
 
+// newAuthHandler is the sign-in handler for server. A bearer token goes
+// only over TLS (or to this machine), as OAuth requires, whatever the
+// server's own address may be.
+func newAuthHandler(server Server, store *TokenStore) *authHandler {
+	return &authHandler{server: server.Name, endpoint: server.URL, store: store, noTLS: requireTLS(server.URL)}
+}
+
 // TokenSource implements [sdkauth.OAuthHandler]. Nil means no token.
 func (h *authHandler) TokenSource(context.Context) (oauth2.TokenSource, error) {
+	if h.noTLS != nil {
+		return nil, nil
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.loaded {
@@ -192,6 +203,9 @@ func (h *authHandler) Authorize(_ context.Context, _ *http.Request, resp *http.R
 	h.mu.Unlock()
 	if err := resp.Body.Close(); err != nil {
 		slog.Debug("mcp: close refused response", "err", err)
+	}
+	if h.noTLS != nil {
+		return fmt.Errorf("mcp: %s asks for an OAuth sign-in, which needs https: %w", h.server, h.noTLS)
 	}
 	return &LoginRequiredError{Server: h.server}
 }
@@ -228,7 +242,7 @@ func (s *grantSource) Token() (*oauth2.Token, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.grant.Token.Valid() {
-		if err := httporigin.CheckEndpoint(s.grant.TokenURL); err != nil {
+		if err := requireTLS(s.grant.TokenURL); err != nil {
 			return nil, fmt.Errorf("mcp: refresh: %w", err)
 		}
 	}
@@ -302,6 +316,9 @@ type LoginOptions struct {
 func Login(ctx context.Context, server Server, store *TokenStore, opts LoginOptions) error {
 	if server.URL == "" {
 		return fmt.Errorf("mcp: %s is not an HTTP server", server.Name)
+	}
+	if err := requireTLS(server.URL); err != nil {
+		return fmt.Errorf("mcp: an OAuth sign-in needs https: %w", err)
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -405,7 +422,7 @@ func (cb *callback) serve(w http.ResponseWriter, r *http.Request) {
 // The SDK checks state and issuer; an error the server reports is not
 // shown, since it may come from a server that is not the issuer.
 func (cb *callback) wait(ctx context.Context, address string, opts LoginOptions) (*sdkauth.AuthorizationResult, error) {
-	if err := httporigin.CheckEndpoint(address); err != nil {
+	if err := requireTLS(address); err != nil {
 		return nil, fmt.Errorf("mcp: refusing to open the sign-in page: %w", err)
 	}
 	notify := func(msg string) {
@@ -437,4 +454,18 @@ func (cb *callback) close() {
 	if err := cb.server.Close(); err != nil {
 		slog.Debug("mcp: close sign-in listener", "err", err)
 	}
+}
+
+// requireTLS refuses an address an OAuth exchange must not use: one that
+// is not https, unless it is on this machine. OAuth requires TLS there,
+// whatever the server's own address is allowed to be.
+func requireTLS(address string) error {
+	u, err := httporigin.Page(address)
+	if err != nil {
+		return err
+	}
+	if u.Scheme == "http" && !httporigin.Loopback(u.Hostname()) {
+		return fmt.Errorf("%s must be https unless it is on this machine", address)
+	}
+	return nil
 }

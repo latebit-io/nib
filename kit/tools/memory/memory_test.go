@@ -107,7 +107,14 @@ var fetchToolTests = []struct {
 		mockStore{fetchDoc: kitmemory.Document{Path: "/doc.md", Version: 1, Modified: "2026-04-01T00:00:00Z", Body: "# Project\n\n## Alpha\n\nContent.\n\n## Beta\n\nMore.\n"}}, "- Alpha"},
 	{"section case insensitive", `{"path": "/doc.md", "section": "current state"}`,
 		mockStore{fetchDoc: kitmemory.Document{Path: "/doc.md", Version: 1, Modified: "2026-04-01T00:00:00Z", Body: "## Current State\n\nFound it.\n"}}, "Found it."},
+	{"large answers with sections", `{"path": "/big.md"}`,
+		mockStore{fetchDoc: kitmemory.Document{Path: "/big.md", Version: 4, Body: largeDoc}}, "Call again with section"},
+	{"large whole when asked", `{"path": "/big.md", "whole": true}`,
+		mockStore{fetchDoc: kitmemory.Document{Path: "/big.md", Version: 4, Body: largeDoc}}, "tail line"},
 }
+
+// largeDoc is a document over the size memory_fetch returns unasked.
+var largeDoc = "# Big\n\n## Part\n\n" + strings.Repeat("filler line\n", maxWholeBytes/12+1) + "tail line\n"
 
 func TestFetchTool(t *testing.T) {
 	for _, tt := range fetchToolTests {

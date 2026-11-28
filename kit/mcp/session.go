@@ -17,6 +17,7 @@ import (
 	"github.com/latebit-io/nib/kit/command"
 	"github.com/latebit-io/nib/kit/elicit"
 	"github.com/latebit-io/nib/kit/internal/fence"
+	"github.com/latebit-io/nib/kit/internal/httporigin"
 )
 
 // handshakeTimeout bounds one server's start, handshake and listings,
@@ -35,6 +36,9 @@ type Session struct {
 	// Failed are the servers that did not start, and what they offer
 	// that was left out, as found by [Connect].
 	Failed []Failure
+	// Warnings are what the person should know about servers that run,
+	// such as credentials sent to one over plain http.
+	Warnings []error
 
 	mu        sync.Mutex
 	servers   []Connected
@@ -110,6 +114,9 @@ func Connect(ctx context.Context, servers []Server, opts ConnectOptions) *Sessio
 		if o.conn.resources {
 			withResources = append(withResources, o.conn.Server.Name)
 		}
+		if w := credentialsWarning(servers[i]); w != nil {
+			s.Warnings = append(s.Warnings, fmt.Errorf("MCP server %s: %w", servers[i].Name, w))
+		}
 		s.servers = append(s.servers, o.conn)
 	}
 	s.pending = make([]pending, len(s.servers))
@@ -155,6 +162,15 @@ func start(ctx context.Context, server Server, opts ConnectOptions) (c Connected
 	return c, errs, nil
 }
 
+// credentialsWarning is the warning for configured headers sent to a
+// server over plain http. A sign-in never is: it needs TLS.
+func credentialsWarning(server Server) error {
+	if server.URL == "" || len(server.Headers) == 0 {
+		return nil
+	}
+	return httporigin.CleartextWarning(server.URL)
+}
+
 // dial prepares the connection a definition names.
 func dial(server Server, opts ConnectOptions) (*Client, error) {
 	if server.URL == "" {
@@ -162,7 +178,7 @@ func dial(server Server, opts ConnectOptions) (*Client, error) {
 	}
 	http := HTTPOptions{Headers: server.Headers}
 	if opts.Tokens != nil {
-		http.Auth = &authHandler{server: server.Name, endpoint: server.URL, store: opts.Tokens}
+		http.Auth = newAuthHandler(server, opts.Tokens)
 	}
 	return NewHTTPClient(server.URL, http)
 }

@@ -94,7 +94,12 @@ func NewFetchTool(store memory.Store) *FetchTool {
 type memoryFetchArgs struct {
 	Path    string `json:"path"`
 	Section string `json:"section"`
+	Whole   bool   `json:"whole"`
 }
+
+// maxWholeBytes is the largest document memory_fetch returns unasked;
+// a larger one answers with its sections, as it stays in every turn.
+const maxWholeBytes = 8 << 10
 
 // Definition returns the tool schema for the LLM.
 func (t *FetchTool) Definition() llm.ToolDef {
@@ -119,7 +124,11 @@ func (t *FetchTool) Definition() llm.ToolDef {
 						Description: "Optional heading name to extract a single section (e.g. \"Current State\"). " +
 							"Matches any heading level (#, ##, ###, etc.) case-insensitively. " +
 							"Returns the heading and all content up to the next heading of equal or higher level. " +
-							"Omit to fetch the full document.",
+							"Omit to fetch the full document; one over 8 KB answers with its sections instead.",
+					},
+					"whole": {
+						Type:        "boolean",
+						Description: "Return the whole document even when it is large, e.g. to edit and publish it back.",
 					},
 				},
 				Required: []string{"path"},
@@ -148,6 +157,10 @@ func (t *FetchTool) Execute(ctx context.Context, call llm.ToolCall) agent.ToolRe
 	}
 
 	body := doc.Body
+	if args.Section == "" && !args.Whole && len(body) > maxWholeBytes {
+		return textResult(fmt.Sprintf("version=%d modified=%s\n\nThe document is %d bytes. Its sections:\n%s\nCall again with section, or with whole: true for all of it.",
+			doc.Version, doc.Modified, len(body), listSections(body)))
+	}
 	if args.Section != "" {
 		section, ok := extractSection(body, args.Section)
 		if !ok {

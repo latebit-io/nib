@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/latebit-io/nib/kit/internal/termsafe"
 	"github.com/latebit-io/nib/kit/mcp"
 	"github.com/latebit-io/nib/kit/memory"
 )
@@ -41,9 +42,11 @@ func (a *Adapter) Fetch(ctx context.Context, p string) (memory.Document, error) 
 	if err != nil {
 		return memory.Document{}, fmt.Errorf("memory: mark_fetch: %w", err)
 	}
-	doc, err := parseDocument(p, r)
-	doc.Body = unfence(doc.Body)
-	return doc, err
+	rp, err := readReply(p, r)
+	if err != nil {
+		return memory.Document{}, err
+	}
+	return rp.document(p, true)
 }
 
 // docFence is the line newer servers open a document's body with, to
@@ -57,11 +60,17 @@ func unfence(body string) string {
 	if m == nil {
 		return body
 	}
-	end := strings.LastIndex(body, "</"+m[1]+">")
+	// The closing fence is a line of its own; the same text inside a line
+	// is the document's, and cutting there would lose the rest.
+	closing := "\n</" + m[1] + ">"
+	end := strings.LastIndex(body, closing)
 	if end < 0 {
 		return body
 	}
-	return body[len(m[0]):end]
+	if rest := body[end+len(closing):]; rest != "" && rest[0] != '\n' {
+		return body
+	}
+	return body[len(m[0]) : end+1]
 }
 
 // Publish creates or updates a document with optimistic concurrency.
@@ -75,7 +84,11 @@ func (a *Adapter) Publish(ctx context.Context, p, body string, expectedVersion i
 	if err != nil {
 		return memory.Document{}, fmt.Errorf("memory: mark_publish: %w", err)
 	}
-	return parseDocument(p, r)
+	rp, err := readReply(p, r)
+	if err != nil {
+		return memory.Document{}, err
+	}
+	return rp.document(p, false)
 }
 
 // Append adds content to the end of an existing document.
@@ -89,7 +102,11 @@ func (a *Adapter) Append(ctx context.Context, p, body string, expectedVersion in
 	if err != nil {
 		return memory.Document{}, fmt.Errorf("memory: mark_append: %w", err)
 	}
-	return parseDocument(p, r)
+	rp, err := readReply(p, r)
+	if err != nil {
+		return memory.Document{}, err
+	}
+	return rp.document(p, false)
 }
 
 // List returns the document paths under a directory.
@@ -98,60 +115,58 @@ func (a *Adapter) List(ctx context.Context, dir string) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("memory: mark_list: %w", err)
 	}
-	if r.IsError {
-		return nil, fmt.Errorf("%w: %s", memory.ErrServer, strings.TrimSpace(r.Text))
-	}
-	meta, body, err := parseResult(r.Text)
+	rp, err := readReply(dir, r)
 	if err != nil {
 		return nil, err
 	}
-	if err := statusError(dir, meta); err != nil {
-		return nil, err
-	}
-	return extractLinks(dir, body), nil
+	return extractLinks(dir, rp.body), nil
 }
 
 // maxReason caps the server's explanation carried in an error.
 const maxReason = 500
 
-// oneLine is text on one line, cut to limit runes.
-func oneLine(text string, limit int) string {
-	text = strings.Join(strings.Fields(text), " ")
-	if r := []rune(text); len(r) > limit {
-		text = string(r[:limit]) + "…"
-	}
-	return text
+// reply is a successful server answer: its headers, and its body out of
+// any fence.
+type reply struct {
+	headers map[string]string
+	body    string
 }
 
-// parseDocument turns a CallToolResult into a Document or a sentinel error.
-// It handles both handler-reported errors (IsError == true) and protocol-level
-// failures surfaced through the "status:" header.
-func parseDocument(p string, r mcp.ToolResult) (memory.Document, error) {
+// readReply checks a tool result and splits it. Every call reads its
+// answer here, so a format change is handled once and a refusal always
+// carries the server's reason (a near-duplicate names the document to use).
+func readReply(p string, r mcp.ToolResult) (reply, error) {
 	if r.IsError {
-		return memory.Document{}, fmt.Errorf("%w: %s", memory.ErrServer, strings.TrimSpace(r.Text))
+		return reply{}, fmt.Errorf("%w: %s", memory.ErrServer, termsafe.Line(r.Text, maxReason))
 	}
-	meta, body, err := parseResult(r.Text)
+	headers, body, err := parseResult(r.Text)
 	if err != nil {
-		return memory.Document{}, err
+		return reply{}, err
 	}
-	if err := statusError(p, meta); err != nil {
-		// A refused write says why in its body, which the caller needs to
-		// act on: a near-duplicate names the document to update instead.
-		if reason := oneLine(body, maxReason); reason != "" && errors.Is(err, memory.ErrServer) {
-			err = fmt.Errorf("%w: %s", err, reason)
+	body = unfence(body)
+	if err := statusError(p, headers); err != nil {
+		if errors.Is(err, memory.ErrServer) {
+			if reason := termsafe.Line(body, maxReason); reason != "" {
+				err = fmt.Errorf("%w: %s", err, reason)
+			}
 		}
-		return memory.Document{}, err
+		return reply{}, err
 	}
-	version, verr := parseVersion(meta["version"])
-	if verr != nil {
-		return memory.Document{}, fmt.Errorf("memory: malformed response: %w", verr)
+	return reply{headers: headers, body: body}, nil
+}
+
+// document is the reply as the document at p. A write answers with an
+// acknowledgement, not the text, so withBody is false for one.
+func (rp reply) document(p string, withBody bool) (memory.Document, error) {
+	version, err := parseVersion(rp.headers["version"])
+	if err != nil {
+		return memory.Document{}, fmt.Errorf("memory: malformed response: %w", err)
 	}
-	return memory.Document{
-		Path:     p,
-		Body:     body,
-		Version:  version,
-		Modified: meta["modified"],
-	}, nil
+	doc := memory.Document{Path: p, Version: version, Modified: rp.headers["modified"]}
+	if withBody {
+		doc.Body = rp.body
+	}
+	return doc, nil
 }
 
 // statusError maps the status word to a [memory] sentinel: only ok,
@@ -182,18 +197,9 @@ func statusError(p string, meta map[string]string) error {
 	}
 }
 
-// parseResult splits a demarkus-mcp text response into the header map and body.
-// The response is shaped as:
-//
-//	status: <word>
-//	key: value
-//	key: value
-//	<blank line>
-//	<body lines>
-//
-// The body starts on the first line after a blank separator. When no blank
-// separator is present, the body is empty (e.g. error responses that are
-// headers only).
+// parseResult splits a demarkus-mcp response into "key: value" header
+// lines and the body after the first blank line; a response with no
+// blank line (an error with headers only) has an empty body.
 func parseResult(text string) (headers map[string]string, body string, err error) {
 	headers = make(map[string]string)
 	idx := 0

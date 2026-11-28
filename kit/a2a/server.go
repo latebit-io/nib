@@ -89,8 +89,8 @@ func NewServer(cfg ServerConfig) (http.Handler, error) {
 	case cfg.Name == "":
 		return nil, errors.New("a2a: a server needs a name")
 	}
-	// The card names this address, and clients send the token to it.
-	if err := httporigin.CheckEndpoint(cfg.URL); err != nil {
+	// Where it is served is the host's choice; [ServeURL] keeps nib's local.
+	if _, err := httporigin.Page(cfg.URL); err != nil {
 		return nil, fmt.Errorf("a2a: server URL: %w", err)
 	}
 	card := &a2a.AgentCard{

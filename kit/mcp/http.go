@@ -19,10 +19,10 @@ type HTTPOptions struct {
 }
 
 // NewHTTPClient prepares a connection to a Streamable HTTP server at
-// endpoint, made by [Client.Initialize]. The endpoint must be https,
-// or http to this machine: anything else would send tokens in the clear.
+// endpoint, made by [Client.Initialize]. Plain http is allowed; [Connect]
+// warns when credentials would go over it to another network.
 func NewHTTPClient(endpoint string, opts HTTPOptions) (*Client, error) {
-	if err := httporigin.CheckEndpoint(endpoint); err != nil {
+	if _, err := httporigin.Page(endpoint); err != nil {
 		return nil, fmt.Errorf("mcp: %w", err)
 	}
 	client := httporigin.Client(endpoint, opts.Headers)
@@ -39,7 +39,7 @@ func signInClient() *http.Client {
 		if len(via) >= httporigin.MaxRedirects {
 			return fmt.Errorf("stopped after %d redirects", httporigin.MaxRedirects)
 		}
-		if err := httporigin.CheckEndpoint(req.URL.String()); err != nil {
+		if err := requireTLS(req.URL.String()); err != nil {
 			return fmt.Errorf("refusing a redirect: %w", err)
 		}
 		if from := httporigin.Of(via[0].URL.String()); req.Method != http.MethodGet && httporigin.Of(req.URL.String()) != from {

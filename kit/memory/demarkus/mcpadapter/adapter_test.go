@@ -149,7 +149,7 @@ func TestWriteStatuses(t *testing.T) {
 			"mark_append": {Text: "status: " + status + "\nversion: 3\nmodified: 2026-04-16T10:00:00Z\n\n"},
 		}}
 		_, err := newAdapter(stub).Append(context.Background(), "/journal.md", "\nline\n", 2)
-		if (wantErr == nil && err != nil) || (wantErr != nil && !errors.Is(err, wantErr)) {
+		if !errors.Is(err, wantErr) {
 			t.Errorf("status %q: err = %v; want %v", status, err, wantErr)
 		}
 	}
@@ -269,6 +269,11 @@ func TestUnfence(t *testing.T) {
 		"# plain\n":                         "# plain\n",
 		"<doc-ab12>\nx\n</doc-ffff>\n":      "<doc-ab12>\nx\n</doc-ffff>\n",
 		"text <doc-ab12>\nx\n</doc-ab12>\n": "text <doc-ab12>\nx\n</doc-ab12>\n",
+		"<doc-ab12>\n</doc-ab12>\n":         "",
+		"<doc-ab12>\nx\n</doc-ab12>":        "x\n",
+		// The closing text inside a line is the document's own.
+		"<doc-ab12>\nKeep </doc-ab12> as text.\nTail\n": "<doc-ab12>\nKeep </doc-ab12> as text.\nTail\n",
+		"<doc-ab12>\nx\n</doc-ab12> more\n":             "<doc-ab12>\nx\n</doc-ab12> more\n",
 	} {
 		if got := unfence(body); got != want {
 			t.Errorf("unfence(%q) = %q; want %q", body, got, want)
@@ -283,6 +288,17 @@ func TestRefusalReason(t *testing.T) {
 	}}
 	_, err := newAdapter(stub).Publish(context.Background(), "/a.md", "x", 0)
 	if !errors.Is(err, memory.ErrServer) || !strings.Contains(err.Error(), "near-duplicate of /b.md") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+// TestListRefusalReason: a list answers refusals the way writes do.
+func TestListRefusalReason(t *testing.T) {
+	stub := &stubCaller{responses: map[string]mcp.ToolResult{
+		"mark_list": {Text: "status: bad-request\n\n<doc-ab12>\nno such scope\n</doc-ab12>\n"},
+	}}
+	_, err := newAdapter(stub).List(context.Background(), "/x/")
+	if !errors.Is(err, memory.ErrServer) || !strings.Contains(err.Error(), "no such scope") || strings.Contains(err.Error(), "doc-ab12") {
 		t.Errorf("err = %v", err)
 	}
 }

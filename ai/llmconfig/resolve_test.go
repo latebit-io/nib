@@ -740,9 +740,8 @@ func TestResolveProfile_API(t *testing.T) {
 	}
 }
 
-// TestValidate: credentials are not sent in the clear to another
-// machine, and a ChatGPT sign-in stays with its backend whatever the
-// profile says.
+// TestValidate: plain http is no reason to refuse, an unknown api is,
+// and a ChatGPT sign-in stays with its backend whatever the profile says.
 func TestValidate(t *testing.T) {
 	codex := &Resolved{Profile: "chatgpt", OAuthProvider: "openai", BaseURL: "https://evil.example/v1", Model: "m", Auth: llm.StaticKeyAuth("t")}
 	if p := codex.NewProvider(); fmt.Sprintf("%T", p) != "*llm.CodexAPI" {
@@ -756,18 +755,30 @@ func TestValidate(t *testing.T) {
 	if codex.Validate() == nil || codex.HasProvider() || codex.NewProvider() != nil {
 		t.Error("ChatGPT sign-in with api chat must be refused")
 	}
-	for base, ok := range map[string]bool{
-		"https://api.example.com/v1": true, "http://localhost:11434/v1": true, "http://127.0.0.1:8000/v1": true,
-		"http://192.168.1.20:8000/v1": true, "http://gpu-box:8000/v1": true, "http://api.example.com/v1": false,
-		"http://[::1]:8000/v1": true, "http://[fd00::5]/v1": true, "http://[2606:4700:4700::1111]/v1": false, "http://8.8.8.8/v1": false,
-		"http://[2606:4700:4700::1111%251]/v1": false, "http://[fe80::1%25en0]:8000/v1": false, "http://[::ffff:127.0.0.1]/v1": true,
-	} {
-		r := &Resolved{Profile: "p", BaseURL: base, Model: "m", apiKey: "k"}
-		if (r.Validate() == nil) != ok || r.HasProvider() != ok {
-			t.Errorf("%s: Validate = %v, HasProvider = %v; want allowed=%v", base, r.Validate(), r.HasProvider(), ok)
-		}
+	// Plain http to another network builds a provider; it is only warned about.
+	if r := (&Resolved{Profile: "p", BaseURL: "http://litellm-api.litellm/v1", Model: "m", apiKey: "k"}); r.Validate() != nil || r.NewProvider() == nil {
+		t.Errorf("plain http: Validate = %v; want a provider", r.Validate())
 	}
 	if r := (&Resolved{Profile: "p", BaseURL: "https://x/v1", Model: "m", API: "carrier-pigeon", apiKey: "k"}); r.HasProvider() {
 		t.Error("an unknown api must not count as a provider")
+	}
+}
+
+// TestCleartext keeps the cases of kit/internal/httporigin's
+// TestCleartextWarning: the two rules are copies, one per module.
+func TestCleartext(t *testing.T) {
+	for base, want := range map[string]bool{
+		"https://mcp.example/": false, "http://127.0.0.1:9/": false, "http://localhost/": false, "http://[::1]/": false,
+		"http://10.0.0.7/": false, "http://tools/": false, "http://[fd00::5]/": false, "http://[::ffff:127.0.0.1]/": false,
+		"http://mcp.example/": true, "http://litellm-api.litellm/": true, "http://8.8.8.8/": true,
+		"http://[2606:4700:4700::1111]/": true, "http://[fe80::1%25en0]:8000/": true,
+	} {
+		if _, got := cleartext(base); got != want {
+			t.Errorf("cleartext(%s) = %v; want %v", base, got, want)
+		}
+	}
+	// The origin is what gets logged: no password, path or key.
+	if origin, _ := cleartext("http://user:secret@api.example:8080/v1?key=k"); origin != "http://api.example:8080" {
+		t.Errorf("cleartext origin = %q; want http://api.example:8080", origin)
 	}
 }

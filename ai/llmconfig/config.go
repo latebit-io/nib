@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/latebit-io/nib/ai/llm"
 	"github.com/latebit-io/nib/ai/oauth"
@@ -115,23 +116,15 @@ func (r *Resolved) HasProvider() bool {
 }
 
 // Validate reports what keeps the profile from building a provider other
-// than missing credentials: an api nib does not know, a ChatGPT sign-in
-// pointed away from its backend, or credentials sent over plain http.
+// than missing credentials: an api nib does not know, or a ChatGPT
+// sign-in pointed away from its backend.
 func (r *Resolved) Validate() error {
 	if _, ok := r.wireAPI(); !ok {
 		return fmt.Errorf("profile %s: unknown api %q (use %s, %s or %s)", r.Profile, r.API, APIChat, APIMessages, APIResponses)
 	}
-	if r.chatGPT() {
-		// Its token is for the Codex backend alone, whatever base_url says.
-		if r.API != "" && r.API != APIResponses {
-			return fmt.Errorf("profile %s: a ChatGPT sign-in works only with the Codex backend, not api %q", r.Profile, r.API)
-		}
-		return nil
-	}
-	if r.apiKey != "" || r.OAuthProvider != "" {
-		if err := plainHTTP(r.BaseURL); err != nil {
-			return fmt.Errorf("profile %s: %w", r.Profile, err)
-		}
+	// A ChatGPT token is for the Codex backend alone, whatever base_url says.
+	if r.chatGPT() && r.API != "" && r.API != APIResponses {
+		return fmt.Errorf("profile %s: a ChatGPT sign-in works only with the Codex backend, not api %q", r.Profile, r.API)
 	}
 	return nil
 }
@@ -142,28 +135,42 @@ func (r *Resolved) chatGPT() bool {
 	return r.apiKey == "" && r.OAuthProvider == string(oauth.ProviderOpenAI)
 }
 
-// plainHTTP refuses an http base URL on another machine, where a key
-// would cross the network in the clear. A server on this machine, a
-// private address or a bare host name on the local network is allowed.
-func plainHTTP(base string) error {
+// cleartext returns base's origin (no user info, path or query) when it is
+// plain http to a host that may be elsewhere: not this machine, a private
+// address or a bare name. kit/internal/httporigin has the same rule.
+func cleartext(base string) (origin string, ok bool) {
 	u, err := url.Parse(base)
 	if err != nil || u.Scheme != "http" {
-		return nil // https, or a URL the request itself will reject
+		return "", false // https, or a URL the request itself will reject
 	}
 	host := u.Hostname()
-	refused := fmt.Errorf("refusing to send credentials over plain http to %s; use https", host)
 	// An address first: an IPv6 one has no dot but may be anywhere.
 	// netip takes a zone (fe80::1%eth0), which net.ParseIP refuses.
 	if ip, err := netip.ParseAddr(host); err == nil {
 		if ip.IsLoopback() || ip.IsPrivate() {
-			return nil
+			return "", false
 		}
-		return refused
+	} else if host == "localhost" || !strings.Contains(host, ".") {
+		return "", false
 	}
-	if host == "localhost" || !strings.Contains(host, ".") {
-		return nil
+	return "http://" + u.Host, true
+}
+
+// warnedCleartext holds the origins already warned about: a provider is
+// built per model and per switch, and one line says it.
+var warnedCleartext sync.Map
+
+// warnCleartext logs, once per origin, that credentials go to it over
+// plain http. A service mesh or a TLS proxy may secure it, which nib cannot see.
+// The origin alone is logged: base may carry a password or a key.
+func warnCleartext(profile, base string) {
+	origin, ok := cleartext(base)
+	if !ok {
+		return
 	}
-	return refused
+	if _, seen := warnedCleartext.LoadOrStore(origin, true); !seen {
+		slog.Warn("llmconfig: credentials go over plain http; use https unless the network secures it", "profile", profile, "origin", origin)
+	}
 }
 
 // SetAPIKey sets the API key on the resolved configuration.
@@ -208,6 +215,7 @@ func (r *Resolved) NewProvider() llm.Provider {
 	default:
 		return nil
 	}
+	warnCleartext(r.Profile, r.BaseURL) // credentials are set from here on
 	switch api {
 	case APIMessages:
 		return llm.NewAnthropicAPI(r.BaseURL, r.Model, auth, r.PromptCaching, effort)

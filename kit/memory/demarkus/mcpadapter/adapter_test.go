@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/latebit-io/nib/kit/mcp"
@@ -137,6 +138,23 @@ func TestAppendArgs(t *testing.T) {
 	}
 }
 
+// TestWriteStatuses: a write succeeds on the status word, whatever the
+// server says after it, and a failure word still fails.
+func TestWriteStatuses(t *testing.T) {
+	for status, wantErr := range map[string]error{
+		"ok": nil, "created v1": nil, "created v3 (was v2)": nil, "appended": nil,
+		"conflict v3": memory.ErrConflict, "created-ish": memory.ErrServer,
+	} {
+		stub := &stubCaller{responses: map[string]mcp.ToolResult{
+			"mark_append": {Text: "status: " + status + "\nversion: 3\nmodified: 2026-04-16T10:00:00Z\n\n"},
+		}}
+		_, err := newAdapter(stub).Append(context.Background(), "/journal.md", "\nline\n", 2)
+		if !errors.Is(err, wantErr) {
+			t.Errorf("status %q: err = %v; want %v", status, err, wantErr)
+		}
+	}
+}
+
 func TestListExtractsLinks(t *testing.T) {
 	// mark_list returns a markdown index with relative link targets.
 	body := `# /docs/
@@ -227,5 +245,60 @@ func TestParseResultMalformedHeader(t *testing.T) {
 	_, _, err := parseResult("bogus line\n\nbody")
 	if !errors.Is(err, memory.ErrServer) {
 		t.Fatalf("expected ErrServer, got %v", err)
+	}
+}
+
+// TestFetchWholeBody: the adapter asks for the whole document and takes
+// it out of the fence newer servers put round it.
+func TestFetchWholeBody(t *testing.T) {
+	stub := &stubCaller{responses: map[string]mcp.ToolResult{
+		"mark_fetch": {Text: "status: ok\nversion: 2\n\n<doc-0a1b>\n# Title\nbody\n</doc-0a1b>\n"},
+	}}
+	doc, err := newAdapter(stub).Fetch(context.Background(), "/a.md")
+	if err != nil || doc.Body != "# Title\nbody\n" {
+		t.Errorf("fetch = %q, %v", doc.Body, err)
+	}
+	if stub.calls[0].args["force"] != true {
+		t.Errorf("args = %v; want force", stub.calls[0].args)
+	}
+}
+
+func TestUnfence(t *testing.T) {
+	for body, want := range map[string]string{
+		"<doc-ab12>\nx\n</doc-ab12>\n":      "x\n",
+		"# plain\n":                         "# plain\n",
+		"<doc-ab12>\nx\n</doc-ffff>\n":      "<doc-ab12>\nx\n</doc-ffff>\n",
+		"text <doc-ab12>\nx\n</doc-ab12>\n": "text <doc-ab12>\nx\n</doc-ab12>\n",
+		"<doc-ab12>\n</doc-ab12>\n":         "",
+		"<doc-ab12>\nx\n</doc-ab12>":        "x\n",
+		// The closing text inside a line is the document's own.
+		"<doc-ab12>\nKeep </doc-ab12> as text.\nTail\n": "<doc-ab12>\nKeep </doc-ab12> as text.\nTail\n",
+		"<doc-ab12>\nx\n</doc-ab12> more\n":             "<doc-ab12>\nx\n</doc-ab12> more\n",
+	} {
+		if got := unfence(body); got != want {
+			t.Errorf("unfence(%q) = %q; want %q", body, got, want)
+		}
+	}
+}
+
+// TestRefusalReason: a refused write carries the server's reason.
+func TestRefusalReason(t *testing.T) {
+	stub := &stubCaller{responses: map[string]mcp.ToolResult{
+		"mark_publish": {Text: "status: bad-request\n\n# Bad request\n\nnear-duplicate of /b.md\nFix: update that document.\n"},
+	}}
+	_, err := newAdapter(stub).Publish(context.Background(), "/a.md", "x", 0)
+	if !errors.Is(err, memory.ErrServer) || !strings.Contains(err.Error(), "near-duplicate of /b.md") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+// TestListRefusalReason: a list answers refusals the way writes do.
+func TestListRefusalReason(t *testing.T) {
+	stub := &stubCaller{responses: map[string]mcp.ToolResult{
+		"mark_list": {Text: "status: bad-request\n\n<doc-ab12>\nno such scope\n</doc-ab12>\n"},
+	}}
+	_, err := newAdapter(stub).List(context.Background(), "/x/")
+	if !errors.Is(err, memory.ErrServer) || !strings.Contains(err.Error(), "no such scope") || strings.Contains(err.Error(), "doc-ab12") {
+		t.Errorf("err = %v", err)
 	}
 }

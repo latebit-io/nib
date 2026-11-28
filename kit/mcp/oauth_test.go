@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -434,5 +435,26 @@ func TestSignInClient(t *testing.T) {
 		if err := hop(c.method, c.from, c.to); (err == nil) != c.ok {
 			t.Errorf("%s %s -> %s: %v, want allowed=%v", c.method, c.from, c.to, err, c.ok)
 		}
+	}
+}
+
+// TestOAuth_NeedsTLS: a sign-in is neither made with nor sent to a plain
+// http server on another network; a server on this machine still may.
+func TestOAuth_NeedsTLS(t *testing.T) {
+	store := OpenTokenStore(filepath.Join(t.TempDir(), "auth.json"))
+	plain := Server{Name: "plain", URL: "http://mcp.example/mcp"}
+	if err := Login(context.Background(), plain, store, LoginOptions{}); err == nil || !strings.Contains(err.Error(), "needs https") {
+		t.Errorf("Login = %v; want it refused", err)
+	}
+	h := newAuthHandler(plain, store)
+	if src, err := h.TokenSource(context.Background()); src != nil || err != nil {
+		t.Errorf("TokenSource = %v, %v; want no token", src, err)
+	}
+	resp := &http.Response{Body: io.NopCloser(strings.NewReader(""))}
+	if err := h.Authorize(context.Background(), nil, resp); err == nil || !strings.Contains(err.Error(), "needs https") || errors.As(err, new(*LoginRequiredError)) {
+		t.Errorf("Authorize = %v; want an https error, not a sign-in prompt", err)
+	}
+	if h := newAuthHandler(Server{Name: "local", URL: "http://127.0.0.1:9/mcp"}, store); h.noTLS != nil {
+		t.Errorf("a server on this machine was refused: %v", h.noTLS)
 	}
 }

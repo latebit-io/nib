@@ -171,7 +171,7 @@ func refusal(s Server, taken map[string]Origin, trustProject bool) error {
 	case s.URL != "" && s.Command != "":
 		return errors.New("has both a command and a url")
 	case s.URL != "":
-		if err := httporigin.CheckEndpoint(s.URL); err != nil {
+		if _, err := httporigin.Page(s.URL); err != nil {
 			return err
 		}
 	case strings.TrimSpace(s.Command) == "":

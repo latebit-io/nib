@@ -32,8 +32,8 @@ func TestDiscover_HTTPServers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(names(cfg.Servers), ","); got != "bare,local,remote" {
-		t.Errorf("servers = %s, want bare,local,remote", got)
+	if got := strings.Join(names(cfg.Servers), ","); got != "bare,local,plain,remote" {
+		t.Errorf("servers = %s, want bare,local,plain,remote", got)
 	}
 	for _, s := range cfg.Servers {
 		if s.Name == "remote" && (s.Headers["X-Team"] != "core" || s.ClientID != "nib-app" || s.Target() != "https://mcp.example/mcp") {
@@ -45,7 +45,7 @@ func TestDiscover_HTTPServers(t *testing.T) {
 		reasons[r.Server.Name] = r.Err.Error()
 	}
 	for name, want := range map[string]string{
-		"old": "deprecated", "plain": "https", "both": "both a command and a url", "secret": "may not",
+		"old": "deprecated", "both": "both a command and a url", "secret": "may not",
 	} {
 		if !strings.Contains(reasons[name], want) {
 			t.Errorf("%s refused with %q, want it to mention %q", name, reasons[name], want)
@@ -260,5 +260,37 @@ func TestPromptCommand_FetchesOffTheLoop(t *testing.T) {
 	}
 	if len(sess.sent) != 1 || !strings.HasPrefix(sess.sent[0], "Greet Ada") {
 		t.Errorf("sent %q", sess.sent)
+	}
+}
+
+// TestCredentialsWarning: plain http to another network is warned about
+// only when credentials would go over it.
+func TestCredentialsWarning(t *testing.T) {
+	headers := map[string]string{"Authorization": "Bearer x"}
+	for _, tc := range []struct {
+		server Server
+		warn   bool
+	}{
+		{Server{URL: "http://mcp.example/mcp", Headers: headers}, true},
+		{Server{URL: "http://mcp.example/mcp"}, false},
+		{Server{URL: "https://mcp.example/mcp", Headers: headers}, false},
+		{Server{URL: "http://127.0.0.1:9/mcp", Headers: headers}, false},
+		{Server{Command: "x"}, false},
+	} {
+		if got := credentialsWarning(tc.server) != nil; got != tc.warn {
+			t.Errorf("%+v: warns = %v; want %v", tc.server, got, tc.warn)
+		}
+	}
+	// A server that fails may have had its headers already: it warns too.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // fails without the network
+	s := Connect(ctx, []Server{{Name: "remote", URL: "http://mcp.example/mcp", Headers: headers}}, ConnectOptions{})
+	defer func() {
+		if err := s.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	if len(s.Failed) != 1 || len(s.Warnings) != 1 {
+		t.Errorf("failed = %v, warnings = %v; want one of each", s.Failed, s.Warnings)
 	}
 }

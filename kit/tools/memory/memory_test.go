@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -107,7 +108,14 @@ var fetchToolTests = []struct {
 		mockStore{fetchDoc: kitmemory.Document{Path: "/doc.md", Version: 1, Modified: "2026-04-01T00:00:00Z", Body: "# Project\n\n## Alpha\n\nContent.\n\n## Beta\n\nMore.\n"}}, "- Alpha"},
 	{"section case insensitive", `{"path": "/doc.md", "section": "current state"}`,
 		mockStore{fetchDoc: kitmemory.Document{Path: "/doc.md", Version: 1, Modified: "2026-04-01T00:00:00Z", Body: "## Current State\n\nFound it.\n"}}, "Found it."},
+	{"large answers with sections", `{"path": "/big.md"}`,
+		mockStore{fetchDoc: kitmemory.Document{Path: "/big.md", Version: 4, Body: largeDoc}}, "Call again with section"},
+	{"large whole when asked", `{"path": "/big.md", "whole": true}`,
+		mockStore{fetchDoc: kitmemory.Document{Path: "/big.md", Version: 4, Body: largeDoc}}, "tail line"},
 }
+
+// largeDoc is a document over the size memory_fetch returns unasked.
+var largeDoc = "# Big\n\n## Part\n\n" + strings.Repeat("filler line\n", maxWholeBytes/12+1) + "tail line\n"
 
 func TestFetchTool(t *testing.T) {
 	for _, tt := range fetchToolTests {
@@ -531,6 +539,48 @@ func TestListSections(t *testing.T) {
 			t.Errorf("expected no sections message, got: %q", result)
 		}
 	})
+
+	// A long list drops its deepest level first: what is listed can be
+	// fetched to see the rest.
+	t.Run("deep levels left out", func(t *testing.T) {
+		var doc strings.Builder
+		doc.WriteString("# Title\n## Part A\n")
+		for i := range 200 {
+			fmt.Fprintf(&doc, "### Deep heading %03d\n", i)
+		}
+		doc.WriteString("## Part B\n")
+		result := listSections(doc.String())
+		if !strings.Contains(result, "  - Part A\n  - Part B\n") || strings.Contains(result, "Deep heading") {
+			t.Errorf("want parts listed and deep headings left out, got:\n%s", result)
+		}
+		if !strings.Contains(result, "(200 more headings not listed") {
+			t.Errorf("want the count of left-out headings, got:\n%s", result)
+		}
+	})
+
+	t.Run("shallowest level cut", func(t *testing.T) {
+		var doc strings.Builder
+		for i := range 300 {
+			fmt.Fprintf(&doc, "# Top heading %03d\n", i)
+		}
+		result := listSections(doc.String())
+		listed := strings.Count(result, "- Top heading")
+		if listed == 0 || listed == 300 || len(result) > maxSectionsBytes+100 {
+			t.Fatalf("want a cut list within the cap, got %d entries, %d bytes", listed, len(result))
+		}
+		if !strings.Contains(result, fmt.Sprintf("(%d more headings not listed", 300-listed)) {
+			t.Errorf("want the count of left-out headings, got tail:\n%s", result[len(result)-120:])
+		}
+	})
+}
+
+// TestExtractSectionExact: a section comes back as written, not with
+// its lines spaced apart.
+func TestExtractSectionExact(t *testing.T) {
+	got, ok := extractSection("# A\nx\n## A1\ny\n# B\nz\n", "A")
+	if want := "# A\nx\n## A1\ny\n"; !ok || got != want {
+		t.Errorf("extractSection = %q, %v; want %q", got, ok, want)
+	}
 }
 
 func TestToolDefinitions(t *testing.T) {

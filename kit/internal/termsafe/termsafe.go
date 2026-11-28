@@ -17,3 +17,13 @@ func Text(text string) string {
 		return c
 	}, text)
 }
+
+// Line is [Text] on one line, runs of space collapsed, cut to limit
+// runes: server text bound for a model, an error or a listing.
+func Line(text string, limit int) string {
+	text = strings.Join(strings.Fields(Text(text)), " ")
+	if r := []rune(text); len(r) > limit {
+		text = string(r[:limit]) + "…"
+	}
+	return text
+}

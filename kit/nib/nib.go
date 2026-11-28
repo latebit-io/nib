@@ -221,6 +221,7 @@ func (a *Assembly) connect(ctx context.Context, opts Options) {
 	for _, f := range a.remote.Failed {
 		a.warn(fmt.Errorf("A2A agent %s: %w", f.Agent.Name, f.Err))
 	}
+	a.Warnings = append(a.Warnings, slices.Concat(a.session.Warnings, a.remote.Warnings)...)
 }
 
 // machinery returns the hooks every run goes through: output

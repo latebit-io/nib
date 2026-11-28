@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -17,7 +16,6 @@ import (
 
 	"github.com/latebit-io/nib/kit"
 	"github.com/latebit-io/nib/kit/internal/httporigin"
-	"github.com/latebit-io/nib/kit/internal/termsafe"
 )
 
 // connectTimeout bounds fetching one agent's card.
@@ -33,7 +31,10 @@ type Session struct {
 	// Refused are the agents the config left out; Failed, those that
 	// could not be connected. Each carries its reason.
 	Refused, Failed []Refusal
-	agents          []*remote
+	// Warnings are what the person should know about the agents, failed
+	// or not, such as headers sent to one over plain http.
+	Warnings []error
+	agents   []*remote
 }
 
 // Connect fetches the card of every agent in cfg at once, each within
@@ -52,6 +53,12 @@ func Connect(ctx context.Context, cfg Config) *Session {
 	}
 	wg.Wait()
 	for i, r := range results {
+		// An agent that failed may have had the headers already, with its card.
+		if a := cfg.Agents[i]; len(a.Headers) > 0 {
+			if w := httporigin.CleartextWarning(a.URL); w != nil {
+				s.Warnings = append(s.Warnings, fmt.Errorf("A2A agent %s: %w", a.Name, w))
+			}
+		}
 		if errs[i] != nil {
 			s.Failed = append(s.Failed, Refusal{Agent: cfg.Agents[i], Err: errs[i]})
 			continue
@@ -114,11 +121,10 @@ func agentEntry(a Agent, status string) kit.Plugin {
 	return kit.Plugin{Kind: kit.KindTool, Name: ToolNamePrefix + a.Name, Description: status, Source: "a2a:" + a.Source}
 }
 
-// connect fetches a's card and opens a client on an interface it offers
-// on a's own origin: the configured headers are for that origin alone,
-// and a message must not leave in the clear.
+// connect fetches a's card and opens a client on an interface on a's own
+// origin, which alone gets the headers.
 func connect(ctx context.Context, a Agent) (*remote, error) {
-	if err := httporigin.CheckEndpoint(a.URL); err != nil {
+	if _, err := httporigin.Page(a.URL); err != nil {
 		return nil, err
 	}
 	own := httporigin.Of(a.URL)
@@ -182,14 +188,4 @@ func (c *capped) Read(p []byte) (int, error) {
 	n, err := c.ReadCloser.Read(p)
 	c.left -= int64(n)
 	return n, err
-}
-
-// clean turns text from a remote card into one printable line of
-// bounded length: it reaches the model and the --plugins listing.
-func clean(s string, limit int) string {
-	s = strings.Join(strings.Fields(termsafe.Text(s)), " ")
-	if r := []rune(s); len(r) > limit {
-		s = string(r[:limit]) + "…"
-	}
-	return s
 }

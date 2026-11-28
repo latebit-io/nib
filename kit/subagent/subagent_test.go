@@ -128,6 +128,36 @@ func TestRefusedDefinitions(t *testing.T) {
 	}
 }
 
+// TestWorktreeAgent: an agent asking for a worktree runs on the host the
+// session makes for it, and the answer says what became of the worktree,
+// even when the child fails.
+func TestWorktreeAgent(t *testing.T) {
+	var calls, stopped []string
+	provider := llmtest.NewScripted(llmtest.ToolCalls(llmtest.Call("1", "write_file", `{"path":"x"}`)), llmtest.Text("changed x"))
+	base := host(provider, []kit.Tool{tool("read_file", &calls)}, &stopped)
+	finished := 0
+	base.Worktree = func(_ context.Context, name string) (Host, func() string, error) {
+		h := host(provider, []kit.Tool{tool("write_file", &calls)}, &stopped)
+		h.Prompt = func(persona string) string { return persona + "\n\nin the worktree of " + name }
+		return h, func() string { finished++; return "kept at /tmp/wt" }, nil
+	}
+	tools, errs := AgentTools([]agentdef.Definition{{Name: "iso", Description: "x", SystemPrompt: "You change.", Isolation: agentdef.IsolationWorktree}}, base)
+	if len(errs) != 0 || len(tools) != 1 {
+		t.Fatalf("tools %d, errs %v", len(tools), errs)
+	}
+	res := tools[0].Execute(context.Background(), call(`{"task":"change x"}`))
+	if res.IsError || res.Content != "changed x\n\nkept at /tmp/wt" || finished != 1 {
+		t.Errorf("result = %+v, finished %d", res, finished)
+	}
+	if got := provider.Requests()[0].Messages[0].Content; got != "You change.\n\nin the worktree of iso" || strings.Join(calls, "|") != "write_file x" {
+		t.Errorf("child prompt %q, calls %v; want the worktree host's", got, calls)
+	}
+	res = tools[0].Execute(context.Background(), call(`{"task":"again"}`)) // the script is spent: the child fails
+	if !res.IsError || !strings.HasSuffix(res.Content, "kept at /tmp/wt") || finished != 2 {
+		t.Errorf("failed child: %+v, finished %d", res, finished)
+	}
+}
+
 // TestForkTool: a forked skill's instructions are the child's task, with
 // whatever the caller adds; the task argument is optional.
 func TestForkTool(t *testing.T) {

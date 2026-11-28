@@ -21,6 +21,7 @@ import (
 	"github.com/latebit-io/nib/kit"
 	"github.com/latebit-io/nib/kit/agentdef"
 	"github.com/latebit-io/nib/kit/hookmap"
+	"github.com/latebit-io/nib/kit/internal/toolshell"
 	"github.com/latebit-io/nib/kit/internal/userconfig"
 	"github.com/latebit-io/nib/kit/skill"
 	"github.com/latebit-io/nib/kit/toolperm"
@@ -57,6 +58,10 @@ type Host struct {
 	// a grant like Read(src/*) is checked on it. Optional: without it the
 	// path is only cleaned.
 	Resolve func(path string) (string, error)
+	// Worktree returns the host for a child in a git worktree of its own,
+	// and a function to call when it is done that says what became of the
+	// worktree. Optional: without it, an agent asking for one is left out.
+	Worktree func(ctx context.Context, name string) (Host, func() string, error)
 }
 
 // task is one kind of child.
@@ -69,6 +74,7 @@ type task struct {
 	model    string
 	effort   string
 	maxTurns int
+	isolated bool // runs in a worktree of its own
 	host     Host
 }
 
@@ -93,15 +99,16 @@ func newTask(name, description string, allowed, disallowed []string, t task) (*t
 	return &t, nil
 }
 
-// AgentTools returns a tool per definition. A definition nib cannot run
-// as asked is left out with the reason: one asking for a worktree would
-// otherwise run in the project itself.
+// AgentTools returns a tool per definition. A definition the host cannot
+// run as asked is left out with the reason: one asking for a worktree
+// would otherwise run in the project itself.
 func AgentTools(defs []agentdef.Definition, host Host) ([]kit.Tool, []error) {
 	var tools []kit.Tool
 	var errs []error
 	for _, d := range defs {
-		if d.Isolation == agentdef.IsolationWorktree {
-			errs = append(errs, fmt.Errorf("agent %s asks for a worktree, which nib does not offer yet; left out", d.Name))
+		isolated := d.Isolation == agentdef.IsolationWorktree
+		if isolated && host.Worktree == nil {
+			errs = append(errs, fmt.Errorf("agent %s asks for a worktree, which this session cannot make; left out", d.Name))
 			continue
 		}
 		persona := d.SystemPrompt
@@ -115,7 +122,7 @@ func AgentTools(defs []agentdef.Definition, host Host) ([]kit.Tool, []error) {
 			}
 		}
 		t, err := newTask(ToolNamePrefix+d.Name, d.Description, d.AllowedTools, d.DisallowedTools, task{
-			kind: d.Name, persona: persona, model: d.Model, effort: d.Effort, maxTurns: d.MaxTurns, host: host,
+			kind: d.Name, persona: persona, model: d.Model, effort: d.Effort, maxTurns: d.MaxTurns, isolated: isolated, host: host,
 		})
 		if err != nil {
 			errs = append(errs, fmt.Errorf("agent %s: %w", d.Name, err))
@@ -193,7 +200,7 @@ func nibGrants(allowed, disallowed []string, resolve func(string) (string, error
 func (t *task) Definition() llm.ToolDef { return t.def }
 
 // Execute implements [agent.Tool]: it runs one child to the end.
-func (t *task) Execute(ctx context.Context, call llm.ToolCall) agent.ToolResult {
+func (t *task) Execute(ctx context.Context, call llm.ToolCall) (result agent.ToolResult) {
 	args, err := llm.DecodeArguments[struct {
 		Task string `json:"task"`
 	}](t.def.Function.Parameters, call.Function.Arguments)
@@ -201,13 +208,35 @@ func (t *task) Execute(ctx context.Context, call llm.ToolCall) agent.ToolResult 
 		return failed("invalid arguments: %v", err)
 	}
 	goal := strings.TrimSpace(strings.Join([]string{t.brief, args.Task}, "\n\n"))
-	provider, err := t.host.Provider(t.model, t.effort)
+	host := t.host
+	if t.isolated {
+		h, finish, err := t.host.Worktree(ctx, t.kind)
+		if err != nil {
+			return failed("%s needs a worktree: %v", t.kind, err)
+		}
+		host = h
+		// The caller learns where the changes are, whatever the child did.
+		defer func() {
+			if note := finish(); note != "" {
+				result.Content += "\n\n" + note
+			}
+		}()
+	}
+	return t.run(ctx, host, goal)
+}
+
+// run runs one child on host to the end.
+func (t *task) run(ctx context.Context, host Host, goal string) agent.ToolResult {
+	provider, err := host.Provider(t.model, t.effort)
 	if err != nil {
 		return failed("no model for %s: %v", t.kind, err)
 	}
+	hooks := host.Hooks(provider)
+	// Bound after the grants: a skill's directives get the child's shell, if any.
+	tools := toolshell.Bind(grant(host.Tools(), t.grants, host.Resolve), hooks)
 	child, err := kit.New(kit.Config{
 		Provider: provider,
-		Toolset:  kit.Toolset{Tools: grant(t.host.Tools(), t.grants, t.host.Resolve), Hooks: t.host.Hooks(provider)},
+		Toolset:  kit.Toolset{Tools: tools, Hooks: hooks},
 		MaxTurns: t.maxTurns,
 	})
 	if err != nil {
@@ -215,12 +244,12 @@ func (t *task) Execute(ctx context.Context, call llm.ToolCall) agent.ToolResult 
 	}
 	defer child.Close()
 	res, err := child.Run(ctx, []llm.Message{
-		{Role: "system", Content: t.host.Prompt(t.persona)},
+		{Role: "system", Content: host.Prompt(t.persona)},
 		{Role: "user", Content: goal},
 	})
 	answer := strings.TrimSpace(res.Done.FinalText)
-	if t.host.OnStop != nil {
-		t.host.OnStop(context.WithoutCancel(ctx), t.kind, answer)
+	if host.OnStop != nil {
+		host.OnStop(context.WithoutCancel(ctx), t.kind, answer)
 	}
 	if err == nil {
 		err = res.Done.Err

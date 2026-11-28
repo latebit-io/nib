@@ -435,6 +435,32 @@ func TestRun_AnswersApprovalRequests(t *testing.T) {
 	h.ended()
 }
 
+// TestRun_ApprovalShowsThePreview: what a call would change is shown
+// under its question, with control characters made harmless.
+func TestRun_ApprovalShowsThePreview(t *testing.T) {
+	touch := agent.NewTool("touch", "Changes something.", func(context.Context, noArgs) (string, error) { return "touched", nil })
+	provider := llmtest.NewScripted(llmtest.ToolCalls(llmtest.Call("c1", "touch", `{}`)), llmtest.Text("all done"))
+	gate := permission.New()
+	gate.Register("touch", func(string) permission.Check {
+		return permission.Check{Detail: "a.go", Preview: func() string { return "@@ line 1 @@\n-old\n+new\x1b[2J" }}
+	})
+	gate.SetMode(permission.Approve)
+	ag, err := kit.New(kit.Config{Provider: provider, Toolset: kit.Toolset{Tools: []kit.Tool{touch}, Hooks: gate.Hooks()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(ag.Close)
+	h := start(t, ag, "", func(r *REPL, _ *command.Registry) { gate.SetAsker(r.Ask) })
+	h.typeLine("do it")
+	h.see("? touch wants to run: a.go\n  @@ line 1 @@\n  -old\n  +new [2J\n  allow? [y]es, [a]lways, [n]o: ")
+	h.typeLine("y")
+	h.see("all done\n> ")
+	if err := h.keys.Close(); err != nil {
+		t.Fatal(err)
+	}
+	h.ended()
+}
+
 // TestRun_ApprovalWithNoInputLeftIsRefused: piped input ends before
 // the question comes; the call is refused and the run still finishes.
 func TestRun_ApprovalWithNoInputLeftIsRefused(t *testing.T) {

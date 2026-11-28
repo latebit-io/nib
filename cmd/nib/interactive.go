@@ -155,6 +155,7 @@ func (c *extensionCommand) registry() (*command.Registry, error) {
 		handler{builtin("approve", "Ask before commands and file changes: /approve on|off."), s.approve},
 		handler{builtin("model", "Show the model, or switch to another: /model <name>."), s.model},
 		handler{builtin("usage", "Show the tokens this session has used."), s.usage},
+		handler{builtin("compact", "Send older tool output as one line each from the next request, to free context."), s.compact},
 		command.NewHelp(reg))
 	commands = append(commands, s.assembly.Toolset.Commands...)
 	for _, cmd := range commands {
@@ -334,6 +335,15 @@ func (s *session) usage(sess command.Session, _ string) error {
 	u := s.assembly.Usage()
 	sess.Display(fmt.Sprintf("%d requests: %d input, %d cached, %d cache-write, %d output tokens.",
 		u.Turns, u.TotalPromptTokens, u.TotalCachedTokens, u.TotalCacheWriteTokens, u.TotalCompletionTokens))
+	return nil
+}
+
+// compact frees context: older tool output goes as a line from the next request.
+func (s *session) compact(sess command.Session, _ string) error {
+	if !s.assembly.Compact() {
+		return errors.New("tool output trimming is off (NIB_TOOL_OUTPUT_CAP_DISABLED)")
+	}
+	sess.Display("Older tool output goes as one line each from the next request.")
 	return nil
 }
 

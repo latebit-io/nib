@@ -99,9 +99,9 @@ func TestPolicies(t *testing.T) {
 	if len(asked) != before {
 		t.Errorf("reads and search commands were asked about %d times", len(asked)-before)
 	}
-	res, err := gate.Hooks().BeforeToolCall(context.Background(), kit.BeforeToolCallInput{CallID: "w", Name: "write_file", Args: `{"path":"a.go"}`})
-	if err != nil || res.Block || asked[len(asked)-1].Detail != "a.go" {
-		t.Errorf("write_file: %+v, %v, last request %+v; want it asked about with its path", res, err, asked[len(asked)-1])
+	res, err := gate.Hooks().BeforeToolCall(context.Background(), kit.BeforeToolCallInput{CallID: "w", Name: "write_file", Args: `{"path":"a.go","content":"package a\n"}`})
+	if last := asked[len(asked)-1]; err != nil || res.Block || last.Detail != "a.go" || !strings.Contains(last.Preview, "+package a") {
+		t.Errorf("write_file: %+v, %v, last request %+v; want it asked about with its path and the change", res, err, last)
 	}
 }
 

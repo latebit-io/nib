@@ -45,6 +45,7 @@ func (t *Tools) Search(ctx context.Context, _, pattern string, opts search.Optio
 	}
 	var results []search.Result
 	walked, exhausted := 0, false
+	ignored := t.walkFrom(filepath.ToSlash(t.base))
 	err = fs.WalkDir(t.root.FS(), filepath.ToSlash(t.base), func(name string, d fs.DirEntry, err error) error {
 		if err != nil {
 			// An unreadable directory is skipped; the rest is still searched.
@@ -58,8 +59,7 @@ func (t *Tools) Search(ctx context.Context, _, pattern string, opts search.Optio
 			return fs.SkipAll
 		}
 		if d.IsDir() {
-			// Neither holds project files, and either can use up the walk.
-			if d.Name() == ".git" || d.Name() == "node_modules" {
+			if ignored.skip(name, d) {
 				return fs.SkipDir
 			}
 			return nil
@@ -67,7 +67,8 @@ func (t *Tools) Search(ctx context.Context, _, pattern string, opts search.Optio
 		if !d.Type().IsRegular() {
 			return nil
 		}
-		if ok, _ := path.Match(opts.FileGlob, d.Name()); opts.FileGlob != "" && !ok {
+		// The file filter costs less than the ignore rules, so it goes first.
+		if ok, _ := path.Match(opts.FileGlob, d.Name()); (opts.FileGlob != "" && !ok) || ignored.skip(name, d) {
 			return nil
 		}
 		shown, err := filepath.Rel(t.base, filepath.FromSlash(name))

@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	"github.com/latebit-io/nib/kit/internal/termsafe"
 	"github.com/latebit-io/nib/kit/permission"
 )
 
@@ -68,6 +69,10 @@ func (q *question) show(r *REPL) {
 		line += "  (" + q.req.Reason + ")"
 	}
 	r.println(line)
+	// A file's text could move the cursor or recolour the screen.
+	for l := range strings.Lines(q.req.Preview) {
+		r.println("  " + termsafe.Text(strings.TrimRight(l, "\n")))
+	}
 	r.print("  allow? [y]es, [a]lways, [n]o: ")
 }
 

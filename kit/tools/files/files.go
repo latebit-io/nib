@@ -15,6 +15,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -73,9 +74,11 @@ func (t *Tools) Tools() []agent.Tool {
 		agent.NewTool("write_file", "Create a file or replace its whole content, creating parent directories. "+
 			"To change part of an existing file, use edit_file.", t.write),
 		agent.NewTool("edit_file", "Replace an exact string in a file. old_string must match the file exactly, "+
-			"whitespace included, and occur once unless replace_all is set. Read the file first.", t.edit),
+			"whitespace included, and occur once unless replace_all is set. Read the file first, and copy "+
+			"old_string without read_file's line numbers.", t.edit),
 		agent.NewTool("glob", "Find files by pattern, such as **/*.go or cmd/*/main.go. ** matches any number "+
-			"of directories. Returns paths relative to the working directory. .git and node_modules are not searched.", t.glob),
+			"of directories. Returns paths relative to the working directory. What .gitignore leaves out, .git and "+
+			"node_modules are skipped, except in a directory named by path.", t.glob),
 		agent.NewTool("list_dir", "List a directory's entries. Directories end with a slash.", t.list),
 	}
 }
@@ -119,29 +122,47 @@ func (t *Tools) read(_ context.Context, args readArgs) (string, error) {
 	if len(data) == 0 {
 		return "The file is empty.", nil
 	}
-	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+	rows := lines(string(data))
 	first := max(args.Offset, 1)
-	if first > len(lines) {
-		return "", fmt.Errorf("%s has %d lines; offset %d is past the end", args.Path, len(lines), first)
+	if first > len(rows) {
+		return "", fmt.Errorf("%s has %d lines; offset %d is past the end", args.Path, len(rows), first)
 	}
 	limit := args.Limit
 	if limit == 0 {
 		limit = defaultReadLines
 	}
-	last := min(first-1+limit, len(lines))
+	last := min(first-1+limit, len(rows))
 	var b strings.Builder
 	for i := first - 1; i < last; i++ {
 		// Always one line, then stop at the cap: the trailer says where to go on.
-		if i >= first && b.Len()+len(lines[i]) > maxReplyBytes {
+		if i >= first && b.Len()+len(rows[i]) > maxReplyBytes {
 			last = i
 			break
 		}
-		fmt.Fprintf(&b, "%6d\t%s\n", i+1, lines[i])
+		numberLine(&b, i+1, rows[i])
 	}
-	if last < len(lines) {
-		fmt.Fprintf(&b, "[%d more lines; continue with offset %d]\n", len(lines)-last, last+1)
+	if last < len(rows) {
+		fmt.Fprintf(&b, "[%d more lines; continue with offset %d]\n", len(rows)-last, last+1)
 	}
 	return b.String(), nil
+}
+
+// numberLine writes a line as read_file shows it: its number, a tab, the
+// text. [numbered] recognises it when a model copies it into an edit.
+func numberLine(b *strings.Builder, n int, text string) {
+	fmt.Fprintf(b, "%6d\t%s\n", n, text)
+}
+
+// numbered matches the prefix [numberLine] writes; a blank line copied
+// back may have lost its tab.
+var numbered = regexp.MustCompile(`^ *(\d+)(\t|$)`)
+
+// lines splits text into lines without their newlines.
+func lines(text string) []string {
+	if text == "" {
+		return nil
+	}
+	return strings.Split(strings.TrimSuffix(text, "\n"), "\n")
 }
 
 // readFile returns a regular text file's bytes, refusing one over the
@@ -303,57 +324,15 @@ func (t *Tools) writeNew(name, content string, replaces fs.FileInfo) error {
 	return err
 }
 
-type editArgs struct {
-	Path       string `json:"path" desc:"File to edit, relative to the working directory or absolute inside the project."`
-	OldString  string `json:"old_string" desc:"Exact text to replace. Must differ from new_string."`
-	NewString  string `json:"new_string" desc:"Text to put in its place. Empty deletes old_string."`
-	ReplaceAll bool   `json:"replace_all,omitempty" desc:"Replace every occurrence instead of requiring exactly one."`
-}
-
-func (t *Tools) edit(_ context.Context, args editArgs) (string, error) {
-	if args.OldString == "" {
-		return "", errors.New("old_string is empty; to create a file use write_file")
-	}
-	if args.OldString == args.NewString {
-		return "", errors.New("old_string and new_string are the same")
-	}
-	data, err := t.readFile(args.Path)
-	if err != nil {
-		return "", err
-	}
-	text := string(data)
-	n := strings.Count(text, args.OldString)
-	switch {
-	case n == 0:
-		return "", fmt.Errorf("old_string was not found in %s; read the file and copy the text exactly", args.Path)
-	case n > 1 && !args.ReplaceAll:
-		return "", fmt.Errorf("old_string occurs %d times in %s; add surrounding lines to make it unique, or set replace_all", n, args.Path)
-	}
-	// Checked before building it: a short string replaced many times by
-	// a long one can be far larger than anything the write cap allows.
-	grown := int64(len(text)) + int64(n)*(int64(len(args.NewString))-int64(len(args.OldString)))
-	if grown > maxWriteBytes {
-		return "", fmt.Errorf("the edit would make %s %d bytes, over the %d-byte write cap", args.Path, grown, maxWriteBytes)
-	}
-	if err := t.writeFile(args.Path, strings.ReplaceAll(text, args.OldString, args.NewString)); err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("Replaced %d occurrence(s) in %s.", n, args.Path), nil
-}
-
 type globArgs struct {
 	Pattern string `json:"pattern" desc:"Slash-separated pattern, relative to the directory searched. ** matches any number of directories."`
 	Path    string `json:"path,omitempty" desc:"Directory to search. Default: the working directory."`
 }
 
 func (t *Tools) glob(ctx context.Context, args globArgs) (string, error) {
-	// Adjacent ** match the same paths as one, and cost a search each.
-	pattern := slices.CompactFunc(strings.Split(path.Clean(args.Pattern), "/"),
-		func(a, b string) bool { return a == "**" && b == "**" })
-	for _, segment := range pattern {
-		if _, err := path.Match(segment, ""); err != nil {
-			return "", fmt.Errorf("pattern %q: %w", args.Pattern, err)
-		}
+	pattern, err := segments(path.Clean(args.Pattern))
+	if err != nil {
+		return "", fmt.Errorf("pattern %q: %w", args.Pattern, err)
 	}
 	deep := slices.Contains(pattern, "**")
 	start, err := t.rel(cmp.Or(args.Path, "."))
@@ -362,6 +341,7 @@ func (t *Tools) glob(ctx context.Context, args globArgs) (string, error) {
 	}
 	var matches []string
 	walked, cut := 0, false
+	ignored := t.walkFrom(filepath.ToSlash(start))
 	err = fs.WalkDir(t.root.FS(), filepath.ToSlash(start), func(name string, d fs.DirEntry, err error) error {
 		if err != nil {
 			// An unreadable directory is skipped; the rest still match.
@@ -375,26 +355,22 @@ func (t *Tools) glob(ctx context.Context, args globArgs) (string, error) {
 		if err != nil {
 			return nil
 		}
-		segments := strings.Split(filepath.ToSlash(below), "/")
+		parts := strings.Split(filepath.ToSlash(below), "/")
 		if d.IsDir() {
-			// Neither holds project files, and either can use up the walk.
-			if d.Name() == ".git" || d.Name() == "node_modules" {
-				return fs.SkipDir
-			}
 			// Without **, nothing below the pattern's depth can match.
-			if !deep && below != "." && len(segments) >= len(pattern) {
+			if (!deep && below != "." && len(parts) >= len(pattern)) || ignored.skip(name, d) {
 				return fs.SkipDir
 			}
 			return nil
 		}
-		if !match(pattern, segments) {
+		if !match(pattern, parts) || ignored.skip(name, d) {
 			return nil
 		}
 		// Relative to the working directory, as every other tool reads paths.
 		if shown, err := filepath.Rel(t.base, filepath.FromSlash(name)); err == nil {
 			matches = append(matches, filepath.ToSlash(shown))
 		}
-		// One more than is shown is enough to say the listing was cut.
+		// One more than is shown is enough to say there are more.
 		if len(matches) > maxMatches {
 			return fs.SkipAll
 		}
@@ -407,6 +383,19 @@ func (t *Tools) glob(ctx context.Context, args globArgs) (string, error) {
 		return "No files match.", nil
 	}
 	return listing(matches, cut), nil
+}
+
+// segments splits a slash-separated pattern for [match], adjacent **
+// folded into one (they match the same paths and cost a search each),
+// and checks each segment's syntax.
+func segments(pattern string) ([]string, error) {
+	out := slices.CompactFunc(strings.Split(pattern, "/"), func(a, b string) bool { return a == "**" && b == "**" })
+	for _, s := range out {
+		if _, err := path.Match(s, ""); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 // match reports whether the path segments match the pattern segments.
@@ -464,16 +453,13 @@ func (t *Tools) list(_ context.Context, args listArgs) (string, error) {
 	return listing(names, false), nil
 }
 
-// listing renders names sorted, one per line, cut at maxMatches. cut
-// says the search itself stopped early.
+// listing renders names sorted, one per line, the first maxMatches of
+// them. cut says the search itself stopped early.
 func listing(names []string, cut bool) string {
 	slices.Sort(names)
-	if len(names) > maxMatches {
-		names, cut = names[:maxMatches], true
-	}
-	out := strings.Join(names, "\n")
-	if cut {
-		out += "\n[more entries exist; narrow the pattern or path]"
+	out := strings.Join(names[:min(len(names), maxMatches)], "\n")
+	if cut || len(names) > maxMatches {
+		out += fmt.Sprintf("\n[more exist than the %d shown; narrow the pattern or path]", min(len(names), maxMatches))
 	}
 	return out
 }

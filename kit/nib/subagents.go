@@ -32,10 +32,12 @@ type child struct {
 	rest       []string
 }
 
-// childExtension is an extension that is on, as a child would rebuild it.
+// childExtension is an extension that is on, as a child would rebuild it:
+// tools[from:to] of the child are its.
 type childExtension struct {
-	spec   extension.Spec
-	prompt string
+	spec     extension.Spec
+	prompt   string
+	from, to int
 }
 
 // prompt is the child's project text, with the extensions' prompts first.
@@ -85,8 +87,7 @@ func (a *Assembly) worktree(ctx context.Context, base subagent.Host, name string
 		}
 	}
 	var built []extension.Extension
-	local := map[string]kit.Tool{}
-	here := &child{hooks: c.hooks, rest: c.rest}
+	here := &child{tools: slices.Clone(c.tools), hooks: c.hooks, rest: c.rest}
 	for _, e := range c.extensions {
 		ext, err := e.spec.New(ctx, env)
 		if err != nil {
@@ -97,16 +98,19 @@ func (a *Assembly) worktree(ctx context.Context, base subagent.Host, name string
 			return subagent.Host{}, nil, err
 		}
 		built = append(built, ext)
+		// Only the extension's own tools: a host tool of the same name stays,
+		// and comes first, as in the session.
+		local := map[string]kit.Tool{}
 		for _, t := range ext.Toolset.Tools {
 			local[t.Definition().Function.Name] = t
 		}
-		here.extensions = append(here.extensions, childExtension{spec: e.spec, prompt: ext.Prompt})
-	}
-	here.tools = slices.Clone(c.tools)
-	for i, t := range here.tools {
-		if l, ok := local[t.Definition().Function.Name]; ok {
-			here.tools[i] = l
+		for i := e.from; i < e.to; i++ {
+			if l, ok := local[here.tools[i].Definition().Function.Name]; ok {
+				here.tools[i] = l
+			}
 		}
+		e.prompt = ext.Prompt
+		here.extensions = append(here.extensions, e)
 	}
 	prompt := fmt.Sprintf(worktreeNote, tree.Dir, tree.Branch) + "\n\n" + here.prompt()
 	h := base

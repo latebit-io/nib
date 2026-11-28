@@ -433,7 +433,7 @@ func TestAgent_WorktreeSubagent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a, err := Assemble(ctx, Options{Dir: sub, Extensions: registry})
+	a, err := Assemble(ctx, Options{Dir: sub, Extensions: registry, Toolset: kit.Toolset{Tools: []kit.Tool{named("glob")}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -471,6 +471,12 @@ func TestAgent_WorktreeSubagent(t *testing.T) {
 	}
 	if prompt := reqs[1].Messages[0].Content; !strings.Contains(prompt, "## Worktree") || !strings.Contains(prompt, "You work in the project at "+dir) {
 		t.Errorf("child prompt does not place it in the worktree:\n%s", prompt)
+	}
+	// The host's glob shadows the workspace's, in the worktree as in the session.
+	for _, d := range reqs[1].Tools {
+		if d.Function.Name == "glob" && d.Function.Description != "A test tool." {
+			t.Errorf("the child's glob is %q; want the host's", d.Function.Description)
+		}
 	}
 }
 

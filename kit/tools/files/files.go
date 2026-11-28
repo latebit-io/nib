@@ -457,11 +457,16 @@ func (t *Tools) list(_ context.Context, args listArgs) (string, error) {
 // them. cut says the search itself stopped early.
 func listing(names []string, cut bool) string {
 	slices.Sort(names)
-	out := strings.Join(names[:min(len(names), maxMatches)], "\n")
-	if cut || len(names) > maxMatches {
-		out += fmt.Sprintf("\n[more exist than the %d shown; narrow the pattern or path]", min(len(names), maxMatches))
+	shown := names[:min(len(names), maxMatches)]
+	var note string
+	switch {
+	case len(names) > maxMatches:
+		note = fmt.Sprintf("[more exist than the %d shown; narrow the pattern or path]", maxMatches)
+	case cut:
+		// A partial walk shows only that some entries were not looked at.
+		note = "[the search stopped before the end; narrow the pattern or path]"
 	}
-	return out
+	return strings.Join(slices.DeleteFunc(slices.Concat(shown, []string{note}), func(s string) bool { return s == "" }), "\n")
 }
 
 // PathOf returns the path a file tool's call names, or "" when the

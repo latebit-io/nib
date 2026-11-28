@@ -20,6 +20,7 @@ import (
 	"github.com/latebit-io/nib/ai/llm"
 	"github.com/latebit-io/nib/kit"
 	"github.com/latebit-io/nib/kit/agentdef"
+	"github.com/latebit-io/nib/kit/dyncontext"
 	"github.com/latebit-io/nib/kit/hookmap"
 	"github.com/latebit-io/nib/kit/internal/toolshell"
 	"github.com/latebit-io/nib/kit/internal/userconfig"
@@ -297,6 +298,14 @@ type scoped struct {
 	kit.Tool
 	grants  *toolperm.Matcher
 	resolve func(string) (string, error)
+}
+
+// BindShell implements [kit.ShellBinder]: a scoped skill's directives
+// take the child's shell too, not the default runner around it.
+func (s *scoped) BindShell(r dyncontext.Runner) kit.Tool {
+	bound := *s
+	bound.Tool = kit.BindToolShell(s.Tool, r)
+	return &bound
 }
 
 // Execute implements [agent.Tool].

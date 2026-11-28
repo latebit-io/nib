@@ -299,6 +299,7 @@ func (a *Assembly) compose() {
 	prompt := []string{a.prompt}
 	rows := describe(a.base, "")
 	var on []childExtension
+	at := len(a.base.Tools) // where the next extension's tools start in a child's
 	for _, spec := range a.registry.Specs() {
 		ext, running := a.running[spec.Name]
 		desc := spec.Description
@@ -307,7 +308,8 @@ func (a *Assembly) compose() {
 		}
 		rows = append(rows, kit.Plugin{Kind: kit.KindExtension, Name: spec.Name, Description: desc})
 		if running {
-			on = append(on, childExtension{spec: spec, prompt: ext.Prompt})
+			on = append(on, childExtension{spec: spec, prompt: ext.Prompt, from: at, to: at + len(ext.Toolset.Tools)})
+			at += len(ext.Toolset.Tools)
 			sets = append(sets, ext.Toolset)
 			prompt = append(prompt, ext.Prompt)
 			rows = append(rows, describe(ext.Toolset, "extension:"+spec.Name)...)

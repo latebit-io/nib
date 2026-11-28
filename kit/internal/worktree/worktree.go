@@ -53,9 +53,28 @@ func Add(ctx context.Context, repo, name string) (*Tree, error) {
 		base:   base,
 	}
 	if _, err := git(ctx, repo, "worktree", "add", "-b", t.Branch, t.Dir, base); err != nil {
-		return nil, err
+		// A failing checkout hook leaves both behind, holding nobody's work yet.
+		return nil, errors.Join(err, t.discard())
 	}
 	return t, nil
+}
+
+// discard removes the worktree and its branch, whichever exist, for a
+// worktree no agent has used.
+func (t *Tree) discard() error {
+	ctx := context.Background()
+	var errs []error
+	if _, err := os.Stat(t.Dir); err == nil {
+		if _, err := git(ctx, t.repo, "worktree", "remove", "--force", t.Dir); err != nil {
+			errs = append(errs, fmt.Errorf("worktree left at %s: %w", t.Dir, err))
+		}
+	}
+	if _, err := git(ctx, t.repo, "rev-parse", "--verify", "--quiet", "refs/heads/"+t.Branch); err == nil {
+		if _, err := git(ctx, t.repo, "branch", "-D", t.Branch); err != nil {
+			errs = append(errs, fmt.Errorf("branch %s left: %w", t.Branch, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // Finish removes the worktree and its branch when nothing in it changed,
@@ -63,10 +82,14 @@ func Add(ctx context.Context, repo, name string) (*Tree, error) {
 func (t *Tree) Finish() string {
 	// The run may be over or cancelled; the worktree still has to be dealt with.
 	ctx := context.Background()
-	status, statusErr := git(ctx, t.Dir, "status", "--porcelain")
+	// Untracked files count whatever the repository's status settings say.
+	status, statusErr := git(ctx, t.Dir, "status", "--porcelain", "--untracked-files=all")
 	head, headErr := git(ctx, t.Dir, "rev-parse", "HEAD")
 	err := errors.Join(statusErr, headErr)
-	if err == nil && status == "" && head == t.base {
+	// Detached, or on another branch, its branch may hold commits HEAD does not.
+	ref, refErr := git(ctx, t.Dir, "symbolic-ref", "-q", "HEAD")
+	onBranch := refErr == nil && ref == "refs/heads/"+t.Branch
+	if err == nil && status == "" && head == t.base && onBranch {
 		_, err = git(ctx, t.repo, "worktree", "remove", t.Dir)
 		if err == nil {
 			if _, branchErr := git(ctx, t.repo, "branch", "-D", t.Branch); branchErr != nil {

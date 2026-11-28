@@ -2,6 +2,7 @@ package files
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -46,5 +47,32 @@ func TestPreview(t *testing.T) {
 	}
 	if got := ft.PreviewEdit(`{"path":"a.go","old_string":"missing","new_string":"x"}`); !strings.HasPrefix(got, "(the edit would fail: old_string was not found") {
 		t.Errorf("failing edit preview = %q", got)
+	}
+}
+
+// TestDiff_FinalNewline: a newline added or removed at the end shows.
+func TestDiff_FinalNewline(t *testing.T) {
+	if got, want := diff("a\n", "a"), "@@ line 1 @@\n-a\n+a\n\\ No newline at end of file"; got != want {
+		t.Errorf("diff = %q; want %q", got, want)
+	}
+	if got := diff("a", "a\n"); !strings.Contains(got, "-a\n\\ No newline at end of file\n+a") {
+		t.Errorf("diff = %q", got)
+	}
+}
+
+// TestPreviewWrite_UnreadableFile: a file the preview cannot show is not
+// presented as new: the write would replace it.
+func TestPreviewWrite_UnreadableFile(t *testing.T) {
+	root, _ := workspace(t)
+	if err := os.WriteFile(filepath.Join(root, "pkg", "blob.bin"), []byte("a\x00b"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ft, err := New(root, filepath.Join(root, "pkg"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ft.Close() }() // read-only handle; nothing to flush
+	if got := ft.PreviewWrite(`{"path":"blob.bin","content":"x\n"}`); !strings.HasPrefix(got, "(replaces a file that cannot be shown: ") {
+		t.Errorf("preview = %q", got)
 	}
 }

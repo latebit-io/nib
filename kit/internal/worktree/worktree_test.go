@@ -96,3 +96,70 @@ func TestAdd_NotARepository(t *testing.T) {
 		t.Error("want an error outside a repository")
 	}
 }
+
+// TestTree_KeepsWhatCouldBeLost: an untracked file hidden by status
+// settings, or a commit on the branch with HEAD moved back, keeps the
+// worktree and its branch.
+func TestTree_KeepsWhatCouldBeLost(t *testing.T) {
+	ctx := context.Background()
+	r := repo(t)
+	if _, err := git(ctx, r, "config", "status.showUntrackedFiles", "no"); err != nil {
+		t.Fatal(err)
+	}
+	for name, change := range map[string]func(dir string) error{
+		"untracked file": func(dir string) error { return os.WriteFile(filepath.Join(dir, "result.txt"), []byte("x\n"), 0o644) },
+		"commit, then detached": func(dir string) error {
+			if err := os.WriteFile(filepath.Join(dir, "c.txt"), []byte("c\n"), 0o644); err != nil {
+				return err
+			}
+			for _, args := range [][]string{{"add", "c.txt"}, {"-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-q", "-m", "c"}, {"checkout", "-q", "--detach", "HEAD~1"}} {
+				if _, err := git(ctx, dir, args...); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	} {
+		tree, err := Add(ctx, r, "keep")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if _, err := git(context.Background(), r, "worktree", "remove", "--force", tree.Dir); err != nil {
+				t.Error(err)
+			}
+		})
+		if err := change(tree.Dir); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if note := tree.Finish(); !strings.Contains(note, tree.Dir) {
+			t.Errorf("%s: note = %q; want the worktree kept", name, note)
+		}
+		if out, _ := git(ctx, r, "branch", "--list", tree.Branch); out == "" {
+			t.Errorf("%s: the branch was deleted", name)
+		}
+	}
+}
+
+// TestAdd_FailedHookLeavesNothing: when a checkout hook fails, git keeps
+// the new worktree and branch; Add removes both.
+func TestAdd_FailedHookLeavesNothing(t *testing.T) {
+	ctx := context.Background()
+	r := repo(t)
+	hook := filepath.Join(r, ".git", "hooks", "post-checkout")
+	if err := os.MkdirAll(filepath.Dir(hook), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(hook, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Add(ctx, r, "hooked"); err == nil {
+		t.Fatal("want the hook's failure")
+	}
+	if out, _ := git(ctx, r, "worktree", "list", "--porcelain"); strings.Count(out, "worktree ") != 1 {
+		t.Errorf("worktrees left: %s", out)
+	}
+	if out, _ := git(ctx, r, "branch", "--list", "nib/*"); out != "" {
+		t.Errorf("branches left: %s", out)
+	}
+}

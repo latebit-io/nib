@@ -16,6 +16,7 @@ import (
 	"github.com/latebit-io/nib/ai/llmtest"
 	"github.com/latebit-io/nib/kit"
 	"github.com/latebit-io/nib/kit/agentdef"
+	"github.com/latebit-io/nib/kit/dyncontext"
 	"github.com/latebit-io/nib/kit/skill"
 	"github.com/latebit-io/nib/kit/tools/files"
 )
@@ -125,6 +126,49 @@ func TestRefusedDefinitions(t *testing.T) {
 	}
 	if res := tools[0].Execute(context.Background(), call(`{"task":"x"}`)); !res.IsError || !strings.Contains(res.Content, "huge-model") {
 		t.Errorf("result = %+v", res)
+	}
+}
+
+// directed is a skill-like tool that runs a command through its shell.
+type directed struct{ runner dyncontext.Runner }
+
+func (d directed) Definition() llm.ToolDef {
+	return llm.ToolDef{Type: "function", Function: llm.FunctionDef{Name: "skill_probe"}}
+}
+
+func (d directed) Execute(ctx context.Context, _ llm.ToolCall) agent.ToolResult {
+	out, err := d.runner.Run(ctx, "echo hi")
+	if err != nil {
+		return agent.ToolResult{Content: err.Error(), IsError: true}
+	}
+	return agent.ToolResult{Content: out}
+}
+
+func (d directed) BindShell(r dyncontext.Runner) kit.Tool { d.runner = r; return d }
+
+// runnerFunc is a dyncontext.Runner from a function.
+type runnerFunc func(context.Context, string) (string, error)
+
+func (f runnerFunc) Run(ctx context.Context, cmd string) (string, error) { return f(ctx, cmd) }
+
+// TestGrants_ScopedSkillTakesTheChildShell: a skill granted by argument
+// still runs its directives through the child's shell, which a child
+// without bash does not have.
+func TestGrants_ScopedSkillTakesTheChildShell(t *testing.T) {
+	var stopped []string
+	provider := llmtest.NewScripted(llmtest.ToolCalls(llmtest.Call("1", "skill_probe", `{"path":"x"}`)), llmtest.Text("done"))
+	skill := directed{runner: runnerFunc(func(context.Context, string) (string, error) { return "the default shell ran", nil })}
+	tools, errs := AgentTools([]agentdef.Definition{{Name: "reader", Description: "x", AllowedTools: []string{"skill_probe(x)"}}},
+		host(provider, []kit.Tool{skill}, &stopped))
+	if len(errs) != 0 {
+		t.Fatal(errs)
+	}
+	if res := tools[0].Execute(context.Background(), call(`{"task":"probe"}`)); res.IsError {
+		t.Fatalf("result = %+v", res)
+	}
+	got := provider.Requests()[1].Messages
+	if out := got[len(got)-1].Content; strings.Contains(out, "default shell") || !strings.Contains(out, "has no shell") {
+		t.Errorf("the skill's directive got %q; want it refused for want of a shell", out)
 	}
 }
 

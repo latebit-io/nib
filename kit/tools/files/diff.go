@@ -2,7 +2,9 @@ package files
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"strings"
 )
 
@@ -37,18 +39,34 @@ func (t *Tools) PreviewWrite(args string) string {
 	if err := json.Unmarshal([]byte(args), &a); err != nil {
 		return ""
 	}
-	before := ""
-	// A file that cannot be read is new, or the write reports why.
-	if data, err := t.readFile(a.Path); err == nil {
-		before = string(data)
+	data, err := t.readFile(a.Path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		data = nil // a new file
+	case err != nil:
+		// The write may still replace it: say so rather than show it as new.
+		return "(replaces a file that cannot be shown: " + err.Error() + ")"
 	}
-	return diff(before, a.Content)
+	return diff(string(data), a.Content)
+}
+
+// noNewline follows a last line that has no newline, as diff prints it.
+const noNewline = "\n\\ No newline at end of file"
+
+// diffLines is [lines], with the last line marked when it has no
+// newline: a newline added or removed is then a changed line.
+func diffLines(text string) []string {
+	out := lines(text)
+	if text != "" && !strings.HasSuffix(text, "\n") {
+		out[len(out)-1] += noNewline
+	}
+	return out
 }
 
 // diff returns the lines that differ between a and b with a little
 // context, in unified-diff style, at most maxDiffLines of them.
 func diff(a, b string) string {
-	x, y := lines(a), lines(b)
+	x, y := diffLines(a), diffLines(b)
 	// Unchanged ends are common and cheap to drop before matching.
 	pre := 0
 	for pre < len(x) && pre < len(y) && x[pre] == y[pre] {

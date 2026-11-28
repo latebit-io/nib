@@ -37,6 +37,12 @@ func TestEdit_Forgiving(t *testing.T) {
 			name: "deeper line, spaces for tabs", file: "\t\tcall()\n", old: "  call()", new: "  if ok {\n    call()\n  }",
 			want: "\t\tcall()\n",
 		},
+		{
+			name: "numbered old, literal new", file: "a\nb\n", old: "     1\ta", new: "1\tvalue",
+			want: "1\tvalue\nb\n", note: "line numbers dropped",
+		},
+		{name: "unpadded numbers are text", file: "x\n", old: "1\tx", new: "y", want: "x\n"},
+		{name: "no blank line after the last", file: "\tfoo\n", old: "foo\n\n", new: "bar\n\n", want: "\tfoo\n"},
 		{name: "loose match twice", file: "\ta()\n\ta()\n", old: "a()", new: "b()", want: "\ta()\n\ta()\n"},
 		{name: "indentation two ways", file: "a\n\tb\n", old: "a\nb", new: "x\ny", want: "a\n\tb\n"},
 		{name: "bare numbers are text", file: "x\n10\n11\n", old: "10\n12", new: "y", want: "x\n10\n11\n"},
@@ -69,5 +75,28 @@ func TestEdit_ShowsTheNearestLines(t *testing.T) {
 	res = run(t, tools["edit_file"], map[string]any{"path": "a.go", "old_string": "nothing like it", "new_string": "x"})
 	if !res.IsError || strings.Contains(res.Content, "nearest") {
 		t.Errorf("result = %+v; want a plain not-found error", res)
+	}
+}
+
+// TestEdit_Caps: a loose edit that would pass the write cap by moving a
+// deep indentation onto many lines is refused before it is built, and a
+// failed edit's excerpt stays small around a very long line.
+func TestEdit_Caps(t *testing.T) {
+	root, tools := workspace(t)
+	deep := strings.Repeat("\t", 200<<10) + "x\n"
+	if err := os.WriteFile(filepath.Join(root, "pkg", "deep.txt"), []byte(deep), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res := run(t, tools["edit_file"], map[string]any{"path": "deep.txt", "old_string": "  x", "new_string": strings.Repeat("  y\n", 4000)})
+	if !res.IsError || !strings.Contains(res.Content, "write cap") {
+		t.Errorf("result = %.200q; want the write cap", res.Content)
+	}
+	long := strings.Repeat("y", 100<<10) + "\nfunc A() {}\n"
+	if err := os.WriteFile(filepath.Join(root, "pkg", "long.go"), []byte(long), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res = run(t, tools["edit_file"], map[string]any{"path": "long.go", "old_string": "func A() {\n\treturn nil\n}", "new_string": "x"})
+	if !res.IsError || len(res.Content) > maxRegionBytes+300 || !strings.Contains(res.Content, "…") {
+		t.Errorf("excerpt is %d bytes; want it cut near %d", len(res.Content), maxRegionBytes)
 	}
 }

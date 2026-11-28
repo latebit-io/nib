@@ -44,9 +44,18 @@ func (t *Tools) ignoreIn(parent *ignore, dir string, extra ...rule) *ignore {
 	return &ignore{parent: parent, depth: depth, rules: rules}
 }
 
-// readRules parses one ignore file; one that is missing has no rules.
+// readRules parses one ignore file; one that is missing has no rules,
+// and so has a link: git does not follow a linked .gitignore either.
 func (t *Tools) readRules(name string) []rule {
-	data, err := filecap.ReadRoot(t.root, name, maxIgnoreBytes)
+	info, err := t.root.Lstat(name)
+	if err == nil && info.Mode()&fs.ModeSymlink != 0 {
+		slog.Debug("files: linked ignore file not read", "file", name)
+		return nil
+	}
+	var data []byte
+	if err == nil {
+		data, err = filecap.ReadRoot(t.root, name, maxIgnoreBytes)
+	}
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
 			slog.Debug("files: ignore file not read", "file", name, "err", err)
@@ -55,7 +64,11 @@ func (t *Tools) readRules(name string) []rule {
 	}
 	var rules []rule
 	for line := range strings.Lines(string(data)) {
-		line = strings.TrimRight(line, "\r\n \t")
+		line = strings.TrimRight(line, "\r\n")
+		// Trailing spaces go, unless escaped: "notes\ " names "notes ".
+		for strings.HasSuffix(line, " ") && !strings.HasSuffix(line, `\ `) {
+			line = line[:len(line)-1]
+		}
 		if line == "" || line[0] == '#' {
 			continue // \# and \! stay escaped: path.Match reads them literally
 		}
@@ -70,6 +83,10 @@ func (t *Tools) readRules(name string) []rule {
 		var err error
 		if r.pattern, err = segments(strings.TrimPrefix(line, "/")); err != nil || line == "" {
 			continue // git skips a pattern it cannot read; so does this
+		}
+		// "dir/**" is what is inside dir, not dir: then "!dir/keep" can apply.
+		if n := len(r.pattern); n > 1 && r.pattern[n-1] == "**" {
+			r.pattern = append(r.pattern[:n-1], "*", "**")
 		}
 		rules = append(rules, r)
 	}
@@ -128,14 +145,14 @@ func (t *Tools) walkFrom(start string) *walk {
 
 // skip reports whether the walk leaves name out: .git, node_modules and
 // what the ignore files exclude. The directory the walk starts from is
-// excluded by name only: it was asked for.
+// never left out: it was asked for by name.
 func (w *walk) skip(name string, d fs.DirEntry) bool {
+	if name == w.start {
+		return false
+	}
 	// Neither holds project files, and either can use up the walk.
 	if d.IsDir() && (d.Name() == ".git" || d.Name() == "node_modules") {
 		return true
-	}
-	if name == w.start {
-		return false
 	}
 	rules := w.dirs[path.Dir(name)]
 	if rules.ignored(name, d.IsDir()) {

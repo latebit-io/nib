@@ -66,7 +66,7 @@ func (t *Tool) Definition() llm.ToolDef {
 		Type: "function",
 		Function: llm.FunctionDef{
 			Name:        "search_project",
-			Description: "Search for a text pattern across all project files. Returns matching lines with file paths and line numbers. Use this to find function definitions, string occurrences, imports, TODOs, or any text pattern across the codebase.",
+			Description: "Search for a text pattern across the project's files; files that .gitignore leaves out are not searched, so no match does not mean the text is absent from them. Returns matching lines with file paths and line numbers. Use this to find function definitions, string occurrences, imports, TODOs, or any text pattern across the codebase.",
 			Parameters: llm.FunctionParams{
 				Type: "object",
 				Properties: map[string]llm.FunctionParam{

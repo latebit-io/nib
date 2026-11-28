@@ -177,7 +177,7 @@ func TestClient_ClosesTheLeastUsed(t *testing.T) {
 	}()
 	name := func(i int) string { return filepath.Join(root, strings.Repeat("f", i+1)+".fake") }
 	for i := range maxOpen + 1 {
-		if err := c.Sync(name(i), "x\n"); err != nil {
+		if err := c.Sync(t.Context(), name(i), "x\n"); err != nil {
 			t.Fatal(err)
 		}
 	}

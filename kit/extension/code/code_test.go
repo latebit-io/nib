@@ -112,3 +112,17 @@ func TestCode_Gopls(t *testing.T) {
 		t.Errorf("after the change: %v, %v; want the undefined Hello reported", res.Content, err)
 	}
 }
+
+// TestChoose: a language the person configured is theirs for all its
+// extensions; the detected servers of other languages stay.
+func TestChoose(t *testing.T) {
+	personal := []lsp.Server{{Language: "typescript", Command: "my-ts", Extensions: []string{".ts"}}}
+	detected := []lsp.Server{
+		{Language: "typescript", Command: "typescript-language-server", Extensions: []string{".ts", ".js"}},
+		{Language: "go", Command: "gopls", Extensions: []string{".go"}},
+	}
+	got := choose(personal, detected)
+	if len(got) != 2 || got[0].Command != "my-ts" || got[1].Command != "gopls" {
+		t.Errorf("choose = %+v; want the person's TypeScript server and gopls", got)
+	}
+}

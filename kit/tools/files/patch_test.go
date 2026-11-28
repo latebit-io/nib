@@ -73,7 +73,7 @@ func TestPatch_AllKinds(t *testing.T) {
 			t.Errorf("%s still exists", name)
 		}
 	}
-	if got := Changed(PatchName, mustJSON(t, patchCall(t, patch))); strings.Join(got, ",") != "new.txt,u.go,moved.txt" {
+	if got := Changed(PatchName, mustJSON(t, patchCall(t, patch))); strings.Join(got, ",") != "new.txt,u.go,moved.txt" || strings.Join(Removed(PatchName, mustJSON(t, patchCall(t, patch))), ",") != "old.txt,gone.txt" {
 		t.Errorf("Changed = %v", got)
 	}
 }
@@ -144,5 +144,35 @@ func TestPatch_KeepsTheFileIndentation(t *testing.T) {
 	got, err := op.apply("func f() {\n\treturn 1\n}\n")
 	if err != nil || got != "func f() {\n\tx := 2\n\treturn x\n}\n" {
 		t.Errorf("apply = %q, %v", got, err)
+	}
+}
+
+// TestPatch_EdgeCases: a loose deletion leaves no blank line, a move alone
+// keeps the bytes, one file under two names is refused, and an added file
+// over the cap fails before anything is written.
+func TestPatch_EdgeCases(t *testing.T) {
+	del := patchOp{path: "f", chunks: []chunk{{old: []string{"    x"}}}}
+	if got, err := del.apply("\tx\n"); err != nil || got != "" {
+		t.Errorf("loose deletion = %q, %v; want an empty file", got, err)
+	}
+	if got, err := (patchOp{path: "f", moveTo: "g"}).apply("one"); err != nil || got != "one" {
+		t.Errorf("move alone = %q, %v; want the content unchanged", got, err)
+	}
+	root, _ := workspace(t)
+	ft, err := New(root, filepath.Join(root, "pkg"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ft.Close() }() // nothing buffered
+	twice := "*** Begin Patch\n*** Update File: a.go\n-func A() {}\n+func A1() {}\n*** Update File: ./a.go\n-func B() {}\n+func B1() {}\n*** End Patch"
+	if _, err := ft.planPatch(twice); err == nil || !strings.Contains(err.Error(), "twice") {
+		t.Errorf("one file under two names: %v; want it refused", err)
+	}
+	big := "*** Begin Patch\n*** Add File: small.txt\n+x\n*** Add File: big.txt\n+" + strings.Repeat("y", maxWriteBytes) + "\n*** End Patch"
+	if _, err := ft.planPatch(big); err == nil || !strings.Contains(err.Error(), "write cap") {
+		t.Errorf("an added file over the cap: %v; want it refused in planning", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "pkg", "small.txt")); !os.IsNotExist(err) {
+		t.Error("a file was written")
 	}
 }

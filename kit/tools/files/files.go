@@ -60,10 +60,20 @@ func Changed(tool, args string) []string {
 			return []string{p}
 		}
 	case PatchName:
-		changed, _ := patchFiles(args)
+		changed, _, _ := patchFiles(args)
 		return changed
 	}
 	return nil
+}
+
+// Removed returns the files a call of tool would leave gone: a patch's
+// deleted files and those it moves away. Nil for any other tool.
+func Removed(tool, args string) []string {
+	if tool != PatchName {
+		return nil
+	}
+	_, removed, _ := patchFiles(args)
+	return removed
 }
 
 // Tools is the file tools over one root. Close it when the session ends.

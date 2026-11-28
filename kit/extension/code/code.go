@@ -66,7 +66,7 @@ func build(_ context.Context, env extension.Env) (extension.Extension, error) {
 		// A bad list is the person's to fix; the servers found on PATH still serve.
 		slog.Warn("code: language server list not used", "err", err)
 	}
-	c := &checker{files: ft, client: lsp.New(env.Root, append(servers, lsp.Detect()...))}
+	c := &checker{files: ft, client: lsp.New(env.Root, choose(servers, lsp.Detect()))}
 	if gate := env.Permission; gate != nil {
 		gate.Register(ToolName, permission.Unasked)
 	}
@@ -100,15 +100,25 @@ type changed struct {
 	path, shown, text string
 }
 
-// afterChange appends to a file change's result the problems now in the
-// files it changed. Every file is sent to its server before any report
-// is waited for, so the servers check them together, within one wait.
+// afterChange tells the servers what a change did (a failed patch may have
+// written some files) and appends a successful one's problems. Every file
+// is sent before any report is waited for, so servers check them together.
 func (c *checker) afterChange(ctx context.Context, call kit.AfterToolCallInput) (kit.AfterToolCallResult, error) {
-	if call.Result.IsError {
-		return kit.AfterToolCallResult{}, nil
+	if call.Result.IsError && call.Name != files.PatchName {
+		return kit.AfterToolCallResult{}, nil // an edit or a write that failed changed nothing
+	}
+	for _, name := range files.Removed(call.Name, call.Args) {
+		if abs, err := c.files.Abs(name); err == nil {
+			if err := c.client.Drop(abs); err != nil {
+				slog.Debug("code: drop", "file", abs, "err", err)
+			}
+		}
 	}
 	var todo []changed
 	for _, name := range files.Changed(call.Name, call.Args) {
+		if ctx.Err() != nil {
+			return kit.AfterToolCallResult{}, nil // the run is over: start nothing more
+		}
 		if !c.client.Serves(name) && filepath.Ext(name) != ".go" {
 			continue // nothing can say: not worth reading it
 		}
@@ -118,10 +128,13 @@ func (c *checker) afterChange(ctx context.Context, call kit.AfterToolCallInput) 
 		}
 		todo = append(todo, changed{path, c.files.Shown(path), text})
 		if c.client.Serves(path) {
-			if err := c.client.Sync(path, text); err != nil {
+			if err := c.client.Sync(ctx, path, text); err != nil {
 				slog.Debug("code: sync", "file", path, "err", err)
 			}
 		}
+	}
+	if call.Result.IsError {
+		return kit.AfterToolCallResult{}, nil
 	}
 	deadline := time.Now().Add(settle)
 	var reports []string
@@ -155,10 +168,10 @@ func (c *checker) problems(ctx context.Context, f changed, wait time.Duration) s
 	}
 	diags = slices.DeleteFunc(diags, func(d lsp.Diagnostic) bool { return d.Severity != "error" && d.Severity != "warning" })
 	switch {
+	case !settled: // what the server has may be from before the change: not shown as now
+		return fmt.Sprintf("The language server had not checked %s yet; ask lsp for its diagnostics.", f.shown)
 	case len(diags) > 0:
 		return fmt.Sprintf("Problems in %s now:\n%s", f.shown, listDiagnostics(diags, maxReported))
-	case !settled:
-		return fmt.Sprintf("The language server had not checked %s yet; ask lsp for its diagnostics.", f.shown)
 	}
 	return ""
 }
@@ -200,4 +213,14 @@ func listDiagnostics(diags []lsp.Diagnostic, limit int) string {
 		fmt.Fprintf(&b, "\n  … %d more", len(diags)-limit)
 	}
 	return b.String()
+}
+
+// choose returns the person's servers, then the detected ones for the
+// languages the person did not configure: a detected server for the
+// same language would serve its other extensions under the same name.
+func choose(personal, detected []lsp.Server) []lsp.Server {
+	rest := slices.DeleteFunc(slices.Clone(detected), func(d lsp.Server) bool {
+		return slices.ContainsFunc(personal, func(s lsp.Server) bool { return s.Language == d.Language })
+	})
+	return append(slices.Clone(personal), rest...)
 }

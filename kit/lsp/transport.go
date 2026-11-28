@@ -47,7 +47,7 @@ const (
 // message is any JSON-RPC message; which fields are set says which kind.
 type message struct {
 	JSONRPC string          `json:"jsonrpc"`
-	ID      *int            `json:"id,omitempty"`
+	ID      json.RawMessage `json:"id,omitempty"` // a number or a string; ours are numbers
 	Method  string          `json:"method,omitempty"`
 	Params  json.RawMessage `json:"params,omitempty"`
 	Result  json.RawMessage `json:"result,omitempty"`
@@ -115,9 +115,25 @@ func (c *conn) onRequest(method string, handle func(json.RawMessage) (any, error
 
 // call sends a request and waits for its response, ctx or the end.
 func (c *conn) call(ctx context.Context, method string, params any) (json.RawMessage, error) {
-	raw, err := encodeParams(params)
+	p, err := c.begin(method, params)
 	if err != nil {
 		return nil, err
+	}
+	return p.wait(ctx)
+}
+
+// pendingCall is a request sent, its response not yet waited for.
+type pendingCall struct {
+	c  *conn
+	id int
+	ch chan reply
+}
+
+// begin queues a request: what is queued after it reaches the server after it.
+func (c *conn) begin(method string, params any) (pendingCall, error) {
+	raw, err := encodeParams(params)
+	if err != nil {
+		return pendingCall{}, err
 	}
 	c.mu.Lock()
 	id := c.next
@@ -125,10 +141,16 @@ func (c *conn) call(ctx context.Context, method string, params any) (json.RawMes
 	ch := make(chan reply, 1)
 	c.pending[id] = ch
 	c.mu.Unlock()
-	if err := c.send(message{JSONRPC: "2.0", ID: &id, Method: method, Params: raw}); err != nil {
+	if err := c.send(message{JSONRPC: "2.0", ID: json.RawMessage(strconv.Itoa(id)), Method: method, Params: raw}); err != nil {
 		c.forget(id)
-		return nil, err
+		return pendingCall{}, err
 	}
+	return pendingCall{c: c, id: id, ch: ch}, nil
+}
+
+// wait waits for the response to a call begin queued, ctx or the end.
+func (p pendingCall) wait(ctx context.Context) (json.RawMessage, error) {
+	c, id, ch := p.c, p.id, p.ch
 	select {
 	case r, ok := <-ch:
 		if !ok {
@@ -209,6 +231,9 @@ func (c *conn) write() {
 				case <-c.closed: // expected while closing
 				default:
 					slog.Debug("lsp: write", "err", err)
+					// A server that takes no input cannot answer: end it all,
+					// so no call waits for a reply that will not come.
+					c.close()
 				}
 				return
 			}
@@ -240,7 +265,7 @@ func (c *conn) read() {
 		}
 		switch {
 		case m.Method != "" && m.ID != nil:
-			go c.answer(*m.ID, m.Method, m.Params) // a handler must not hold up the reader
+			go c.answer(m.ID, m.Method, m.Params) // a handler must not hold up the reader
 		case m.ID != nil:
 			c.deliver(m)
 		case m.Method != "":
@@ -258,14 +283,19 @@ func (c *conn) read() {
 func (c *conn) readMessage() ([]byte, error) {
 	length, header := -1, 0
 	for {
-		line, err := c.r.ReadString('\n')
+		// ReadSlice stops at the buffer's size, so a line with no end
+		// cannot grow past the cap the way ReadString would.
+		raw, err := c.r.ReadSlice('\n')
+		if errors.Is(err, bufio.ErrBufferFull) {
+			return nil, fmt.Errorf("a header line over %d bytes", c.r.Size())
+		}
 		if err != nil {
 			return nil, err
 		}
-		if header += len(line); header > maxHeaderSize {
+		if header += len(raw); header > maxHeaderSize {
 			return nil, fmt.Errorf("headers over %d bytes", maxHeaderSize)
 		}
-		line = strings.TrimRight(line, "\r\n")
+		line := strings.TrimRight(string(raw), "\r\n")
 		if line == "" {
 			break
 		}
@@ -289,12 +319,13 @@ func (c *conn) readMessage() ([]byte, error) {
 
 // deliver hands a response to its caller.
 func (c *conn) deliver(m message) {
+	id, err := strconv.Atoi(string(m.ID))
 	c.mu.Lock()
-	ch, ok := c.pending[*m.ID]
-	delete(c.pending, *m.ID)
+	ch, ok := c.pending[id]
+	delete(c.pending, id)
 	c.mu.Unlock()
-	if !ok {
-		slog.Debug("lsp: a response nobody waits for", "id", *m.ID)
+	if err != nil || !ok {
+		slog.Debug("lsp: a response nobody waits for", "id", string(m.ID))
 		return
 	}
 	if m.Error != nil {
@@ -304,12 +335,12 @@ func (c *conn) deliver(m message) {
 	}
 }
 
-// answer replies to one request from the server.
-func (c *conn) answer(id int, method string, params json.RawMessage) {
+// answer replies to one request from the server, with its id as it came.
+func (c *conn) answer(id json.RawMessage, method string, params json.RawMessage) {
 	c.mu.Lock()
 	handle := c.requests[method]
 	c.mu.Unlock()
-	out := message{JSONRPC: "2.0", ID: &id}
+	out := message{JSONRPC: "2.0", ID: id}
 	if handle == nil {
 		out.Error = &rpcError{Code: methodNotFound, Message: "method not supported: " + method}
 	} else {

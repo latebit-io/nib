@@ -1,7 +1,6 @@
 package files
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -171,7 +170,7 @@ func (op patchOp) apply(text string) (string, error) {
 				return "", notFound(op.path, text, strings.Join(c.old, "\n"), fmt.Sprintf("chunk %d", n+1))
 			}
 		}
-		if loose {
+		if loose && len(c.new) > 0 { // a deletion has no lines to move
 			moved, err := reindent(strings.Join(c.new, "\n"), c.old, rows[i:i+len(c.old)], maxWriteBytes)
 			if err != nil {
 				return "", fmt.Errorf("%s: chunk %d matches only with other indentation, which cannot be carried over to its new lines", op.path, n+1)
@@ -180,6 +179,9 @@ func (op patchOp) apply(text string) (string, error) {
 		}
 		rows = slices.Concat(rows[:i], repl, rows[i+len(c.old):])
 		at = i + len(repl)
+	}
+	if len(op.chunks) == 0 {
+		return text, nil // a move alone: the content as it is
 	}
 	return unlines(rows), nil
 }
@@ -238,17 +240,26 @@ func (t *Tools) planPatch(input string) ([]planned, error) {
 			if p == "" {
 				continue
 			}
-			if seen[p] {
+			// By the path it reaches: f.txt and ./f.txt are one file.
+			key, err := t.rel(p)
+			if err != nil {
+				return nil, err
+			}
+			if seen[key] {
 				return nil, fmt.Errorf("the patch names %s twice; put its changes in one *** Update File", p)
 			}
-			seen[p] = true
+			seen[key] = true
 		}
 		switch op.kind {
 		case "add":
 			if _, err := t.readFile(op.path); !errors.Is(err, fs.ErrNotExist) {
 				return nil, fmt.Errorf("%s exists; use *** Update File", op.path)
 			}
-			plan = append(plan, planned{path: op.path, after: unlines(op.lines)})
+			after := unlines(op.lines)
+			if len(after) > maxWriteBytes {
+				return nil, fmt.Errorf("%s would be over the %d-byte write cap", op.path, maxWriteBytes)
+			}
+			plan = append(plan, planned{path: op.path, after: after})
 		case "delete":
 			data, err := t.readFile(op.path)
 			if err != nil {
@@ -371,29 +382,31 @@ func (t *Tools) PreviewPatch(args string) string {
 // PatchFiles returns every file an apply_patch call's arguments name,
 // deleted and moved ones included, or nil when they do not parse.
 func PatchFiles(args string) []string {
-	_, all := patchFiles(args)
+	_, _, all := patchFiles(args)
 	return all
 }
 
-// patchFiles returns the files a patch leaves with new content, and
-// every file it names.
-func patchFiles(args string) (changed, all []string) {
+// patchFiles returns the files a patch leaves with new content, those it
+// leaves gone (deleted, or moved away), and every file it names.
+func patchFiles(args string) (changed, removed, all []string) {
 	var a patchArgs
 	if json.Unmarshal([]byte(args), &a) != nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	ops, err := parsePatch(a.Input)
 	if err != nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	for _, op := range ops {
 		all = append(all, op.path)
-		if op.moveTo != "" {
-			all = append(all, op.moveTo)
-		}
-		if op.kind != "delete" {
-			changed = append(changed, cmp.Or(op.moveTo, op.path))
+		switch {
+		case op.kind == "delete":
+			removed = append(removed, op.path)
+		case op.moveTo != "":
+			all, changed, removed = append(all, op.moveTo), append(changed, op.moveTo), append(removed, op.path)
+		default:
+			changed = append(changed, op.path)
 		}
 	}
-	return changed, all
+	return changed, removed, all
 }

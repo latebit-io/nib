@@ -74,6 +74,8 @@ func severityName(sev int) string {
 type Client struct {
 	root    string
 	servers []Server
+	ctx     context.Context // ended by Close, so a start that hangs ends too
+	cancel  context.CancelFunc
 
 	mu      sync.Mutex
 	running map[string]*session // by language; a failed start stays, with its error
@@ -94,24 +96,25 @@ type session struct {
 	enc    encoding
 	stderr *proc.HeadTailWriter
 
-	mu    sync.Mutex
-	docs  map[string]*document // by URI
-	used  []string             // open URIs, least recently used first
-	diags map[string][]diagnostic
-	pub   chan struct{} // closed and replaced at each publish
+	mu       sync.Mutex
+	docs     map[string]*document // by URI
+	used     []string             // open URIs, least recently used first
+	diags    map[string][]diagnostic
+	diagsFor map[string]int // the version each URI's diagnostics are for
+	pub      chan struct{}  // closed and replaced at each publish
 }
 
 // document is a file as the server was last told it.
 type document struct {
 	version int
 	text    string
-	fresh   bool // a publish came for this version
 }
 
 // New returns a client for the project at root, using the first of
 // servers that serves a file's extension. No server starts until used.
 func New(root string, servers []Server) *Client {
-	return &Client{root: root, servers: servers, running: map[string]*session{}}
+	ctx, cancel := context.WithCancel(context.Background())
+	return &Client{root: root, servers: servers, ctx: ctx, cancel: cancel, running: map[string]*session{}}
 }
 
 // Serves reports whether a server is configured for path.
@@ -121,7 +124,8 @@ func (c *Client) Serves(path string) bool {
 }
 
 // session returns the server for path's language, started on first use.
-func (c *Client) session(path string) (*session, error) {
+// A caller whose ctx ends stops waiting; the start goes on for the others.
+func (c *Client) session(ctx context.Context, path string) (*session, error) {
 	conf, ok := serverFor(c.servers, path)
 	if !ok {
 		return nil, fmt.Errorf("lsp: no language server for %s files", cmp.Or(filepath.Ext(path), filepath.Base(path)))
@@ -138,17 +142,23 @@ func (c *Client) session(path string) (*session, error) {
 	}
 	c.mu.Unlock()
 	if !started {
-		// One start per language: whoever came first starts it, the rest wait.
-		s.err = s.start(c.root)
-		close(s.ready)
+		// One start per language, on its own deadline, whoever asked first.
+		go func() {
+			s.err = s.start(c.ctx, c.root)
+			close(s.ready)
+		}()
 	}
-	<-s.ready
-	return s, s.err
+	select {
+	case <-s.ready:
+		return s, s.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 // start runs the server and completes the handshake.
-func (s *session) start(root string) (err error) {
-	s.docs, s.diags, s.pub = map[string]*document{}, map[string][]diagnostic{}, make(chan struct{})
+func (s *session) start(stop context.Context, root string) (err error) {
+	s.docs, s.diags, s.diagsFor, s.pub = map[string]*document{}, map[string][]diagnostic{}, map[string]int{}, make(chan struct{})
 	s.stderr = proc.NewHeadTailWriter(0, 0)
 	s.cmd = exec.Command(s.conf.Command, s.conf.Args...)
 	s.cmd.Dir, s.cmd.Stderr = root, s.stderr
@@ -172,7 +182,7 @@ func (s *session) start(root string) (err error) {
 	}()
 	s.conn.onNotification("textDocument/publishDiagnostics", s.published)
 	s.answer(root)
-	ctx, cancel := context.WithTimeout(context.Background(), startTimeout)
+	ctx, cancel := context.WithTimeout(stop, startTimeout)
 	defer cancel()
 	raw, err := s.conn.call(ctx, "initialize", initializeParams(root))
 	if err != nil {
@@ -248,6 +258,7 @@ func initializeParams(root string) map[string]any {
 }
 
 // published keeps a file's diagnostics and wakes whoever waits for them.
+// Diagnostics for text the client has since changed are dropped.
 func (s *session) published(raw json.RawMessage) {
 	var p publishParams
 	if err := json.Unmarshal(raw, &p); err != nil {
@@ -256,10 +267,17 @@ func (s *session) published(raw json.RawMessage) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.diags[p.URI] = p.Diagnostics
-	if d := s.docs[p.URI]; d != nil && (p.Version == nil || *p.Version >= d.version) {
-		d.fresh = true
+	version := 0
+	if d := s.docs[p.URI]; d != nil {
+		version = d.version // a server that names no version speaks of the latest
 	}
+	if p.Version != nil {
+		if *p.Version < version {
+			return
+		}
+		version = *p.Version
+	}
+	s.diags[p.URI], s.diagsFor[p.URI] = p.Diagnostics, version
 	close(s.pub)
 	s.pub = make(chan struct{})
 }
@@ -267,44 +285,95 @@ func (s *session) published(raw json.RawMessage) {
 // Sync tells path's server its text, starting the server if needed: a
 // change made known before its diagnostics are waited for lets servers
 // check several files together.
-func (c *Client) Sync(path, text string) error {
-	_, err := c.open(path, text)
+func (c *Client) Sync(ctx context.Context, path, text string) error {
+	_, _, err := c.open(ctx, path, text)
 	return err
 }
 
-// open tells path's server its text: opened the first time, changed when
-// it differs from what the server has. The least recently used file past
-// maxOpen is closed.
-func (c *Client) open(path, text string) (*session, error) {
-	s, err := c.session(path)
-	if err != nil {
-		return nil, err
+// Drop tells the server that has path open that it is gone, deleted or
+// moved. A server not running, or without the file open, has nothing to drop.
+func (c *Client) Drop(path string) error {
+	conf, ok := serverFor(c.servers, path)
+	if !ok {
+		return nil
 	}
-	uri := fileURI(path)
+	c.mu.Lock()
+	s := c.running[conf.Language]
+	c.mu.Unlock()
+	if s == nil {
+		return nil
+	}
+	select {
+	case <-s.ready:
+	default:
+		return nil // still starting: nothing is open yet
+	}
+	if s.err != nil {
+		return nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.used = append(slices.DeleteFunc(s.used, func(u string) bool { return u == uri }), uri)
+	if s.docs[fileURI(path)] == nil {
+		return nil
+	}
+	return s.closeDoc(fileURI(path))
+}
+
+// open tells path's server its text and returns the version it has.
+func (c *Client) open(ctx context.Context, path, text string) (*session, int, error) {
+	s, err := c.session(ctx, path)
+	if err != nil {
+		return nil, 0, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v, err := s.sync(path, text)
+	return s, v, err
+}
+
+// sync, with s.mu held, opens or changes path to text and closes the least
+// recently used past maxOpen. State changes only once a notice is queued,
+// so a send that failed is tried again by the next sync.
+func (s *session) sync(path, text string) (int, error) {
+	uri := fileURI(path)
 	switch d := s.docs[uri]; {
 	case d == nil:
-		s.docs[uri] = &document{version: 1, text: text}
-		err = s.conn.notifyServer("textDocument/didOpen", map[string]any{
+		if err := s.conn.notifyServer("textDocument/didOpen", map[string]any{
 			"textDocument": map[string]any{"uri": uri, "languageId": languageID(s.conf, path), "version": 1, "text": text},
-		})
+		}); err != nil {
+			return 0, err
+		}
+		s.docs[uri] = &document{version: 1, text: text}
 	case d.text != text:
-		d.version, d.text, d.fresh = d.version+1, text, false
-		err = s.conn.notifyServer("textDocument/didChange", map[string]any{
-			"textDocument":   map[string]any{"uri": uri, "version": d.version},
+		next := d.version + 1
+		if err := s.conn.notifyServer("textDocument/didChange", map[string]any{
+			"textDocument":   map[string]any{"uri": uri, "version": next},
 			"contentChanges": []map[string]string{{"text": text}},
-		})
+		}); err != nil {
+			return 0, err
+		}
+		d.version, d.text = next, text
 	}
-	for len(s.used) > maxOpen && err == nil {
-		old := s.used[0]
-		s.used = s.used[1:]
-		delete(s.docs, old)
-		delete(s.diags, old)
-		err = s.conn.notifyServer("textDocument/didClose", map[string]any{"textDocument": documentID{URI: old}})
+	s.used = append(slices.DeleteFunc(s.used, func(u string) bool { return u == uri }), uri)
+	for len(s.used) > maxOpen {
+		if err := s.closeDoc(s.used[0]); err != nil {
+			slog.Debug("lsp: close", "err", err)
+			break // closed by a later sync
+		}
 	}
-	return s, err
+	return s.docs[uri].version, nil
+}
+
+// closeDoc, with s.mu held, closes one open document.
+func (s *session) closeDoc(uri string) error {
+	if err := s.conn.notifyServer("textDocument/didClose", map[string]any{"textDocument": documentID{URI: uri}}); err != nil {
+		return err
+	}
+	delete(s.docs, uri)
+	delete(s.diags, uri)
+	delete(s.diagsFor, uri)
+	s.used = slices.DeleteFunc(s.used, func(u string) bool { return u == uri })
+	return nil
 }
 
 // at is the request position for a place in text.
@@ -326,14 +395,24 @@ func line(text string, n int) string {
 	return ""
 }
 
-// request syncs path's text, then sends method with the params built for
-// its server.
+// request syncs path's text and queues method with the params built for
+// its server, together: no other text for path comes between them. The
+// response is waited for after.
 func (c *Client) request(ctx context.Context, path, text, method string, params func(*session) any) (*session, json.RawMessage, error) {
-	s, err := c.open(path, text)
+	s, err := c.session(ctx, path)
 	if err != nil {
 		return nil, nil, err
 	}
-	raw, err := s.conn.call(ctx, method, params(s))
+	s.mu.Lock()
+	var call pendingCall
+	if _, err = s.sync(path, text); err == nil {
+		call, err = s.conn.begin(method, params(s))
+	}
+	s.mu.Unlock()
+	if err != nil {
+		return nil, nil, err
+	}
+	raw, err := call.wait(ctx)
 	return s, raw, err
 }
 
@@ -419,7 +498,7 @@ func (c *Client) Symbols(ctx context.Context, path, text string) ([]Symbol, erro
 func (c *Client) WorkspaceSymbols(ctx context.Context, query, path string) ([]Symbol, error) {
 	var sessions []*session
 	if path != "" {
-		s, err := c.session(path)
+		s, err := c.session(ctx, path)
 		if err != nil {
 			return nil, err
 		}
@@ -463,11 +542,11 @@ func (c *Client) WorkspaceSymbols(ctx context.Context, query, path string) ([]Sy
 	return out[:min(len(out), maxResults)], nil
 }
 
-// Diagnostics returns the problems the server reports in path once it
-// has looked at text, waiting at most wait for that. settled is false
-// when it had not reported on this text in time: they may be older.
+// Diagnostics returns path's problems once the server has looked at text,
+// waiting at most wait. settled means they are for this text; otherwise on
+// a timeout the last reported, and none if path changed or closed meanwhile.
 func (c *Client) Diagnostics(ctx context.Context, path, text string, wait time.Duration) (_ []Diagnostic, settled bool, _ error) {
-	s, err := c.open(path, text)
+	s, version, err := c.open(ctx, path, text)
 	if err != nil {
 		return nil, false, err
 	}
@@ -476,11 +555,14 @@ func (c *Client) Diagnostics(ctx context.Context, path, text string, wait time.D
 	defer timer.Stop()
 	for {
 		s.mu.Lock()
-		d, pub, found := s.docs[uri], s.pub, s.diags[uri]
-		open, fresh := d != nil, d != nil && d.fresh // a closed file, to make room for others, is not waited for
+		d, pub, found, forVersion := s.docs[uri], s.pub, s.diags[uri], s.diagsFor[uri]
+		current := d != nil && d.version == version
 		s.mu.Unlock()
-		if !open || fresh {
-			return s.diagnostics(text, found), fresh, nil
+		switch {
+		case !current:
+			return nil, false, nil
+		case forVersion >= version:
+			return s.diagnostics(text, found), true, nil
 		}
 		select {
 		case <-pub:
@@ -536,17 +618,21 @@ func (s *session) locations(raw json.RawMessage) ([]Location, error) {
 // client has the file's text.
 func (s *session) location(l location) Location {
 	s.mu.Lock()
-	d := s.docs[l.URI]
+	text, synced := "", false
+	if d := s.docs[l.URI]; d != nil {
+		text, synced = d.text, true // copied under the lock: a sync may replace it
+	}
 	s.mu.Unlock()
 	col := l.Range.Start.Character
-	if d != nil {
-		col = s.enc.runes(line(d.text, l.Range.Start.Line), col)
+	if synced {
+		col = s.enc.runes(line(text, l.Range.Start.Line), col)
 	}
 	return Location{Path: uriPath(l.URI), Position: Position{Line: l.Range.Start.Line, Column: col}}
 }
 
 // Close ends every server: an orderly shutdown, then a kill.
 func (c *Client) Close() error {
+	c.cancel() // a server still starting gives up
 	c.mu.Lock()
 	c.closed = true
 	sessions := slices.Collect(maps.Values(c.running))

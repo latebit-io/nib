@@ -465,7 +465,7 @@ func requireTLS(address string) error {
 		return err
 	}
 	if u.Scheme == "http" && !httporigin.Loopback(u.Hostname()) {
-		return fmt.Errorf("%s must be https unless it is on this machine", address)
+		return fmt.Errorf("%s must be https unless it is on this machine", httporigin.Of(address)) // a redirect's query may carry a code
 	}
 	return nil
 }

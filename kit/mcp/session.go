@@ -36,8 +36,8 @@ type Session struct {
 	// Failed are the servers that did not start, and what they offer
 	// that was left out, as found by [Connect].
 	Failed []Failure
-	// Warnings are what the person should know about servers that run,
-	// such as credentials sent to one over plain http.
+	// Warnings are what the person should know about the servers, failed
+	// or not, such as credentials sent to one over plain http.
 	Warnings []error
 
 	mu        sync.Mutex
@@ -104,6 +104,10 @@ func Connect(ctx context.Context, servers []Server, opts ConnectOptions) *Sessio
 	s := &Session{}
 	var withResources []string
 	for i, o := range outcomes {
+		// A server that failed may have had the headers already.
+		if w := credentialsWarning(servers[i]); w != nil {
+			s.Warnings = append(s.Warnings, fmt.Errorf("MCP server %s: %w", servers[i].Name, w))
+		}
 		for _, err := range o.errs {
 			s.Failed = append(s.Failed, Failure{Server: servers[i], Err: err})
 		}
@@ -113,9 +117,6 @@ func Connect(ctx context.Context, servers []Server, opts ConnectOptions) *Sessio
 		}
 		if o.conn.resources {
 			withResources = append(withResources, o.conn.Server.Name)
-		}
-		if w := credentialsWarning(servers[i]); w != nil {
-			s.Warnings = append(s.Warnings, fmt.Errorf("MCP server %s: %w", servers[i].Name, w))
 		}
 		s.servers = append(s.servers, o.conn)
 	}

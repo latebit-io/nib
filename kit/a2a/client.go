@@ -31,8 +31,8 @@ type Session struct {
 	// Refused are the agents the config left out; Failed, those that
 	// could not be connected. Each carries its reason.
 	Refused, Failed []Refusal
-	// Warnings are what the person should know about agents in use, such
-	// as headers sent to one over plain http.
+	// Warnings are what the person should know about the agents, failed
+	// or not, such as headers sent to one over plain http.
 	Warnings []error
 	agents   []*remote
 }
@@ -53,14 +53,15 @@ func Connect(ctx context.Context, cfg Config) *Session {
 	}
 	wg.Wait()
 	for i, r := range results {
+		// An agent that failed may have had the headers already, with its card.
+		if a := cfg.Agents[i]; len(a.Headers) > 0 {
+			if w := httporigin.CleartextWarning(a.URL); w != nil {
+				s.Warnings = append(s.Warnings, fmt.Errorf("A2A agent %s: %w", a.Name, w))
+			}
+		}
 		if errs[i] != nil {
 			s.Failed = append(s.Failed, Refusal{Agent: cfg.Agents[i], Err: errs[i]})
 			continue
-		}
-		if len(r.agent.Headers) > 0 {
-			if w := httporigin.CleartextWarning(r.agent.URL); w != nil {
-				s.Warnings = append(s.Warnings, fmt.Errorf("A2A agent %s: %w", r.agent.Name, w))
-			}
 		}
 		s.agents = append(s.agents, r)
 	}

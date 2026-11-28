@@ -345,6 +345,17 @@ func TestConnect_OtherOrigin(t *testing.T) {
 	}
 }
 
+// TestConnect_FailedWarns: an agent that fails may have had its headers
+// over plain http already, so it is warned about too.
+func TestConnect_FailedWarns(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // fails without the network
+	s := Connect(ctx, Config{Agents: []Agent{{Name: "peer", URL: "http://agent.example/", Headers: map[string]string{"Authorization": "Bearer x"}}}})
+	if len(s.Failed) != 1 || len(s.Warnings) != 1 {
+		t.Errorf("failed = %v, warnings = %v; want one of each", s.Failed, s.Warnings)
+	}
+}
+
 func TestConnect_ResponseTooLarge(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, err := w.Write([]byte(`{"name":"` + strings.Repeat("x", maxResponseBytes) + `"}`))

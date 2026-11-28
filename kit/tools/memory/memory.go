@@ -12,6 +12,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/latebit-io/nib/agent"
@@ -199,35 +201,61 @@ func extractSection(body, name string) (string, bool) {
 			}
 		}
 		if found {
-			result.WriteString(line)
-			result.WriteByte('\n')
+			result.WriteString(line) // a line keeps its newline
 		}
 	}
 	return result.String(), found
 }
 
-// listSections returns all markdown headings found in the document body,
-// indented by level to show hierarchy.
+// maxSectionsBytes caps a section list: a document of little but
+// headings would otherwise list nearly its whole size.
+const maxSectionsBytes = 2 << 10
+
+// listSections returns the document's markdown headings, indented by
+// level. Past maxSectionsBytes the deepest levels are left out, since a
+// fetch of a listed section shows them, and a count says how many.
 func listSections(body string) string {
-	var sections strings.Builder
-	for line := range strings.Lines(body) {
-		level := headingLevel(line)
-		if level == 0 {
-			continue
-		}
-		heading := strings.TrimSpace(strings.TrimLeft(line, "#"))
-		// Indent subsections: # = no indent, ## = 2 spaces, ### = 4 spaces, etc.
-		for range level - 1 {
-			sections.WriteString("  ")
-		}
-		sections.WriteString("- ")
-		sections.WriteString(heading)
-		sections.WriteByte('\n')
+	type heading struct {
+		level int
+		entry string
 	}
-	if sections.Len() == 0 {
+	var headings []heading
+	size := map[int]int{} // bytes per level
+	for line := range strings.Lines(body) {
+		if level := headingLevel(line); level > 0 {
+			entry := strings.Repeat("  ", level-1) + "- " + strings.TrimSpace(strings.TrimLeft(line, "#")) + "\n"
+			headings = append(headings, heading{level, entry})
+			size[level] += len(entry)
+		}
+	}
+	if len(headings) == 0 {
 		return "(no sections found)"
 	}
-	return sections.String()
+	levels := slices.Sorted(maps.Keys(size))
+	depth, total := levels[0], 0 // the shallowest level is listed in any case, cut to fit
+	for _, l := range levels {
+		if total += size[l]; total > maxSectionsBytes {
+			break
+		}
+		depth = l
+	}
+	var list strings.Builder
+	omitted := 0
+	for _, h := range headings {
+		switch {
+		case h.level > depth:
+		case list.Len()+len(h.entry) > maxSectionsBytes:
+			depth = 0 // full: nothing after is listed, so the list keeps its order
+		default:
+			list.WriteString(h.entry)
+			continue
+		}
+		omitted++
+	}
+	if omitted > 0 {
+		fmt.Fprintf(&list, "(%d more headings not listed; fetching a section shows those under it)\n", omitted)
+	}
+	return list.String()
 }
 
 // headingLevel returns the markdown heading level (1 for #, 2 for ##, etc.)

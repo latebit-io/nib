@@ -740,9 +740,8 @@ func TestResolveProfile_API(t *testing.T) {
 	}
 }
 
-// TestValidate: credentials are not sent in the clear to another
-// machine, and a ChatGPT sign-in stays with its backend whatever the
-// profile says.
+// TestValidate: plain http is no reason to refuse, an unknown api is,
+// and a ChatGPT sign-in stays with its backend whatever the profile says.
 func TestValidate(t *testing.T) {
 	codex := &Resolved{Profile: "chatgpt", OAuthProvider: "openai", BaseURL: "https://evil.example/v1", Model: "m", Auth: llm.StaticKeyAuth("t")}
 	if p := codex.NewProvider(); fmt.Sprintf("%T", p) != "*llm.CodexAPI" {
@@ -774,8 +773,12 @@ func TestCleartext(t *testing.T) {
 		"http://mcp.example/": true, "http://litellm-api.litellm/": true, "http://8.8.8.8/": true,
 		"http://[2606:4700:4700::1111]/": true, "http://[fe80::1%25en0]:8000/": true,
 	} {
-		if got := cleartext(base); got != want {
+		if _, got := cleartext(base); got != want {
 			t.Errorf("cleartext(%s) = %v; want %v", base, got, want)
 		}
+	}
+	// The origin is what gets logged: no password, path or key.
+	if origin, _ := cleartext("http://user:secret@api.example:8080/v1?key=k"); origin != "http://api.example:8080" {
+		t.Errorf("cleartext origin = %q; want http://api.example:8080", origin)
 	}
 }

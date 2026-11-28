@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -538,6 +539,48 @@ func TestListSections(t *testing.T) {
 			t.Errorf("expected no sections message, got: %q", result)
 		}
 	})
+
+	// A long list drops its deepest level first: what is listed can be
+	// fetched to see the rest.
+	t.Run("deep levels left out", func(t *testing.T) {
+		var doc strings.Builder
+		doc.WriteString("# Title\n## Part A\n")
+		for i := range 200 {
+			fmt.Fprintf(&doc, "### Deep heading %03d\n", i)
+		}
+		doc.WriteString("## Part B\n")
+		result := listSections(doc.String())
+		if !strings.Contains(result, "  - Part A\n  - Part B\n") || strings.Contains(result, "Deep heading") {
+			t.Errorf("want parts listed and deep headings left out, got:\n%s", result)
+		}
+		if !strings.Contains(result, "(200 more headings not listed") {
+			t.Errorf("want the count of left-out headings, got:\n%s", result)
+		}
+	})
+
+	t.Run("shallowest level cut", func(t *testing.T) {
+		var doc strings.Builder
+		for i := range 300 {
+			fmt.Fprintf(&doc, "# Top heading %03d\n", i)
+		}
+		result := listSections(doc.String())
+		listed := strings.Count(result, "- Top heading")
+		if listed == 0 || listed == 300 || len(result) > maxSectionsBytes+100 {
+			t.Fatalf("want a cut list within the cap, got %d entries, %d bytes", listed, len(result))
+		}
+		if !strings.Contains(result, fmt.Sprintf("(%d more headings not listed", 300-listed)) {
+			t.Errorf("want the count of left-out headings, got tail:\n%s", result[len(result)-120:])
+		}
+	})
+}
+
+// TestExtractSectionExact: a section comes back as written, not with
+// its lines spaced apart.
+func TestExtractSectionExact(t *testing.T) {
+	got, ok := extractSection("# A\nx\n## A1\ny\n# B\nz\n", "A")
+	if want := "# A\nx\n## A1\ny\n"; !ok || got != want {
+		t.Errorf("extractSection = %q, %v; want %q", got, ok, want)
+	}
 }
 
 func TestToolDefinitions(t *testing.T) {

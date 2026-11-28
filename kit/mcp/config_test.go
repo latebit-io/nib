@@ -281,4 +281,16 @@ func TestCredentialsWarning(t *testing.T) {
 			t.Errorf("%+v: warns = %v; want %v", tc.server, got, tc.warn)
 		}
 	}
+	// A server that fails may have had its headers already: it warns too.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // fails without the network
+	s := Connect(ctx, []Server{{Name: "remote", URL: "http://mcp.example/mcp", Headers: headers}}, ConnectOptions{})
+	defer func() {
+		if err := s.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	if len(s.Failed) != 1 || len(s.Warnings) != 1 {
+		t.Errorf("failed = %v, warnings = %v; want one of each", s.Failed, s.Warnings)
+	}
 }

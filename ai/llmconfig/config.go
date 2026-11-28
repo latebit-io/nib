@@ -135,35 +135,41 @@ func (r *Resolved) chatGPT() bool {
 	return r.apiKey == "" && r.OAuthProvider == string(oauth.ProviderOpenAI)
 }
 
-// cleartext reports whether base is plain http to a host that may be on
-// another network: not this machine, a private address or a bare name.
-// kit/internal/httporigin keeps the same rule; change both.
-func cleartext(base string) bool {
+// cleartext returns base's origin (no user info, path or query) when it is
+// plain http to a host that may be elsewhere: not this machine, a private
+// address or a bare name. kit/internal/httporigin has the same rule.
+func cleartext(base string) (origin string, ok bool) {
 	u, err := url.Parse(base)
 	if err != nil || u.Scheme != "http" {
-		return false // https, or a URL the request itself will reject
+		return "", false // https, or a URL the request itself will reject
 	}
 	host := u.Hostname()
 	// An address first: an IPv6 one has no dot but may be anywhere.
 	// netip takes a zone (fe80::1%eth0), which net.ParseIP refuses.
 	if ip, err := netip.ParseAddr(host); err == nil {
-		return !ip.IsLoopback() && !ip.IsPrivate()
+		if ip.IsLoopback() || ip.IsPrivate() {
+			return "", false
+		}
+	} else if host == "localhost" || !strings.Contains(host, ".") {
+		return "", false
 	}
-	return host != "localhost" && strings.Contains(host, ".")
+	return "http://" + u.Host, true
 }
 
-// warnedCleartext holds the base URLs already warned about: a provider
-// is built per model and per switch, and one line says it.
+// warnedCleartext holds the origins already warned about: a provider is
+// built per model and per switch, and one line says it.
 var warnedCleartext sync.Map
 
-// warnCleartext logs, once per base URL, that credentials go to it over
+// warnCleartext logs, once per origin, that credentials go to it over
 // plain http. A service mesh or a TLS proxy may secure it, which nib cannot see.
+// The origin alone is logged: base may carry a password or a key.
 func warnCleartext(profile, base string) {
-	if !cleartext(base) {
+	origin, ok := cleartext(base)
+	if !ok {
 		return
 	}
-	if _, seen := warnedCleartext.LoadOrStore(base, true); !seen {
-		slog.Warn("llmconfig: credentials go over plain http; use https unless the network secures it", "profile", profile, "base_url", base)
+	if _, seen := warnedCleartext.LoadOrStore(origin, true); !seen {
+		slog.Warn("llmconfig: credentials go over plain http; use https unless the network secures it", "profile", profile, "origin", origin)
 	}
 }
 

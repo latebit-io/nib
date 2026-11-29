@@ -46,7 +46,7 @@ func (c *checker) run(ctx context.Context, args lspArgs) (string, error) {
 	if args.Path == "" {
 		return "", errors.New("path is needed")
 	}
-	path, text, err := c.files.Text(args.Path)
+	path, text, err := c.files.Text(ctx, args.Path)
 	if err != nil {
 		return "", err
 	}
@@ -87,13 +87,13 @@ func (c *checker) run(ctx context.Context, args lspArgs) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		return c.listLocations(locs, "No definition found."), nil
+		return c.listLocations(ctx, locs, "No definition found."), nil
 	case "references":
 		locs, err := c.client.References(ctx, path, text, at)
 		if err != nil {
 			return "", err
 		}
-		return c.listLocations(locs, "No references found."), nil
+		return c.listLocations(ctx, locs, "No references found."), nil
 	}
 	return "", fmt.Errorf("unknown operation %q", args.Operation)
 }
@@ -179,7 +179,7 @@ func abs(n int) int { return max(n, -n) }
 
 // listLocations renders locations one per line with the line's text,
 // when the file is the project's.
-func (c *checker) listLocations(locs []lsp.Location, none string) string {
+func (c *checker) listLocations(ctx context.Context, locs []lsp.Location, none string) string {
 	if len(locs) == 0 {
 		return none
 	}
@@ -193,7 +193,7 @@ func (c *checker) listLocations(locs []lsp.Location, none string) string {
 		fmt.Fprintf(&b, "%s:%d:%d", shown, l.Line+1, l.Column+1)
 		rows, read := texts[l.Path]
 		if !read {
-			if _, text, err := c.files.Text(shown); err == nil {
+			if _, text, err := c.files.Text(ctx, shown); err == nil {
 				rows = strings.Split(text, "\n")
 			}
 			texts[l.Path] = rows

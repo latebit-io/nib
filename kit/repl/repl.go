@@ -12,19 +12,15 @@ import (
 	"os"
 	"strings"
 
-	"github.com/latebit-io/nib/ai/llm"
 	"github.com/latebit-io/nib/ai/oauth"
 	"github.com/latebit-io/nib/kit"
 	"github.com/latebit-io/nib/kit/command"
 	"github.com/latebit-io/nib/kit/event"
+	"github.com/latebit-io/nib/kit/internal/conversation"
 )
 
 // maxArgPreview is how much of a tool call's arguments one line shows.
 const maxArgPreview = 100
-
-// eventBuffer is the subscription inbox. Tokens arrive in bursts while
-// the loop is busy printing.
-const eventBuffer = 256
 
 // Options configures a [REPL]. Agent, In and Out are required.
 type Options struct {
@@ -51,21 +47,8 @@ type Options struct {
 	OnStop func(ctx context.Context, answer string, active bool) string
 }
 
-// maxStopContinuations bounds how often an OnStop hook may send the
-// agent back to work before the person speaks again.
-const maxStopContinuations = 3
-
 // prompt is printed when the session wants a line.
 const prompt = "> "
-
-// phase is where the session is in the conversation.
-type phase int
-
-const (
-	idle    phase = iota // no run; the next line starts one
-	running              // the agent is working
-	waiting              // the run is parked until the person replies
-)
 
 // REPL is one interactive session. It is driven by [REPL.Run] on one
 // goroutine; commands call its methods from inside that loop.
@@ -77,21 +60,16 @@ type REPL struct {
 	openURL   func(string) error // opens a page a server asks the person to visit
 	onPrompt  func(context.Context, string) (string, error)
 	onStop    func(context.Context, string, bool) string
-	continued int              // messages OnStop sent since the person last typed
 	asks      chan interaction // questions on their way into the loop
 	posted    chan func()      // work handed to the loop from other goroutines
 	stopped   chan struct{}    // closed when Run returns
 	deferred  []func()         // posted work waiting for the run to end
 
-	agent   *kit.Agent
-	system  string // the agent's system prompt, resent with each run
-	sub     *kit.Subscription
-	history []llm.Message // the conversation so far, without the system message
-	pending string        // a line typed during a run that the agent did not take
-	asking  interaction   // the question the person is answering
-	ended   bool          // the input is at its end: nobody can answer
-	phase   phase
-	midLine bool // output so far does not end with a newline
+	conv    *conversation.Conversation // the agent and what was said so far
+	pending string                     // a line typed during a run that the agent did not take
+	asking  interaction                // the question the person is answering
+	ended   bool                       // the input is at its end: nobody can answer
+	midLine bool                       // output so far does not end with a newline
 	quit    bool
 }
 
@@ -106,22 +84,12 @@ func New(opts Options) (*REPL, error) {
 		asks:    make(chan interaction),
 		posted:  make(chan func()),
 		stopped: make(chan struct{}),
-		system:  opts.SystemPrompt,
 	}
-	if err := r.attach(opts.Agent); err != nil {
-		return nil, err
+	var err error
+	if r.conv, err = conversation.New(opts.Agent, opts.SystemPrompt); err != nil {
+		return nil, fmt.Errorf("repl: %w", err)
 	}
 	return r, nil
-}
-
-// attach subscribes to agent and makes it the session's agent.
-func (r *REPL) attach(agent *kit.Agent) error {
-	sub, err := agent.Subscribe(kit.SubscribeOptions{BufferSize: eventBuffer})
-	if err != nil {
-		return fmt.Errorf("repl: %w", err)
-	}
-	r.agent, r.sub = agent, sub
-	return nil
 }
 
 // Run reads lines and prints the agent's output until the input ends,
@@ -138,7 +106,7 @@ func (r *REPL) Run(ctx context.Context) error {
 	go readLines(readCtx, r.in, lines)
 	r.prompt()
 	// After the end of input, only a run in progress keeps the loop alive.
-	for !r.quit && (lines != nil || r.phase == running) {
+	for !r.quit && (lines != nil || r.Busy()) {
 		// One question at a time: the next waits until this one is answered.
 		asks := r.asks
 		if r.asking != nil {
@@ -148,11 +116,11 @@ func (r *REPL) Run(ctx context.Context) error {
 		case <-ctx.Done():
 			return nil
 		case <-r.interrupt:
-			if r.phase != running {
+			if !r.Busy() {
 				r.println("")
 				return nil
 			}
-			r.agent.Cancel()
+			r.conv.Cancel()
 		case line, ok := <-lines:
 			if !ok {
 				lines = nil
@@ -173,7 +141,7 @@ func (r *REPL) Run(ctx context.Context) error {
 			if r.runDeferred() {
 				r.promptUnlessRunning()
 			}
-		case ev := <-r.sub.Events():
+		case ev := <-r.conv.Events():
 			r.event(ctx, ev)
 		}
 	}
@@ -202,7 +170,7 @@ func (r *REPL) line(ctx context.Context, line string) {
 	r.midLine = false // the person's Enter ended the line
 	line = strings.TrimSpace(line)
 	if line != "" {
-		r.continued = 0
+		r.conv.PersonSpoke()
 	}
 	// While a question waits, a line is its answer.
 	if r.asking != nil {
@@ -249,25 +217,18 @@ func (r *REPL) SubmitPrompt(ctx context.Context, text string) error {
 
 // send gives text to the agent as SubmitPrompt does, without OnPrompt.
 func (r *REPL) send(ctx context.Context, text string) error {
-	switch r.phase {
-	case idle:
-		return r.start(ctx, text)
-	case waiting:
-		if !r.agent.Reply(ctx, text) {
-			return errors.New("the agent did not take the reply")
-		}
-		r.phase = running
-	case running:
-		// A refusal means the agent's queue is full or the run just
-		// ended. Either way the line is kept and sent when it can be.
-		if !r.agent.Reply(ctx, text) {
-			if r.pending != "" {
-				return errors.New("one message is already waiting; press Ctrl-C to stop the run")
-			}
-			r.pending = text
-		}
-		r.println("(queued; the agent reads it after the current step)")
+	if !r.Busy() {
+		return r.conv.Send(ctx, text)
 	}
+	// A refusal means the agent's queue is full or the run just
+	// ended. Either way the line is kept and sent when it can be.
+	if !r.conv.Reply(ctx, text) {
+		if r.pending != "" {
+			return errors.New("one message is already waiting; press Ctrl-C to stop the run")
+		}
+		r.pending = text
+	}
+	r.println("(queued; the agent reads it after the current step)")
 	return nil
 }
 
@@ -279,38 +240,22 @@ func (r *REPL) flush(ctx context.Context) {
 		return
 	}
 	r.pending = ""
-	switch r.phase {
-	case waiting:
-		if !r.agent.Reply(ctx, text) {
+	switch r.conv.Phase() {
+	case conversation.Waiting:
+		if !r.conv.Reply(ctx, text) {
 			r.pending = text
-			return
 		}
-		r.phase = running
-	case idle:
-		if err := r.start(ctx, text); err != nil {
+	case conversation.Idle:
+		if err := r.conv.Send(ctx, text); err != nil {
 			r.println("error: your queued message was not sent: " + err.Error())
 		}
 	}
 }
 
-// start begins a run with the conversation so far and text. A new run
-// starts with no transcript, so the earlier exchange is sent again.
-func (r *REPL) start(ctx context.Context, text string) error {
-	msgs := make([]llm.Message, 0, len(r.history)+2)
-	if r.system != "" {
-		msgs = append(msgs, llm.Message{Role: "system", Content: r.system})
-	}
-	msgs = append(msgs, r.history...)
-	msgs = append(msgs, llm.Message{Role: "user", Content: text})
-	if err := r.agent.PromptWithMessages(ctx, msgs); err != nil {
-		return err
-	}
-	r.phase = running
-	return nil
-}
-
-// event prints one event from the agent and tracks the run's phase.
+// event prints one event from the agent, once the conversation has
+// followed the run through it.
 func (r *REPL) event(ctx context.Context, ev event.Event) {
+	r.conv.Observe(ev)
 	switch e := ev.(type) {
 	case event.AgentToken:
 		r.print(e.Text)
@@ -327,13 +272,12 @@ func (r *REPL) event(ctx context.Context, ev event.Event) {
 	case event.AgentError:
 		r.println("error: " + e.Err)
 	case event.AgentWaiting:
-		r.phase = waiting
 		r.flush(ctx)
 		r.runDeferred()
-		r.stopHook(ctx, r.lastAnswer())
+		r.stopHook(ctx, r.conv.LastAnswer())
 		r.promptUnlessRunning()
 	case event.AgentDone:
-		r.finish(e)
+		r.finished(e)
 		// A stopped run takes its queued line with it: the person hit Ctrl-C.
 		if errors.Is(e.Err, kit.ErrAborted) {
 			r.pending = ""
@@ -350,30 +294,13 @@ func (r *REPL) event(ctx context.Context, ev event.Event) {
 // stopHook asks OnStop, once the agent has finished answering and
 // nothing else set it going, whether to send it back to work.
 func (r *REPL) stopHook(ctx context.Context, answer string) {
-	if r.onStop == nil || r.phase == running || r.continued >= maxStopContinuations {
-		return
+	sent, err := r.conv.Continue(ctx, r.onStop, answer)
+	if sent != "" {
+		r.println(conversation.ContinueNote(sent))
 	}
-	again := r.onStop(ctx, answer, r.continued > 0)
-	if again == "" {
-		return
-	}
-	r.continued++
-	r.println("(a hook asks the agent to go on: " + strings.Join(strings.Fields(again), " ") + ")")
-	if err := r.send(ctx, again); err != nil {
+	if err != nil {
 		r.println("error: " + err.Error())
 	}
-}
-
-// lastAnswer is the agent's latest message to the person, for a run
-// that has parked: only a finished run's event carries its answer.
-func (r *REPL) lastAnswer() string {
-	msgs := r.agent.State().Messages
-	for i := len(msgs) - 1; i >= 0; i-- {
-		if msgs[i].Role == "assistant" && msgs[i].Content != "" {
-			return msgs[i].Content
-		}
-	}
-	return ""
 }
 
 // Post hands fn to the session's loop, which runs it while the agent is
@@ -389,7 +316,7 @@ func (r *REPL) Post(fn func()) {
 // runDeferred runs posted work unless the agent is working, and
 // reports whether it ran any.
 func (r *REPL) runDeferred() bool {
-	if r.phase == running || len(r.deferred) == 0 {
+	if r.Busy() || len(r.deferred) == 0 {
 		return false
 	}
 	work := r.deferred
@@ -400,18 +327,9 @@ func (r *REPL) runDeferred() bool {
 	return true
 }
 
-// finish records the end of a run and keeps its transcript, so the
-// next line continues the conversation.
-func (r *REPL) finish(done event.AgentDone) {
-	r.settle()
-	r.phase = idle
+// finished says how a run ended, when that needs saying.
+func (r *REPL) finished(done event.AgentDone) {
 	r.asking = nil // the run is over, and with it the wait for an answer
-	if msgs := r.agent.State().Messages; len(msgs) > 0 {
-		if msgs[0].Role == "system" {
-			msgs = msgs[1:]
-		}
-		r.history = msgs
-	}
 	switch {
 	case errors.Is(done.Err, kit.ErrAborted):
 		r.println("(stopped)")
@@ -420,49 +338,28 @@ func (r *REPL) finish(done event.AgentDone) {
 	}
 }
 
-// settle waits until the agent accepts a new run. Events are drained
-// meanwhile: an agent can block on a subscriber that stopped reading.
-func (r *REPL) settle() {
-	idleCh := make(chan struct{})
-	go func() {
-		r.agent.WaitForIdle()
-		close(idleCh)
-	}()
-	for {
-		select {
-		case <-idleCh:
-			return
-		case <-r.sub.Events():
-		}
-	}
-}
-
 // stopRun cancels an active or parked run and waits for it to end.
 func (r *REPL) stopRun() {
-	if r.phase == idle {
-		return
-	}
-	r.agent.Cancel()
-	for r.phase != idle {
-		if done, ok := (<-r.sub.Events()).(event.AgentDone); ok {
-			r.finish(done)
-		}
+	if done, ran := r.conv.Stop(); ran {
+		r.finished(done)
 	}
 }
 
 // detach ends any run and releases the subscription.
 func (r *REPL) detach() {
 	r.stopRun()
-	r.sub.Close()
+	r.conv.Close()
 }
 
 // Swap makes next the session's agent and keeps the conversation. A
 // command uses it after rebuilding the agent with different tools. The
 // caller closes the previous agent once Swap returns.
 func (r *REPL) Swap(next *kit.Agent, systemPrompt string) error {
-	r.detach()
-	r.system = systemPrompt
-	return r.attach(next)
+	r.stopRun()
+	if err := r.conv.Swap(next, systemPrompt); err != nil {
+		return fmt.Errorf("repl: %w", err)
+	}
+	return nil
 }
 
 // SetCommands replaces the slash commands, for a host whose commands
@@ -472,14 +369,14 @@ func (r *REPL) SetCommands(commands *command.Registry) { r.commands = commands }
 // Clear forgets the conversation, stopping any run first.
 func (r *REPL) Clear() {
 	r.stopRun()
-	r.history = nil
+	r.conv.Clear()
 }
 
 // Quit ends the session after the current line.
 func (r *REPL) Quit() { r.quit = true }
 
 // Busy reports whether the agent is working on a run.
-func (r *REPL) Busy() bool { return r.phase == running }
+func (r *REPL) Busy() bool { return r.conv.Phase() == conversation.Running }
 
 // print writes text as it streams.
 func (r *REPL) print(text string) {
@@ -511,7 +408,7 @@ func (r *REPL) prompt() {
 
 // promptUnlessRunning asks for a line when one is wanted.
 func (r *REPL) promptUnlessRunning() {
-	if r.phase != running {
+	if !r.Busy() {
 		r.prompt()
 	}
 }

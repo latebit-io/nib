@@ -10,6 +10,7 @@ import (
 	"slices"
 
 	"github.com/latebit-io/nib/kit"
+	"github.com/latebit-io/nib/kit/editor"
 	"github.com/latebit-io/nib/kit/permission"
 	"github.com/latebit-io/nib/kit/toolperm"
 )
@@ -37,6 +38,9 @@ type Env struct {
 	// for each of its tools, saying what to show the person or that the
 	// tool only reads. Nil means the session has no gate.
 	Permission *permission.Gate
+	// Editor, when set, has the project's files open: file tools read
+	// and write text through it. Nil means the disk.
+	Editor editor.Files
 }
 
 // Factory builds an extension for one session.

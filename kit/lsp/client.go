@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/latebit-io/nib/kit/internal/jsonrpc"
 	"github.com/latebit-io/nib/kit/internal/termsafe"
 	"github.com/latebit-io/nib/kit/proc"
 )
@@ -92,7 +93,7 @@ type session struct {
 	err    error
 	conf   Server
 	cmd    *exec.Cmd
-	conn   *conn
+	conn   *jsonrpc.Conn
 	enc    encoding
 	stderr *proc.HeadTailWriter
 
@@ -134,7 +135,7 @@ func (c *Client) session(ctx context.Context, path string) (*session, error) {
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
-		return nil, errClosed
+		return nil, fmt.Errorf("lsp: %w", jsonrpc.ErrClosed)
 	}
 	s, started := c.running[conf.Language]
 	if !started {
@@ -181,11 +182,12 @@ func (s *session) start(stop context.Context, root string) (err error) {
 			s.stop()
 		}
 	}()
-	s.conn.onNotification("textDocument/publishDiagnostics", s.published)
+	s.conn.OnNotification("textDocument/publishDiagnostics", s.published)
 	s.answer(root)
+	s.conn.Start()
 	ctx, cancel := context.WithTimeout(stop, startTimeout)
 	defer cancel()
-	raw, err := s.conn.call(ctx, "initialize", initializeParams(root))
+	raw, err := s.conn.Call(ctx, "initialize", initializeParams(root))
 	if err != nil {
 		tail := termsafe.Line(s.stderr.String(), maxStderr)
 		return fmt.Errorf("lsp: %s did not start: %w: %s", s.conf.Command, err, cmp.Or(tail, "no output"))
@@ -202,7 +204,7 @@ func (s *session) start(stop context.Context, root string) (err error) {
 	if e := result.Capabilities.PositionEncoding; e == utf32Units || e == utf8Units {
 		s.enc = e
 	}
-	if err := s.conn.notifyServer("initialized", struct{}{}); err != nil {
+	if err := s.conn.Notify("initialized", struct{}{}); err != nil {
 		return fmt.Errorf("lsp: %s: %w", s.conf.Command, err)
 	}
 	slog.Debug("lsp: started", "server", s.conf.Command, "encoding", s.enc)
@@ -220,11 +222,11 @@ func folders(root string) []map[string]string {
 // answer sets the replies to what servers ask a client. Without one a
 // server may wait, or stop using a feature.
 func (s *session) answer(root string) {
-	nothing := func(json.RawMessage) (any, error) { return nil, nil }
-	s.conn.onRequest("client/registerCapability", nothing)
-	s.conn.onRequest("client/unregisterCapability", nothing)
-	s.conn.onRequest("window/workDoneProgress/create", nothing)
-	s.conn.onRequest("workspace/configuration", func(raw json.RawMessage) (any, error) {
+	nothing := func(context.Context, json.RawMessage) (any, error) { return nil, nil }
+	s.conn.OnRequest("client/registerCapability", nothing)
+	s.conn.OnRequest("client/unregisterCapability", nothing)
+	s.conn.OnRequest("window/workDoneProgress/create", nothing)
+	s.conn.OnRequest("workspace/configuration", func(_ context.Context, raw json.RawMessage) (any, error) {
 		var p struct {
 			Items []json.RawMessage `json:"items"`
 		}
@@ -233,7 +235,7 @@ func (s *session) answer(root string) {
 		}
 		return make([]any, len(p.Items)), nil // no settings: each server's defaults
 	})
-	s.conn.onRequest("workspace/workspaceFolders", func(json.RawMessage) (any, error) { return folders(root), nil })
+	s.conn.OnRequest("workspace/workspaceFolders", func(context.Context, json.RawMessage) (any, error) { return folders(root), nil })
 }
 
 // initializeParams is what the client tells a server about itself.
@@ -348,14 +350,14 @@ func (s *session) sync(path, text string) (int, error) {
 				return 0, err
 			}
 		}
-		if err := s.conn.notifyServer("textDocument/didOpen", map[string]any{
+		if err := s.conn.Notify("textDocument/didOpen", map[string]any{
 			"textDocument": map[string]any{"uri": uri, "languageId": languageID(s.conf, path), "version": next, "text": text},
 		}); err != nil {
 			return 0, err
 		}
 		s.docs[uri], s.last[uri] = &document{version: next, text: text}, next
 	case d.text != text:
-		if err := s.conn.notifyServer("textDocument/didChange", map[string]any{
+		if err := s.conn.Notify("textDocument/didChange", map[string]any{
 			"textDocument":   map[string]any{"uri": uri, "version": next},
 			"contentChanges": []map[string]string{{"text": text}},
 		}); err != nil {
@@ -369,7 +371,7 @@ func (s *session) sync(path, text string) (int, error) {
 
 // closeDoc, with s.mu held, closes one open document.
 func (s *session) closeDoc(uri string) error {
-	if err := s.conn.notifyServer("textDocument/didClose", map[string]any{"textDocument": documentID{URI: uri}}); err != nil {
+	if err := s.conn.Notify("textDocument/didClose", map[string]any{"textDocument": documentID{URI: uri}}); err != nil {
 		return err
 	}
 	delete(s.docs, uri)
@@ -407,15 +409,15 @@ func (c *Client) request(ctx context.Context, path, text, method string, params 
 		return nil, nil, err
 	}
 	s.mu.Lock()
-	var call pendingCall
+	var call jsonrpc.Pending
 	if _, err = s.sync(path, text); err == nil {
-		call, err = s.conn.begin(method, params(s))
+		call, err = s.conn.Begin(method, params(s))
 	}
 	s.mu.Unlock()
 	if err != nil {
 		return nil, nil, err
 	}
-	raw, err := call.wait(ctx)
+	raw, err := call.Wait(ctx)
 	return s, raw, err
 }
 
@@ -525,7 +527,7 @@ func (c *Client) WorkspaceSymbols(ctx context.Context, query, path string) ([]Sy
 	var out []Symbol
 	var errs []error
 	for _, s := range sessions {
-		raw, err := s.conn.call(ctx, "workspace/symbol", map[string]string{"query": query})
+		raw, err := s.conn.Call(ctx, "workspace/symbol", map[string]string{"query": query})
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -648,8 +650,8 @@ func (c *Client) Close() error {
 			if s.err == nil {
 				ctx, cancel := context.WithTimeout(context.Background(), stopTimeout)
 				defer cancel()
-				if _, err := s.conn.call(ctx, "shutdown", nil); err == nil {
-					if err := s.conn.notifyServer("exit", nil); err != nil {
+				if _, err := s.conn.Call(ctx, "shutdown", nil); err == nil {
+					if err := s.conn.Notify("exit", nil); err != nil {
 						slog.Debug("lsp: exit", "err", err)
 					}
 				}
@@ -663,7 +665,7 @@ func (c *Client) Close() error {
 
 // stop closes the connection and ends the process.
 func (s *session) stop() {
-	s.conn.close()
+	s.conn.Close()
 	if err := proc.KillGroup(s.cmd); err != nil {
 		slog.Debug("lsp: kill", "err", err)
 	}

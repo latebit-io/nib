@@ -56,6 +56,19 @@ type LoginOptions struct {
 	Notify func(msg string)
 }
 
+// SignIns returns the model profiles, as resolved for dir, that take a
+// sign-in and not an API key: the ones [Login] accepts.
+func SignIns(dir string) []string {
+	cfg, _ := llmconfig.Resolve(dir)
+	var names []string
+	for _, name := range cfg.ProfileNames() {
+		if r := llmconfig.ResolveProfile(cfg, name); r != nil && r.OAuthProvider != "" {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
 // Login signs the person in to the OAuth provider of the model profile
 // named profile, as resolved for dir, and keeps the token where
 // [ResolveProvider] finds it. A profile that uses an API key is an error.

@@ -18,8 +18,10 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/latebit-io/nib/agent"
+	"github.com/latebit-io/nib/kit/editor"
 	"github.com/latebit-io/nib/kit/internal/filecap"
 )
 
@@ -82,12 +84,29 @@ type Tools struct {
 	// base is the working directory relative to the root; relative
 	// paths in tool calls resolve against it.
 	base string
+	// editor, when set, is where text is read and written. Finding
+	// files (glob, list, search) and deleting them stay on the disk.
+	editor editor.Files
 }
+
+// Option adjusts the tools [New] returns.
+type Option func(*Tools)
+
+// Through reads and writes text through e, an editor that has the
+// files open, so what the person has not saved is seen. The tools still
+// decide what may be reached. Nil leaves them on the disk.
+func Through(e editor.Files) Option {
+	return func(t *Tools) { t.editor = e }
+}
+
+// editorTimeout bounds one read or write through an editor, on top of
+// the tool call's own context: an editor that hangs ends the call.
+const editorTimeout = 30 * time.Second
 
 // New returns file tools confined to root. Relative paths in calls
 // resolve against dir, the working directory, which must be root or
 // inside it.
-func New(root, dir string) (*Tools, error) {
+func New(root, dir string, opts ...Option) (*Tools, error) {
 	base, err := filepath.Rel(root, dir)
 	if err != nil || !filepath.IsLocal(base) {
 		return nil, fmt.Errorf("files: working directory %s is not inside %s", dir, root)
@@ -96,7 +115,11 @@ func New(root, dir string) (*Tools, error) {
 	if err != nil {
 		return nil, fmt.Errorf("files: %w", err)
 	}
-	return &Tools{root: r, base: base}, nil
+	t := &Tools{root: r, base: base}
+	for _, opt := range opts {
+		opt(t)
+	}
+	return t, nil
 }
 
 // Close releases the root directory handle.
@@ -150,8 +173,8 @@ type readArgs struct {
 // defaultReadLines is how many lines a read returns when no limit is given.
 const defaultReadLines = 2000
 
-func (t *Tools) read(_ context.Context, args readArgs) (string, error) {
-	data, err := t.readFile(args.Path)
+func (t *Tools) read(ctx context.Context, args readArgs) (string, error) {
+	data, err := t.readFile(ctx, args.Path)
 	if err != nil {
 		return "", err
 	}
@@ -211,12 +234,17 @@ func unlines(rows []string) string {
 
 // readFile returns a regular text file's bytes, refusing one over the
 // read cap or with NUL bytes, which would be noise in a conversation.
-func (t *Tools) readFile(name string) ([]byte, error) {
+func (t *Tools) readFile(ctx context.Context, name string) ([]byte, error) {
 	p, err := t.rel(name)
 	if err != nil {
 		return nil, err
 	}
-	data, err := filecap.ReadRoot(t.root, p, maxReadBytes)
+	var data []byte
+	if t.editor != nil {
+		data, err = t.readEditor(ctx, name, p)
+	} else {
+		data, err = filecap.ReadRoot(t.root, p, maxReadBytes)
+	}
 	if errors.Is(err, filecap.ErrTooLarge) {
 		return nil, fmt.Errorf("%w; search it or read it with a shell command", err)
 	}
@@ -229,13 +257,40 @@ func (t *Tools) readFile(name string) ([]byte, error) {
 	return data, nil
 }
 
+// readEditor reads p, relative to the root, through the editor. It is
+// asked only for what a read from the disk would reach: the file p
+// resolves to, link by link, inside the project.
+func (t *Tools) readEditor(ctx context.Context, name, p string) ([]byte, error) {
+	final, info, err := t.target(p)
+	if err != nil {
+		return nil, err
+	}
+	// Editors differ in how they say a file is missing; the disk does not.
+	if info == nil {
+		return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrNotExist}
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", name)
+	}
+	ctx, cancel := context.WithTimeout(ctx, editorTimeout)
+	defer cancel()
+	text, err := t.editor.ReadText(ctx, filepath.Join(t.root.Name(), final))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", name, err)
+	}
+	if len(text) > maxReadBytes {
+		return nil, fmt.Errorf("%s: %w (%d bytes allowed)", name, filecap.ErrTooLarge, maxReadBytes)
+	}
+	return []byte(text), nil
+}
+
 type writeArgs struct {
 	Path    string `json:"path" desc:"File to write, relative to the working directory or absolute inside the project."`
 	Content string `json:"content" desc:"The complete new content of the file."`
 }
 
-func (t *Tools) write(_ context.Context, args writeArgs) (string, error) {
-	if err := t.writeFile(args.Path, args.Content); err != nil {
+func (t *Tools) write(ctx context.Context, args writeArgs) (string, error) {
+	if err := t.writeFile(ctx, args.Path, args.Content); err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("Wrote %d bytes to %s.", len(args.Content), args.Path), nil
@@ -244,7 +299,7 @@ func (t *Tools) write(_ context.Context, args writeArgs) (string, error) {
 // writeFile replaces name's content, creating its parent directories.
 // The content is written beside the target and renamed over it, so a
 // failed write leaves the old file whole. Only regular files are replaced.
-func (t *Tools) writeFile(name, content string) error {
+func (t *Tools) writeFile(ctx context.Context, name, content string) error {
 	if len(content) > maxWriteBytes {
 		return fmt.Errorf("content is over the %d-byte write cap", maxWriteBytes)
 	}
@@ -263,6 +318,11 @@ func (t *Tools) writeFile(name, content string) error {
 	dir := filepath.Dir(p)
 	if err := t.root.MkdirAll(dir, 0o755); err != nil {
 		return err
+	}
+	if t.editor != nil {
+		ctx, cancel := context.WithTimeout(ctx, editorTimeout)
+		defer cancel()
+		return t.editor.WriteText(ctx, filepath.Join(t.root.Name(), p), content)
 	}
 	tmp := filepath.Join(dir, "."+filepath.Base(p)+".nib-"+rand.Text()[:8])
 	err = t.writeNew(tmp, content, info)
@@ -515,11 +575,11 @@ func listing(names []string, cut bool) string {
 
 // Text returns the absolute path and the content of a text file named as
 // a tool call names it, read as read_file reads it.
-func (t *Tools) Text(name string) (path, text string, err error) {
+func (t *Tools) Text(ctx context.Context, name string) (path, text string, err error) {
 	if path, err = t.Abs(name); err != nil {
 		return "", "", err
 	}
-	data, err := t.readFile(name)
+	data, err := t.readFile(ctx, name)
 	if err != nil {
 		return "", "", err
 	}

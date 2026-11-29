@@ -64,6 +64,11 @@ func Unasked(string) Check { return Check{Skip: true} }
 type Request struct {
 	// Tool is the name of the tool that wants to run.
 	Tool string
+	// CallID is the call's ID, as its [event.AgentToolCall] carries it:
+	// a frontend that shows calls puts the question with the right one.
+	CallID string
+	// Args is the call's raw JSON arguments.
+	Args string
 	// Detail is what the call would do.
 	Detail string
 	// Reason says why the call is risky, when it is.
@@ -203,7 +208,7 @@ func (g *Gate) before(ctx context.Context, c kit.BeforeToolCallInput) (kit.Befor
 	case asker == nil:
 		return kit.BeforeToolCallResult{Block: true, Reason: nobody}, nil
 	}
-	req := Request{Tool: c.Name, Detail: check.Detail, Reason: check.Reason}
+	req := Request{Tool: c.Name, CallID: c.CallID, Args: c.Args, Detail: check.Detail, Reason: check.Reason}
 	if check.Preview != nil {
 		req.Preview = check.Preview()
 	}

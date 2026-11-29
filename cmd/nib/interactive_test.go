@@ -77,7 +77,9 @@ func open(t *testing.T, s *session, approve bool) *term {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.attach(r, approve); err != nil {
+	s.assembly.Permission.SetAsker(r.Ask)
+	s.assembly.SetAsker(r.Elicit)
+	if err := s.attach(r, repl.Commands(r), approve); err != nil {
 		t.Fatal(err)
 	}
 	go func() { tm.done <- r.Run(context.Background()) }()
@@ -138,7 +140,7 @@ func TestExtensionCommand_SwitchesTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { s.close() }() // the agent is replaced during the test
+	defer func() { s.close(endedByPerson) }() // the agent is replaced during the test
 	tm := open(t, s, false)
 
 	tm.say("hi", "one\n> ")
@@ -271,7 +273,7 @@ func TestExtensionCommand_CommandsFollowTheSwitch(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := &session{resolved: &llmconfig.Resolved{}, provider: llmtest.NewScripted(), assembly: assembly, agent: agent}
-	defer func() { s.close() }() // the agent is replaced during the test
+	defer func() { s.close(endedByPerson) }() // the agent is replaced during the test
 	tm := open(t, s, false)
 
 	tm.say("/scan", "error:")
@@ -321,7 +323,7 @@ func TestSession_MarkdownCommands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.close()
+	defer s.close(endedByPerson)
 	tm := open(t, s, false)
 
 	tm.say("/approve", "Autonomous mode")
@@ -355,7 +357,7 @@ func TestSession_ApproveModeAsksBeforeAWrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.close()
+	defer s.close(endedByPerson)
 	tm := open(t, s, true)
 
 	exists := func(name string) bool {
@@ -416,7 +418,7 @@ func TestSession_FollowsServerChanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { s.close() }) // the agent is replaced during the test
+	t.Cleanup(func() { s.close(endedByPerson) }) // the agent is replaced during the test
 	tm := open(t, s, false)
 	tm.say("hi", "one\n> ")
 	server.AddTool(&sdk.Tool{Name: "later", InputSchema: map[string]any{"type": "object"}}, noop)

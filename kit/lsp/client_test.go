@@ -8,18 +8,27 @@ import (
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/latebit-io/nib/kit/internal/jsonrpc"
 )
 
 // idle is a session ready to use whose server never reads: what the
 // client sends is queued, up to room messages.
 func idle(t *testing.T, c *Client, language string, room int) *session {
 	t.Helper()
-	s := &session{ready: make(chan struct{}), conf: Server{Language: language},
-		conn: &conn{outbox: make(chan []byte, room), closed: make(chan struct{})},
+	s, _ := stalled(t, c, language, room)
+	return s
+}
+
+// stalled is [idle], with a way to take the oldest queued message out.
+func stalled(t *testing.T, c *Client, language string, room int) (*session, func()) {
+	t.Helper()
+	conn, take := jsonrpc.Stalled(jsonrpc.Options{Name: "lsp", Framing: jsonrpc.Headers}, room)
+	s := &session{ready: make(chan struct{}), conf: Server{Language: language}, conn: conn,
 		docs: map[string]*document{}, diags: map[string][]diagnostic{}, diagsFor: map[string]int{}, last: map[string]int{}, pub: make(chan struct{})}
 	close(s.ready)
 	c.running[language] = s
-	return s
+	return s, take
 }
 
 func publish(t *testing.T, s *session, uri string, version int) {
@@ -35,7 +44,7 @@ func publish(t *testing.T, s *session, uri string, version int) {
 // take leaves the document as the server has it, so a retry sends it.
 func TestSession_SyncCommitsOnlyWhatWasSent(t *testing.T) {
 	c := New(t.TempDir(), []Server{{Language: "x", Extensions: []string{".x"}}})
-	s := idle(t, c, "x", 1)
+	s, take := stalled(t, c, "x", 1)
 	path := filepath.Join(c.root, "a.x")
 	if err := c.Sync(t.Context(), path, "one"); err != nil {
 		t.Fatal(err)
@@ -46,7 +55,7 @@ func TestSession_SyncCommitsOnlyWhatWasSent(t *testing.T) {
 	if d := s.docs[fileURI(path)]; d.version != 1 || d.text != "one" {
 		t.Errorf("document = %+v; want version 1 as sent", d)
 	}
-	<-s.conn.outbox // the queue drains
+	take() // the queue drains
 	if err := c.Sync(t.Context(), path, "two"); err != nil || s.docs[fileURI(path)].version != 2 {
 		t.Errorf("retry: %v, %+v; want version 2 sent", err, s.docs[fileURI(path)])
 	}
@@ -168,26 +177,17 @@ func TestSession_VersionsOnlyGrow(t *testing.T) {
 // opened past maxOpen.
 func TestSession_NoOpenPastTheLimit(t *testing.T) {
 	c := New(t.TempDir(), []Server{{Language: "x", Extensions: []string{".x"}}})
-	s := idle(t, c, "x", maxOpen)
+	// Room for one notice more: the close, not the open after it.
+	s := idle(t, c, "x", maxOpen+1)
 	for i := range maxOpen {
 		if err := c.Sync(t.Context(), filepath.Join(c.root, strconv.Itoa(i)+".x"), "x"); err != nil {
 			t.Fatal(err)
 		}
 	}
-	s.conn.outbox = make(chan []byte, 1) // room for one notice: the close, not the open after it
 	if err := c.Sync(t.Context(), filepath.Join(c.root, "new.x"), "x"); err == nil {
 		t.Error("an open with no room made must fail")
 	}
 	if len(s.docs) > maxOpen {
 		t.Errorf("%d documents open; want at most %d", len(s.docs), maxOpen)
-	}
-}
-
-// TestConn_NullIDKeepsCalls: a response with a null id drops no call.
-func TestConn_NullIDKeepsCalls(t *testing.T) {
-	c := &conn{pending: map[int]chan reply{0: make(chan reply, 1)}}
-	c.deliver(message{ID: json.RawMessage("null")})
-	if _, ok := c.pending[0]; !ok {
-		t.Error("the call with id 0 was dropped")
 	}
 }

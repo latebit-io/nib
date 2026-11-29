@@ -32,6 +32,23 @@ type session struct {
 	switches extension.Switches
 	assembly *nib.Assembly
 	agent    *kit.Agent
+	// setMode, when set, is how /approve switches the mode: a frontend
+	// with a mode switch of its own keeps the two in step.
+	setMode func(permission.Mode)
+}
+
+// frontend is what a session's commands need of whoever shows it: the
+// REPL, or an editor over ACP.
+type frontend interface {
+	command.Session
+	// Swap makes next the session's agent and keeps the conversation.
+	Swap(next *kit.Agent, systemPrompt string) error
+	// SetCommands replaces the slash commands.
+	SetCommands(commands *command.Registry)
+	// Quit ends a session that cannot go on.
+	Quit()
+	// Post runs fn while the agent is not working.
+	Post(fn func())
 }
 
 // newSession assembles the blocks for root and an agent on them.
@@ -53,26 +70,24 @@ func newSession(ctx context.Context, root, prompt string, store memory.Store, re
 	return s, nil
 }
 
-// attach makes r the session's frontend: asked by the permission gate
-// and the MCP servers, given the commands, and rebuilt when a server's
-// tools change. It starts in the approve mode when the person chose it.
-func (s *session) attach(r *repl.REPL, approve bool) error {
-	s.assembly.Permission.SetAsker(r.Ask)
-	s.assembly.SetAsker(r.Elicit)
+// attach makes f the session's frontend: given the commands, its own
+// among them, and rebuilt when a server's tools change. It starts in
+// the approve mode when the person chose it. The caller sets who is asked.
+func (s *session) attach(f frontend, own []command.Command, approve bool) error {
 	if approve {
 		s.assembly.Permission.SetMode(permission.Approve)
 	}
-	ext := &extensionCommand{session: s, repl: r}
+	ext := &extensionCommand{session: s, front: f, own: own}
 	reg, err := ext.registry()
 	if err != nil {
 		return fmt.Errorf("command: %w", err)
 	}
-	r.SetCommands(reg)
+	f.SetCommands(reg)
 	// One rebuild waits at a time; a burst of changes is followed once.
 	var waiting atomic.Bool
 	s.assembly.WatchServers(func() {
 		if waiting.CompareAndSwap(false, true) {
-			r.Post(func() {
+			f.Post(func() {
 				waiting.Store(false)
 				ext.serversChanged()
 			})
@@ -81,12 +96,16 @@ func (s *session) attach(r *repl.REPL, approve bool) error {
 	return nil
 }
 
-// close stops the agent and the blocks it ran on.
-func (s *session) close() {
+// close stops the agent and the blocks it ran on. reason is what the
+// SessionEnd hooks are told.
+func (s *session) close(reason string) {
 	s.agent.Close()
-	s.assembly.Hooks.SessionEnd(context.Background(), "prompt_input_exit")
+	s.assembly.Hooks.SessionEnd(context.Background(), reason)
 	closeAssembly(s.assembly)
 }
+
+// endedByPerson is the SessionEnd reason for a session the person left.
+const endedByPerson = "prompt_input_exit"
 
 // runInteractive is the line-based session: the default when nib is
 // started without a message. Ctrl-C cancels startCtx until started is
@@ -102,7 +121,7 @@ func runInteractive(ctx, startCtx context.Context, started func(), root string, 
 	if err != nil {
 		return setupErr("%v", err)
 	}
-	defer s.close()
+	defer s.close(endedByPerson)
 	// A cancelled start can still assemble, with every server failed.
 	if startCtx.Err() != nil {
 		return setupErr("interrupted during startup")
@@ -124,7 +143,9 @@ func runInteractive(ctx, startCtx context.Context, started func(), root string, 
 	if err != nil {
 		return setupErr("%v", err)
 	}
-	if err := s.attach(r, chosen.approve); err != nil {
+	s.assembly.Permission.SetAsker(r.Ask)
+	s.assembly.SetAsker(r.Elicit)
+	if err := s.attach(r, repl.Commands(r), chosen.approve); err != nil {
 		return setupErr("%v", err)
 	}
 	fmt.Fprintln(os.Stderr, "nib: /help lists commands; Ctrl-C stops a run, or leaves when nothing is running.")
@@ -137,8 +158,9 @@ func runInteractive(ctx, startCtx context.Context, started func(), root string, 
 // one for the rest of the session and gives the session a new agent.
 type extensionCommand struct {
 	session *session
-	repl    *repl.REPL
-	noted   map[string]bool // the problems already shown
+	front   frontend
+	own     []command.Command // the frontend's own commands
+	noted   map[string]bool   // the problems already shown
 }
 
 // Definition implements [command.Command].
@@ -154,7 +176,7 @@ func (c *extensionCommand) Definition() command.Definition {
 func (c *extensionCommand) registry() (*command.Registry, error) {
 	reg := command.NewRegistry()
 	s := c.session
-	commands := append(repl.Commands(c.repl), c,
+	commands := append(slices.Clone(c.own), c,
 		handler{builtin("approve", "Ask before commands and file changes: /approve on|off."), s.approve},
 		handler{builtin("model", "Show the model, or switch to another: /model <name>."), s.model},
 		handler{builtin("usage", "Show the tokens this session has used."), s.usage},
@@ -247,11 +269,11 @@ func (c *extensionCommand) replaceAgent(reg *command.Registry) error {
 	s := c.session
 	agent, err := s.assembly.Agent(s.provider)
 	if err == nil {
-		err = c.repl.Swap(agent, s.assembly.SystemPrompt)
+		err = c.front.Swap(agent, s.assembly.SystemPrompt)
 	}
 	if err != nil {
 		// No agent matches the blocks any more; the session cannot go on.
-		c.repl.Quit()
+		c.front.Quit()
 		if agent != nil {
 			agent.Close()
 		}
@@ -259,7 +281,7 @@ func (c *extensionCommand) replaceAgent(reg *command.Registry) error {
 	}
 	s.agent.Close()
 	s.agent = agent
-	c.repl.SetCommands(reg)
+	c.front.SetCommands(reg)
 	return nil
 }
 
@@ -272,10 +294,10 @@ func (c *extensionCommand) serversChanged() {
 		err = c.replaceAgent(reg)
 	}
 	if err != nil {
-		c.repl.Display("error: an MCP server changed its tools and the session could not follow: " + err.Error())
+		c.front.Display("error: an MCP server changed its tools and the session could not follow: " + err.Error())
 		return
 	}
-	c.repl.Display("(an MCP server changed its tools or prompts; the conversation continues)")
+	c.front.Display("(an MCP server changed its tools or prompts; the conversation continues)")
 }
 
 // list renders the extensions and whether each is on.
@@ -321,11 +343,15 @@ func builtin(name, description string) command.Definition {
 // for the rest of the session.
 func (s *session) approve(sess command.Session, args string) error {
 	gate := s.assembly.Permission
+	set := gate.SetMode
+	if s.setMode != nil {
+		set = s.setMode
+	}
 	switch strings.TrimSpace(args) {
 	case "on":
-		gate.SetMode(permission.Approve)
+		set(permission.Approve)
 	case "off":
-		gate.SetMode(permission.Autonomous)
+		set(permission.Autonomous)
 	case "":
 	default:
 		return errors.New("usage: /approve on|off")
@@ -387,7 +413,7 @@ func newProvider(root string) (*llmconfig.Resolved, llm.Provider, error) {
 		return nil, nil, setupErr("%v", err)
 	}
 	if !resolved.HasProvider() {
-		return nil, nil, setupErr("no LLM credentials — %s", credentialHint(resolved, root))
+		return nil, nil, setupErr("%w — %s", errNoCredentials, credentialHint(resolved, root))
 	}
 	provider := resolved.NewProvider()
 	if provider == nil {

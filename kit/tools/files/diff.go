@@ -1,6 +1,7 @@
 package files
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,7 +27,9 @@ func (t *Tools) PreviewEdit(args string) string {
 	if err := json.Unmarshal([]byte(args), &a); err != nil {
 		return ""
 	}
-	c, err := t.planEdit(a)
+	// A policy is given no context. An editor read is still bounded,
+	// by the editor's own timeout.
+	c, err := t.planEdit(context.Background(), a)
 	if err != nil {
 		return "(the edit would fail: " + err.Error() + ")"
 	}
@@ -39,7 +42,7 @@ func (t *Tools) PreviewWrite(args string) string {
 	if err := json.Unmarshal([]byte(args), &a); err != nil {
 		return ""
 	}
-	data, err := t.readFile(a.Path)
+	data, err := t.readFile(context.Background(), a.Path) // a policy has no context; see PreviewEdit
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		data = nil // a new file

@@ -39,7 +39,7 @@ type Describer func(name, args string) View
 
 // Tools describes calls of kit's own tools (files, shell, search) for
 // a session working in dir. Any other call is shown by its tool's name.
-// A whole-file write has no diff: its arguments do not say what it replaces.
+// A write or an edit has no diff: its arguments do not say the file's text.
 func Tools(dir string) Describer {
 	abs := func(p string) string {
 		if filepath.IsAbs(p) {
@@ -49,11 +49,9 @@ func Tools(dir string) Describer {
 	}
 	return func(name, args string) View {
 		var a struct {
-			Path      string `json:"path"`
-			Offset    int    `json:"offset"`
-			OldString string `json:"old_string"`
-			NewString string `json:"new_string"`
-			Pattern   string `json:"pattern"`
+			Path    string `json:"path"`
+			Offset  int    `json:"offset"`
+			Pattern string `json:"pattern"`
 		}
 		// Arguments that do not parse leave the call shown by name.
 		if json.Unmarshal([]byte(args), &a) != nil {
@@ -71,8 +69,7 @@ func Tools(dir string) Describer {
 		case files.WriteName:
 			return View{Title: "Write " + a.Path, Kind: KindEdit, Locations: at}
 		case files.EditName:
-			return View{Title: "Edit " + a.Path, Kind: KindEdit, Locations: at,
-				Diffs: []Diff{{Path: abs(a.Path), Old: &a.OldString, New: a.NewString}}}
+			return View{Title: "Edit " + a.Path, Kind: KindEdit, Locations: at}
 		case files.PatchName:
 			touched := files.PatchFiles(args)
 			v := View{Title: "Patch " + strings.Join(touched, ", "), Kind: KindEdit}

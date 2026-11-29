@@ -32,8 +32,9 @@ type session struct {
 	switches extension.Switches
 	assembly *nib.Assembly
 	agent    *kit.Agent
-	// modeChanged, when set, tells the frontend /approve switched the mode.
-	modeChanged func(permission.Mode)
+	// setMode, when set, is how /approve switches the mode: a frontend
+	// with a mode switch of its own keeps the two in step.
+	setMode func(permission.Mode)
 }
 
 // frontend is what a session's commands need of whoever shows it: the
@@ -342,17 +343,18 @@ func builtin(name, description string) command.Definition {
 // for the rest of the session.
 func (s *session) approve(sess command.Session, args string) error {
 	gate := s.assembly.Permission
+	set := gate.SetMode
+	if s.setMode != nil {
+		set = s.setMode
+	}
 	switch strings.TrimSpace(args) {
 	case "on":
-		gate.SetMode(permission.Approve)
+		set(permission.Approve)
 	case "off":
-		gate.SetMode(permission.Autonomous)
+		set(permission.Autonomous)
 	case "":
 	default:
 		return errors.New("usage: /approve on|off")
-	}
-	if s.modeChanged != nil {
-		s.modeChanged(gate.Mode())
 	}
 	if gate.Mode() == permission.Approve {
 		sess.Display("Approve mode: nib asks before each call that may change something.")

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -146,14 +147,21 @@ func TestConn_EndsOnBadInput(t *testing.T) {
 	<-c3.Done()
 }
 
-// TestConn_AnswersBeforeClosing: a side that hangs up right after its
-// request still gets the answer.
+// TestConn_AnswersBeforeClosing: a side that stops talking right after
+// its request still gets the answer, whether or not sends wait for room.
 func TestConn_AnswersBeforeClosing(t *testing.T) {
+	for _, block := range []bool{false, true} {
+		answersAfterHalfClose(t, block)
+	}
+}
+
+func answersAfterHalfClose(t *testing.T, block bool) {
+	t.Helper()
 	fromPeer, toConn := io.Pipe()
 	fromConn, toPeer := io.Pipe()
-	c := New(fromPeer, toPeer, Options{Name: "test", Framing: Lines})
+	c := New(fromPeer, toPeer, Options{Name: "test", Framing: Lines, Block: block})
 	c.OnRequest("slow", func(context.Context, json.RawMessage) (any, error) {
-		time.Sleep(20 * time.Millisecond)
+		<-c.Done() // answered only once the reader has stopped
 		return "late", nil
 	})
 	c.Start()
@@ -170,7 +178,13 @@ func TestConn_AnswersBeforeClosing(t *testing.T) {
 		got <- string(body)
 	}()
 	<-c.Done()
+	if err := c.Notify("note", nil); !errors.Is(err, ErrClosed) {
+		t.Errorf("block=%v: Notify after the reader stopped: %v; want it refused", block, err)
+	}
 	c.Close()
+	if err := c.Notify("note", nil); !errors.Is(err, ErrClosed) {
+		t.Errorf("block=%v: Notify after Close: %v; want it refused", block, err)
+	}
 	select {
 	case body := <-got:
 		if !strings.Contains(body, `"result":"late"`) {
@@ -208,3 +222,62 @@ type failingWriter struct{}
 
 func (failingWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
 func (failingWriter) Close() error              { return nil }
+
+// TestConn_CallBounds: a call gives up waiting for room when its
+// context ends, and an answer that came before the end is returned.
+func TestConn_CallBounds(t *testing.T) {
+	full, _ := Stalled(Options{Name: "test", Framing: Lines, Block: true}, 0)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := full.Call(ctx, "get", nil); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Call on a full queue: %v; want the context's end", err)
+	}
+	if len(full.pending) != 0 {
+		t.Errorf("%d calls still wait", len(full.pending))
+	}
+
+	c, _ := Stalled(Options{Name: "test", Framing: Lines}, 64)
+	var calls []Pending
+	for range 64 {
+		p, err := c.Begin("get", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		calls = append(calls, p)
+		c.deliver(message{ID: json.RawMessage(strconv.Itoa(p.id)), Result: json.RawMessage("1")})
+	}
+	close(c.done)
+	for _, p := range calls {
+		if raw, err := p.Wait(context.Background()); err != nil || string(raw) != "1" {
+			t.Fatalf("Wait = %s, %v; want the answer that came before the end", raw, err)
+		}
+	}
+}
+
+// TestConn_OddResponses: a response with neither result nor error is an
+// error to the caller, a null result is a result, and a handler's result
+// over the size cap is answered with an error.
+func TestConn_OddResponses(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c, p := dial(t, Lines, Options{Block: true})
+	c.OnRequest("big", func(context.Context, json.RawMessage) (any, error) {
+		return strings.Repeat("x", MaxMessageSize), nil
+	})
+	go func() {
+		first := p.hear()
+		p.say(`{"jsonrpc":"2.0","id":` + string(first.ID) + `}`)
+		second := p.hear()
+		p.say(`{"jsonrpc":"2.0","id":` + string(second.ID) + `,"result":null}`)
+	}()
+	if raw, err := c.Call(ctx, "get", nil); err == nil {
+		t.Errorf("Call = %s; want an error for a response with no result", raw)
+	}
+	if raw, err := c.Call(ctx, "get", nil); err != nil || string(raw) != "null" {
+		t.Errorf("Call = %s, %v; want the null result", raw, err)
+	}
+	p.say(`{"jsonrpc":"2.0","id":7,"method":"big"}`)
+	if m := p.hear(); string(m.ID) != "7" || m.Error == nil || m.Error.Code != CodeInternal {
+		t.Errorf("answer to an oversized result = %+v; want an error under id 7", m)
+	}
+}

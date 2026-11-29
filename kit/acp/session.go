@@ -69,15 +69,14 @@ type Session struct {
 	onMode   func(string)
 	onClose  func()
 	size     int
-	modes    []Mode
+	offered  []Mode
 	// runs is the context runs start under: a run outlives the prompt
 	// that started it, parked until the next one. Close ends it.
 	runs context.Context
 	stop context.CancelFunc
 
-	// mu is held for a whole prompt, and by posted work: one of them
-	// at a time has the conversation.
-	mu       sync.Mutex
+	// What follows belongs to whoever holds the session (see own): a
+	// prompt, posted work or Close, one at a time.
 	conv     *conversation.Conversation
 	commands *command.Registry
 	notes    string // shown at the next prompt, once
@@ -85,8 +84,15 @@ type Session struct {
 	done     bool   // closed, or unable to go on
 	live     bool   // the editor has the session's id
 
+	// modes orders mode changes, from the editor and from the host: the
+	// mode reported is the one applied.
+	modes sync.Mutex
+
 	// state is what other goroutines read while a prompt runs.
 	state     sync.Mutex
+	free      *sync.Cond // on state: the session was let go
+	held      bool       // a prompt, posted work or Close has the session
+	prompting bool       // a prompt has been taken and not yet answered
 	mode      string
 	cancel    context.CancelFunc    // stops the prompt in progress; nil when none is
 	deferred  []func()              // posted work waiting for the prompt to end
@@ -100,10 +106,11 @@ func NewSession(opts SessionOptions) (*Session, error) {
 	}
 	s := &Session{
 		client: opts.Client, onPrompt: opts.OnPrompt, onStop: opts.OnStop, describe: opts.Describe,
-		onMode: opts.OnMode, onClose: opts.OnClose, size: opts.ContextSize, modes: opts.Modes,
+		onMode: opts.OnMode, onClose: opts.OnClose, size: opts.ContextSize, offered: opts.Modes,
 		notes: opts.Notes, mode: opts.Mode, announced: map[string]*sync.Once{},
 	}
-	if len(s.modes) > 0 && !s.hasMode(s.mode) {
+	s.free = sync.NewCond(&s.state)
+	if len(s.offered) > 0 && !s.hasMode(s.mode) {
 		return nil, fmt.Errorf("acp: mode %q is not one of the session's modes", s.mode)
 	}
 	var err error
@@ -118,10 +125,21 @@ func NewSession(opts SessionOptions) (*Session, error) {
 // what the agent does until it stops for the person again. The turn
 // ends early when the editor cancels it or hangs up.
 func (s *Session) prompt(ctx context.Context, blocks []ContentBlock) (StopReason, error) {
-	if !s.mu.TryLock() {
+	s.state.Lock()
+	if s.prompting {
+		s.state.Unlock()
 		return "", &jsonrpc.Error{Code: jsonrpc.CodeInvalidRequest, Message: "a prompt is already running in this session"}
 	}
+	s.prompting = true
+	s.state.Unlock()
+	// Posted work, such as the commands' announcement, is waited for.
+	s.own()
 	defer s.release()
+	defer func() {
+		s.state.Lock()
+		s.prompting = false
+		s.state.Unlock()
+	}()
 	if s.done {
 		return "", errors.New("the session has ended")
 	}
@@ -412,13 +430,17 @@ func (s *Session) announceCommands() {
 
 // hasMode reports whether id is one of the session's modes.
 func (s *Session) hasMode(id string) bool {
-	return slices.ContainsFunc(s.modes, func(m Mode) bool { return m.ID == id })
+	return slices.ContainsFunc(s.offered, func(m Mode) bool { return m.ID == id })
 }
 
-// setMode records the session's mode, and reports whether it is one.
-func (s *Session) setMode(id string) bool {
+// switchMode applies a mode and records it, as one step among mode
+// changes; the caller holds modes. It reports whether id is a mode.
+func (s *Session) switchMode(id string) bool {
 	if !s.hasMode(id) {
 		return false
+	}
+	if s.onMode != nil {
+		s.onMode(id)
 	}
 	s.state.Lock()
 	s.mode = id
@@ -426,46 +448,49 @@ func (s *Session) setMode(id string) bool {
 	return true
 }
 
-// SetMode records a mode the host switched to by itself, such as from
-// a slash command, and tells the editor. An unknown mode is ignored.
+// SetMode switches the mode from the host's side, such as from a slash
+// command: it is applied through OnMode and the editor is told. An
+// unknown mode is ignored.
 func (s *Session) SetMode(id string) {
-	if !s.setMode(id) {
+	s.modes.Lock()
+	defer s.modes.Unlock()
+	if !s.switchMode(id) {
 		return
 	}
+	// Sent under the lock: the editor hears of changes in their order.
 	s.client.update(modeUpdate{SessionUpdate: updateMode, CurrentModeID: id})
 	s.client.update(configUpdate{SessionUpdate: updateConfig, ConfigOptions: s.configOptions()})
 }
 
 // chooseMode applies a mode the person chose in the editor.
 func (s *Session) chooseMode(id string) error {
-	if !s.setMode(id) {
+	s.modes.Lock()
+	defer s.modes.Unlock()
+	if !s.switchMode(id) {
 		return invalid("no mode %q", id)
-	}
-	if s.onMode != nil {
-		s.onMode(id)
 	}
 	return nil
 }
 
 // modeState is the modes as session/new reports them, or nil for none.
 func (s *Session) modeState() *modeState {
-	if len(s.modes) == 0 {
+	if len(s.offered) == 0 {
 		return nil
 	}
 	s.state.Lock()
 	defer s.state.Unlock()
-	return &modeState{CurrentModeID: s.mode, AvailableModes: s.modes}
+	return &modeState{CurrentModeID: s.mode, AvailableModes: s.offered}
 }
 
 // configOptions is the modes again, as the option editors now read.
 func (s *Session) configOptions() []configOption {
-	if len(s.modes) == 0 {
+	if len(s.offered) == 0 {
 		return nil
 	}
 	s.state.Lock()
 	defer s.state.Unlock()
 	opt := configOption{ID: modeConfig, Name: "Mode", Category: "mode", Type: "select", CurrentValue: s.mode}
-	for _, m := range s.modes {
+	for _, m := range s.offered {
 		opt.Options = append(opt.Options, configChoice{Value: m.ID, Name: m.Name, Description: m.Description})
 	}
 	return []configOption{opt}
@@ -495,34 +520,45 @@ func (s *Session) Cancel() {
 func (s *Session) Post(fn func()) {
 	s.state.Lock()
 	s.deferred = append(s.deferred, fn)
-	s.state.Unlock()
-	if s.mu.TryLock() {
-		s.release()
-	}
-}
-
-// release ends the caller's hold on the session, running posted work
-// first, and again after: work posted while it let go is not left over.
-func (s *Session) release() {
-	s.runDeferred()
-	s.mu.Unlock()
-	if s.mu.TryLock() {
-		s.runDeferred()
-		s.mu.Unlock()
-	}
-}
-
-// runDeferred runs the posted work, with the session held.
-func (s *Session) runDeferred() {
-	s.state.Lock()
-	work := s.deferred
-	s.deferred = nil
-	s.state.Unlock()
-	if s.done {
+	if s.held { // whoever holds the session runs it before letting go
+		s.state.Unlock()
 		return
 	}
-	for _, fn := range work {
-		fn()
+	s.held = true
+	s.state.Unlock()
+	s.release()
+}
+
+// own takes the session, waiting for whoever holds it.
+func (s *Session) own() {
+	s.state.Lock()
+	for s.held {
+		s.free.Wait()
+	}
+	s.held = true
+	s.state.Unlock()
+}
+
+// release ends the caller's hold on the session once no posted work is
+// left: the check and the letting go are one step, so work posted
+// meanwhile is run here or by its poster, never left over.
+func (s *Session) release() {
+	for {
+		s.state.Lock()
+		work := s.deferred
+		s.deferred = nil
+		if len(work) == 0 {
+			s.held = false
+			s.free.Broadcast()
+			s.state.Unlock()
+			return
+		}
+		s.state.Unlock()
+		for _, fn := range work {
+			if !s.done { // an ended session drops it
+				fn()
+			}
+		}
 	}
 }
 
@@ -530,8 +566,8 @@ func (s *Session) runDeferred() {
 // released. Closing twice is harmless.
 func (s *Session) Close() {
 	s.Cancel()
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.own()
+	defer s.release()
 	if s.conv == nil {
 		return
 	}

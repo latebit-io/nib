@@ -17,6 +17,7 @@ import (
 	"github.com/latebit-io/nib/ai/llmconfig"
 	"github.com/latebit-io/nib/ai/llmtest"
 	"github.com/latebit-io/nib/kit/acp"
+	"github.com/latebit-io/nib/kit/memory"
 	"github.com/latebit-io/nib/kit/permission"
 )
 
@@ -38,13 +39,14 @@ type acpEditor struct {
 	t  *testing.T
 	to io.Writer
 
-	mu      sync.Mutex
-	next    int
-	waiting map[string]chan wire
-	updates []string
-	buffers map[string]string // what the editor has open, saved or not
-	written map[string]string
-	asked   int
+	mu       sync.Mutex
+	next     int
+	waiting  map[string]chan wire
+	updates  []string
+	buffers  map[string]string // what the editor has open, saved or not
+	written  map[string]string
+	asked    int
+	question string // the latest permission request
 }
 
 // say writes one message.
@@ -96,6 +98,7 @@ func (e *acpEditor) read(from io.Reader) {
 		case m.Method == "session/request_permission":
 			e.mu.Lock()
 			e.asked++
+			e.question = string(m.Params)
 			e.mu.Unlock()
 			go e.say(map[string]any{"id": m.ID, "result": map[string]any{"outcome": map[string]string{"outcome": "selected", "optionId": "allow"}}})
 		case m.Method != "":
@@ -152,18 +155,21 @@ func (e *acpEditor) seen() string {
 	return strings.Join(e.updates, "\n")
 }
 
-// TestACP_Session: an edit reads and writes the editor's buffer and
-// shows as a diff; the mode follows /approve and the editor's choice
-// alike; nib's own commands answer in the conversation.
+// TestACP_Session: an edit reads and writes the editor's buffer; a
+// question shows every place it changes; the mode follows /approve and
+// the editor's choice alike; nib's own commands answer in the conversation.
 func TestACP_Session(t *testing.T) {
 	isolate(t)
 	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("old\n"), 0o644); err != nil {
-		t.Fatal(err)
+	target, twice := filepath.Join(root, "a.txt"), filepath.Join(root, "c.txt")
+	for path, text := range map[string]string{target: "old\n", twice: "x\nkeep\nx\n"} {
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	provider := llmtest.NewScripted(
 		llmtest.ToolCalls(llmtest.Call("c1", "edit_file", `{"path":"a.txt","old_string":"draft","new_string":"final"}`)), llmtest.Text("written"),
-		llmtest.ToolCalls(llmtest.Call("c2", "write_file", `{"path":"b.txt","content":"b\n"}`)), llmtest.Text("asked first"),
+		llmtest.ToolCalls(llmtest.Call("c2", "edit_file", `{"path":"c.txt","old_string":"x","new_string":"y","replace_all":true}`)), llmtest.Text("asked first"),
 	)
 	var s *session
 	closed := make(chan struct{})
@@ -180,8 +186,7 @@ func TestACP_Session(t *testing.T) {
 	fromNib, toEditor := io.Pipe()
 	served := make(chan error, 1)
 	go func() { served <- acp.Serve(context.Background(), fromEditor, toEditor, cfg) }()
-	target := filepath.Join(root, "a.txt")
-	e := &acpEditor{t: t, to: toNib, waiting: map[string]chan wire{}, written: map[string]string{}, buffers: map[string]string{target: "draft\n"}}
+	e := &acpEditor{t: t, to: toNib, waiting: map[string]chan wire{}, written: map[string]string{}, buffers: map[string]string{target: "draft\n", twice: "x\nkeep\nx\n"}}
 	go e.read(fromNib)
 
 	e.call("initialize", map[string]any{"protocolVersion": 1, "clientCapabilities": map[string]any{"fs": map[string]bool{"readTextFile": true, "writeTextFile": true}}})
@@ -205,7 +210,7 @@ func TestACP_Session(t *testing.T) {
 		t.Errorf("the editor got %q, the disk has %q (%v); want the unsaved text edited, through the editor", written, disk, err)
 	}
 	seen := e.seen()
-	for _, want := range []string{`"kind":"edit"`, `"type":"diff"`, `"oldText":"draft"`, `"title":"Edit a.txt"`, `"status":"completed"`, "Replaced 1 occurrence", "only programs and HTTP endpoints are supported", "written"} {
+	for _, want := range []string{`"kind":"edit"`, `"title":"Edit a.txt"`, `"status":"completed"`, "Replaced 1 occurrence", "only programs and HTTP endpoints are supported", "written"} {
 		if !strings.Contains(seen, want) {
 			t.Errorf("the editor never saw %s in:\n%s", want, seen)
 		}
@@ -217,10 +222,10 @@ func TestACP_Session(t *testing.T) {
 	}
 	e.prompt(id, "write another")
 	e.mu.Lock()
-	asked, wrote := e.asked, e.written[filepath.Join(root, "b.txt")]
+	asked, question, wrote := e.asked, e.question, e.written[twice]
 	e.mu.Unlock()
-	if asked != 1 || wrote != "b\n" {
-		t.Errorf("in approve mode: asked %d times, wrote %q; want one question, then the write", asked, wrote)
+	if asked != 1 || wrote != "y\nkeep\ny\n" || strings.Count(question, "+y") != 2 || strings.Contains(question, `"type":"diff"`) {
+		t.Errorf("in approve mode: asked %d times, wrote %q; want one question showing both places, then the write:\n%s", asked, wrote, question)
 	}
 	if m := e.call("session/set_mode", map[string]string{"sessionId": id, "modeId": modeID(permission.Autonomous)}); m.Error != nil || s.assembly.Permission.Mode() != permission.Autonomous {
 		t.Errorf("set_mode: %+v, gate in mode %v; want autonomous", m.Error, s.assembly.Permission.Mode())
@@ -262,6 +267,44 @@ func TestACP_Setup(t *testing.T) {
 	if _, err := openACP(t.Context(), acp.OpenRequest{Dir: t.TempDir()}, choices{}, nil); !errors.Is(err, acp.ErrAuthRequired) || !strings.Contains(err.Error(), "no LLM credentials") {
 		t.Errorf("a session without credentials: %v; want a sign-in asked for", err)
 	}
+	// A project's own sign-in profile: the answer names the project,
+	// since the editor's sign-in was offered for another directory.
+	project := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(project, ".project"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	profile := `{"active":"work","profiles":{"work":{"oauth_provider":"openai","model":"m"}}}`
+	if err := os.WriteFile(filepath.Join(project, ".project", "llm.json"), []byte(profile), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openACP(t.Context(), acp.OpenRequest{Dir: project}, choices{}, nil); !errors.Is(err, acp.ErrAuthRequired) || !strings.Contains(err.Error(), "run nib login --root "+project+" work") {
+		t.Errorf("a project profile without a sign-in: %v; want the sign-in for that project named", err)
+	}
+
+	// One project under two spellings shares one store.
+	opens, closes := 0, 0
+	mem := &stores{dial: func(context.Context, string) (memory.Store, func() error, error) {
+		opens++
+		return nil, func() error { closes++; return nil }, nil
+	}}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(project, link); err != nil {
+		t.Fatal(err)
+	}
+	_, first, err1 := mem.acquire(t.Context(), project)
+	_, second, err2 := mem.acquire(t.Context(), link)
+	if err1 != nil || err2 != nil || opens != 1 {
+		t.Fatalf("a project and a link to it: %d opens (%v, %v); want one store", opens, err1, err2)
+	}
+	first()
+	first() // releasing twice gives it back once
+	if closes != 0 {
+		t.Error("the store was closed while a session still held it")
+	}
+	if second(); closes != 1 || len(mem.open) != 0 {
+		t.Errorf("after the last release: %d closes, %d stores open; want it closed", closes, len(mem.open))
+	}
+
 	methods := signInMethods([]string{"chatgpt"})
 	if len(methods) != 1 || methods[0].Type != acp.AuthTerminal || strings.Join(methods[0].Args, " ") != "login chatgpt" {
 		t.Errorf("sign-in methods = %+v; want nib acp login chatgpt", methods)

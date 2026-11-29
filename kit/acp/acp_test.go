@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -530,6 +531,47 @@ func TestServe_CommandsAndModes(t *testing.T) {
 		}
 		return false
 	})
+	if strings.Join(chosen, ",") != "approve,auto,approve" {
+		t.Errorf("chosen = %v; want the host's switch applied through OnMode too", chosen)
+	}
+}
+
+// TestSession_PostedWork: a prompt waits for posted work and is not
+// refused, and work posted from many sides at once is all run.
+func TestSession_PostedWork(t *testing.T) {
+	provider := llmtest.NewScripted(llmtest.Text("hello"))
+	h := &host{t: t, agent: newAgent(t, provider, kit.Toolset{})}
+	e := connect(t, Config{Open: h.open}, "{}")
+	id := e.open(t.TempDir())
+
+	hold, held := make(chan struct{}), make(chan struct{})
+	go h.session.Post(func() { close(held); <-hold })
+	<-held
+	answered := make(chan error, 1)
+	go func() {
+		answered <- e.try("session/prompt", promptParams{SessionID: id, Prompt: []ContentBlock{*textBlock("hi")}}, nil)
+	}()
+	select {
+	case err := <-answered:
+		t.Fatalf("the prompt ended (%v) while posted work had the session", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(hold)
+	if err := <-answered; err != nil || e.said() != "hello" {
+		t.Errorf("the prompt after posted work: %v, said %q; want it answered", err, e.said())
+	}
+
+	var ran atomic.Int32
+	var posters sync.WaitGroup
+	for range 50 {
+		posters.Go(func() { h.session.Post(func() { ran.Add(1) }) })
+	}
+	posters.Wait()
+	h.session.own() // whoever had it has run what was posted
+	h.session.release()
+	if ran.Load() != 50 {
+		t.Errorf("%d of 50 posted pieces of work ran", ran.Load())
+	}
 }
 
 // TestClient_Files: the editor's file system is used only when it both
@@ -571,7 +613,8 @@ func TestClient_Files(t *testing.T) {
 }
 
 // TestTools_Describe: kit's tools are shown by what they do, with the
-// files they touch as absolute paths and an edit as a diff.
+// files they touch as absolute paths. An edit carries no diff: its
+// arguments are not the file's text. A host's own diff is passed on.
 func TestTools_Describe(t *testing.T) {
 	dir := t.TempDir()
 	d := Tools(dir)
@@ -582,7 +625,7 @@ func TestTools_Describe(t *testing.T) {
 		diffs             int
 	}{
 		{"read_file", `{"path":"a.go","offset":7}`, "Read a.go", KindRead, filepath.Join(dir, "a.go"), 0},
-		{"edit_file", `{"path":"a.go","old_string":"x","new_string":"y"}`, "Edit a.go", KindEdit, filepath.Join(dir, "a.go"), 1},
+		{"edit_file", `{"path":"a.go","old_string":"x","new_string":"y"}`, "Edit a.go", KindEdit, filepath.Join(dir, "a.go"), 0},
 		{"write_file", `{"path":"new.txt","content":"x"}`, "Write new.txt", KindEdit, filepath.Join(dir, "new.txt"), 0},
 		{"apply_patch", `{"input":"*** Begin Patch\n*** Add File: p.txt\n+x\n*** End Patch"}`, "Patch p.txt", KindEdit, filepath.Join(dir, "p.txt"), 0},
 		{"bash", `{"command":"go test ./..."}`, "go test ./...", KindExecute, "", 0},
@@ -606,6 +649,11 @@ func TestTools_Describe(t *testing.T) {
 			t.Errorf("%s %s = title %q, kind %s, path %q, %d diffs; want %q, %s, %q, %d",
 				tc.name, tc.args, got.Title, got.Kind, path, diffs, tc.title, tc.kind, tc.path, tc.diffs)
 		}
+	}
+	old := "a\n"
+	own := Describer(func(string, string) View { return View{Diffs: []Diff{{Path: "/p/f", Old: &old, New: "b\n"}}} })
+	if got := own.call("id", "set", `{}`); len(got.Content) != 1 || got.Content[0].Type != "diff" || *got.Content[0].NewText != "b\n" {
+		t.Errorf("a host's diff: %+v; want it as diff content", got.Content)
 	}
 	if got := Describer(nil).call("id", "anything", `{}`); got.Title != "anything" || got.Kind != KindOther {
 		t.Errorf("no describer: %+v; want the tool's name", got)

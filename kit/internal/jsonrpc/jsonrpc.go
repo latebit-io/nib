@@ -84,10 +84,15 @@ type Conn struct {
 
 	outbox   chan []byte
 	done     chan struct{}  // the reader has stopped
-	closed   chan struct{}  // Close was called: nothing more is queued
+	closed   chan struct{}  // Close was called: a send stops waiting for room
+	cutoff   chan struct{}  // nothing more is queued: the writer flushes and stops
 	flushed  chan struct{}  // the writer has stopped
 	handlers sync.WaitGroup // requests being answered
 	once     sync.Once
+	// admit is held for reading by a send. Close takes it to set stopped,
+	// so no message is queued behind the writer's last look.
+	admit   sync.RWMutex
+	stopped bool
 	// ctx ends with the connection: a handler still working can stop.
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -124,6 +129,7 @@ func New(r io.ReadCloser, w io.WriteCloser, opts Options) *Conn {
 		outbox:   make(chan []byte, outboxSize),
 		done:     make(chan struct{}),
 		closed:   make(chan struct{}),
+		cutoff:   make(chan struct{}),
 		flushed:  make(chan struct{}),
 		ctx:      ctx,
 		cancel:   cancel,
@@ -143,7 +149,7 @@ func (c *Conn) Start() {
 // messages queue, then a send fails; take removes the oldest. It is for
 // tests of what sits on a connection, and is not to be closed.
 func Stalled(opts Options, room int) (c *Conn, take func()) {
-	c = &Conn{opts: opts, outbox: make(chan []byte, room), closed: make(chan struct{}), done: make(chan struct{})}
+	c = &Conn{opts: opts, outbox: make(chan []byte, room), closed: make(chan struct{}), done: make(chan struct{}), pending: map[int]chan reply{}}
 	return c, func() { <-c.outbox }
 }
 
@@ -168,9 +174,10 @@ func (c *Conn) OnRequest(method string, handle Handler) {
 	c.mu.Unlock()
 }
 
-// Call sends a request and waits for its response, ctx or the end.
+// Call sends a request and waits for its response, ctx or the end. ctx
+// also bounds the wait for room in a full write queue.
 func (c *Conn) Call(ctx context.Context, method string, params any) (json.RawMessage, error) {
-	p, err := c.Begin(method, params)
+	p, err := c.begin(ctx, method, params)
 	if err != nil {
 		return nil, err
 	}
@@ -185,8 +192,12 @@ type Pending struct {
 }
 
 // Begin queues a request: what is queued after it reaches the other
-// side after it.
+// side after it. With Block it waits for room; [Conn.Call] bounds that.
 func (c *Conn) Begin(method string, params any) (Pending, error) {
+	return c.begin(context.Background(), method, params)
+}
+
+func (c *Conn) begin(ctx context.Context, method string, params any) (Pending, error) {
 	raw, err := c.encodeParams(params)
 	if err != nil {
 		return Pending{}, err
@@ -197,7 +208,7 @@ func (c *Conn) Begin(method string, params any) (Pending, error) {
 	ch := make(chan reply, 1)
 	c.pending[id] = ch
 	c.mu.Unlock()
-	if err := c.send(message{JSONRPC: "2.0", ID: json.RawMessage(strconv.Itoa(id)), Method: method, Params: raw}); err != nil {
+	if err := c.send(ctx, message{JSONRPC: "2.0", ID: json.RawMessage(strconv.Itoa(id)), Method: method, Params: raw}, false); err != nil {
 		c.forget(id)
 		return Pending{}, err
 	}
@@ -217,6 +228,14 @@ func (p Pending) Wait(ctx context.Context) (json.RawMessage, error) {
 		c.forget(id)
 		return nil, ctx.Err()
 	case <-c.done:
+		// An answer that came just before the end is still the answer.
+		select {
+		case r, ok := <-ch:
+			if ok {
+				return r.result, r.err
+			}
+		default:
+		}
 		c.forget(id)
 		return nil, c.errClosed()
 	}
@@ -228,7 +247,7 @@ func (c *Conn) Notify(method string, params any) error {
 	if err != nil {
 		return err
 	}
-	return c.send(message{JSONRPC: "2.0", Method: method, Params: raw})
+	return c.send(context.Background(), message{JSONRPC: "2.0", Method: method, Params: raw}, false)
 }
 
 // closeGrace bounds how long Close waits for handlers to answer, and
@@ -246,6 +265,10 @@ func (c *Conn) Close() {
 		c.mu.Unlock()
 		wait(c.handlers.Wait)
 		close(c.closed)
+		c.admit.Lock()
+		c.stopped = true
+		c.admit.Unlock()
+		close(c.cutoff)
 		wait(func() { <-c.flushed })
 		if err := c.w.Close(); err != nil {
 			slog.Debug(c.opts.Name+": closing the write side", "err", err)
@@ -286,24 +309,41 @@ func (c *Conn) encodeParams(params any) (json.RawMessage, error) {
 	return raw, nil
 }
 
-// send queues one message, framed.
-func (c *Conn) send(m message) error {
+// errTooLarge is a message over [MaxMessageSize].
+var errTooLarge = errors.New("message over the size cap")
+
+// send queues one message, framed. A reply still goes out after the
+// reader has stopped: the other side may have closed only its output.
+// Anything else is refused then, as nothing can answer or act on it.
+func (c *Conn) send(ctx context.Context, m message, reply bool) error {
 	body, err := json.Marshal(m)
 	if err != nil {
 		return fmt.Errorf("%s: encode: %w", c.opts.Name, err)
 	}
 	if len(body) > MaxMessageSize {
-		return fmt.Errorf("%s: a %d-byte message is over the %d-byte cap", c.opts.Name, len(body), MaxMessageSize)
+		return fmt.Errorf("%s: %w: %d bytes, the cap is %d", c.opts.Name, errTooLarge, len(body), MaxMessageSize)
 	}
 	framed := c.opts.Framing.frame(body)
-	if c.opts.Block {
+	c.admit.RLock()
+	defer c.admit.RUnlock()
+	if c.stopped {
+		return c.errClosed()
+	}
+	gone := c.done
+	if reply {
+		gone = nil // never ready
+	}
+	select {
+	case <-gone:
+		return c.errClosed()
+	default:
+	}
+	if !c.opts.Block {
 		select {
 		case c.outbox <- framed:
 			return nil
-		case <-c.closed:
-			return c.errClosed()
-		case <-c.done:
-			return c.errClosed()
+		default:
+			return fmt.Errorf("%s: write queue full", c.opts.Name)
 		}
 	}
 	select {
@@ -311,8 +351,10 @@ func (c *Conn) send(m message) error {
 		return nil
 	case <-c.closed:
 		return c.errClosed()
-	default:
-		return fmt.Errorf("%s: write queue full", c.opts.Name)
+	case <-gone:
+		return c.errClosed()
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 
@@ -333,7 +375,7 @@ func (c *Conn) write() {
 				}
 				return
 			}
-		case <-c.closed:
+		case <-c.cutoff:
 			c.flush()
 			return
 		}
@@ -411,9 +453,12 @@ func (c *Conn) deliver(m message) {
 		slog.Debug(c.opts.Name+": a response nobody waits for", "id", string(m.ID))
 		return
 	}
-	if m.Error != nil {
+	switch {
+	case m.Error != nil:
 		ch <- reply{err: fmt.Errorf("%s: %w", c.opts.Name, m.Error)}
-	} else {
+	case m.Result == nil: // left out, which a null result is not
+		ch <- reply{err: fmt.Errorf("%s: a response with neither a result nor an error", c.opts.Name)}
+	default:
 		ch <- reply{result: m.Result}
 	}
 }
@@ -440,7 +485,14 @@ func (c *Conn) answer(id json.RawMessage, method string, params json.RawMessage)
 			out.Error, then = asError(err), nil
 		}
 	}
-	if err := c.send(out); err != nil {
+	// Not c.ctx: an answer is still sent while the connection closes.
+	err := c.send(context.Background(), out, true)
+	if errors.Is(err, errTooLarge) {
+		// The other side still waits under this id: it is told why.
+		out.Result, out.Error, then = nil, &Error{Code: CodeInternal, Message: "the result is over the message size cap"}, nil
+		err = c.send(context.Background(), out, true)
+	}
+	if err != nil {
 		slog.Debug(c.opts.Name+": answering", "method", method, "err", err)
 		return
 	}

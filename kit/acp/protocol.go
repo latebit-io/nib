@@ -20,7 +20,7 @@ const (
 type Implementation struct {
 	Name    string `json:"name"`
 	Title   string `json:"title,omitempty"`
-	Version string `json:"version,omitempty"`
+	Version string `json:"version"` // required of an agent
 }
 
 // ClientCapabilities is what the editor offers. A part left out is not

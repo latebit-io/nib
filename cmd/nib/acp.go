@@ -86,7 +86,7 @@ func runACP(args []string) error {
 	if err != nil {
 		return setupErr("resolve root: %v", err)
 	}
-	mem := &stores{open: map[string]*sharedStore{}}
+	mem := &stores{dial: openMemory}
 	return acp.Serve(ctx, os.Stdin, out, acp.Config{
 		Info:        acp.Implementation{Name: brand.Name, Version: binaryVersion()},
 		AuthMethods: signInMethods(nib.SignIns(cwd)),
@@ -99,39 +99,60 @@ func runACP(args []string) error {
 // stores shares each project's memory store among its sessions: a
 // project's store has one host at a time, so a second open would fail.
 type stores struct {
+	// dial opens a project's store and returns how to close it.
+	dial func(ctx context.Context, root string) (memory.Store, func() error, error)
 	mu   sync.Mutex
-	open map[string]*sharedStore
+	open []*sharedStore
+}
+
+// openMemory is [stores.dial] on the project's demarkus store.
+func openMemory(ctx context.Context, root string) (memory.Store, func() error, error) {
+	mem, err := demarkus.Open(ctx, root)
+	if err != nil {
+		return nil, nil, err
+	}
+	return mem.Store, mem.Close, nil
 }
 
 // sharedStore is one project's store and how many sessions hold it.
 type sharedStore struct {
-	mem  *demarkus.Result
-	refs int
+	dir   os.FileInfo // the project, however a session spells its path
+	store memory.Store
+	close func() error
+	refs  int
 }
 
 // acquire returns root's store, opening it for the first session.
 // release gives it back; the last one closes it.
 func (s *stores) acquire(ctx context.Context, root string) (store memory.Store, release func(), err error) {
+	// By the directory itself: a link and its target are one project,
+	// and a second open of its store would be refused.
+	dir, err := os.Stat(root)
+	if err != nil {
+		return nil, nil, fmt.Errorf("memory: %w", err)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	shared := s.open[root]
-	if shared == nil {
-		mem, err := demarkus.Open(ctx, root)
+	var shared *sharedStore
+	if i := slices.IndexFunc(s.open, func(o *sharedStore) bool { return os.SameFile(o.dir, dir) }); i >= 0 {
+		shared = s.open[i]
+	} else {
+		store, closeStore, err := s.dial(ctx, root)
 		if err != nil {
 			return nil, nil, fmt.Errorf("memory: %w", err)
 		}
-		shared = &sharedStore{mem: mem}
-		s.open[root] = shared
+		shared = &sharedStore{dir: dir, store: store, close: closeStore}
+		s.open = append(s.open, shared)
 	}
 	shared.refs++
-	return shared.mem.Store, sync.OnceFunc(func() {
+	return shared.store, sync.OnceFunc(func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if shared.refs--; shared.refs > 0 {
 			return
 		}
-		delete(s.open, root)
-		if err := shared.mem.Close(); err != nil {
+		s.open = slices.DeleteFunc(s.open, func(o *sharedStore) bool { return o == shared })
+		if err := shared.close(); err != nil {
 			slog.Warn("memory close", "err", err)
 		}
 	}), nil
@@ -252,7 +273,9 @@ func hostSession(client *acp.Client, s *session, approve bool, notes []error, cl
 	front, err := acp.NewSession(opts)
 	if err == nil {
 		gate.SetAsker(front.Ask)
-		s.modeChanged = func(m permission.Mode) { front.SetMode(modeID(m)) }
+		// Through the session, which applies it with OnMode: one order
+		// for the editor's switch and /approve.
+		s.setMode = func(m permission.Mode) { front.SetMode(modeID(m)) }
 		err = s.attach(front, acp.Commands(front), approve)
 	}
 	if err != nil {

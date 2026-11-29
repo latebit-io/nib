@@ -32,7 +32,6 @@ go.work.sum
 # package directory (default output name = directory name).
 bin/
 cmd/agent/agent
-cmd/nib-code/nib-code
 cmd/nib/nib
 
 .mcp.json

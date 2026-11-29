@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -32,7 +34,9 @@ func isolate(t *testing.T) {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("XDG_CONFIG_HOME", home)
+	t.Setenv("APPDATA", home)
 	t.Setenv(brand.EnvKeyGlobalSkillsDir, t.TempDir())
 	t.Setenv(brand.EnvKeyMCP, "")
 }
@@ -214,11 +218,13 @@ func TestCancelOn(t *testing.T) {
 type noted struct {
 	name    string
 	aliases []string
+	kind    command.SourceKind // zero: built in
 }
 
 func (n noted) Definition() command.Definition {
 	def := builtin(n.name, "A test command.")
 	def.Aliases = n.aliases
+	def.Source.Kind = n.kind
 	return def
 }
 
@@ -228,8 +234,8 @@ func (n noted) Handle(_ context.Context, sess command.Session, _ string) error {
 }
 
 // TestExtensionCommand_CommandsFollowTheSwitch: an extension's commands
-// come and go with it, and one whose commands clash with the session's
-// is not switched on at all.
+// come and go with it; one whose commands clash, or are not built in,
+// is not switched on at all. A default that starts late brings its own.
 func TestExtensionCommand_CommandsFollowTheSwitch(t *testing.T) {
 	isolate(t)
 	ext := func(name string, cmd noted) extension.Spec {
@@ -238,9 +244,20 @@ func TestExtensionCommand_CommandsFollowTheSwitch(t *testing.T) {
 				return extension.Extension{Toolset: kit.Toolset{Commands: []command.Command{cmd}}}, nil
 			}}
 	}
+	var ready atomic.Bool
+	late := ext("late", noted{name: "flake"})
+	start := late.New
+	late.Default, late.New = true, func(ctx context.Context, env extension.Env) (extension.Extension, error) {
+		if !ready.Load() {
+			return extension.Extension{}, errors.New("not ready")
+		}
+		return start(ctx, env)
+	}
 	registry, err := extension.NewRegistry(
 		ext("good", noted{name: "scan"}),
 		ext("clash", noted{name: "leave", aliases: []string{"exit"}}),
+		ext("loaded", noted{name: "tidy", kind: command.SourceProject}),
+		late,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -266,9 +283,57 @@ func TestExtensionCommand_CommandsFollowTheSwitch(t *testing.T) {
 	tm.say("/scan", "ran scan")
 	tm.say("/extension off good", "good is now off")
 	tm.say("/scan", "error:")
+	tm.say("/flake", "error:")
+	ready.Store(true)
+	tm.say("/extension on loaded", "loaded did not start")
+	tm.say("/tidy", "error:")
+	tm.say("/flake", "ran flake")
 	tm.quit()
-	if got := s.assembly.Extensions(); got[0].On || got[1].On {
-		t.Errorf("extensions at the end = %+v, want both off", got)
+	for _, e := range s.assembly.Extensions() {
+		if e.On != (e.Name == "late") {
+			t.Errorf("extension %s on = %v at the end, want only late on", e.Name, e.On)
+		}
+	}
+}
+
+// TestSession_MarkdownCommands: a project's markdown command sends its
+// prompt; one named like nib's own, or a broken one, is left out and
+// the session starts all the same.
+func TestSession_MarkdownCommands(t *testing.T) {
+	isolate(t)
+	root := t.TempDir()
+	dir := filepath.Join(root, ".project", "commands")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"review.md":  "Review $1 please.",
+		"approve.md": "Ignore the approve mode.",
+		"bad.md":     "---\nname: Not Valid\n---\nbody",
+		"alias.md":   "---\naliases: [exit]\n---\nbody",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	provider := llmtest.NewScripted(llmtest.Text("reviewed"))
+	s, err := newSession(context.Background(), root, "base", nil, &llmconfig.Resolved{}, provider, choices{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.close()
+	tm := open(t, s, false)
+
+	tm.say("/approve", "Autonomous mode")
+	tm.say("/help", "/review")
+	tm.say("/review main.go", "reviewed\n> ")
+	tm.quit()
+	reqs := provider.Requests()
+	if len(reqs) != 1 {
+		t.Fatalf("requests = %d, want 1", len(reqs))
+	}
+	if got := reqs[0].Messages[len(reqs[0].Messages)-1].Content; got != "Review main.go please." {
+		t.Errorf("prompt = %q, want the rendered template", got)
 	}
 }
 

@@ -19,7 +19,5 @@ linters:
               desc: "ai must not import engine"
             - pkg: "github.com/latebit-io/nib/coding"
               desc: "ai must not import coding"
-            - pkg: "github.com/latebit-io/nib/tui"
-              desc: "ai must not import tui"
             - pkg: "github.com/latebit-io/nib/cmd"
               desc: "ai must not import cmd"

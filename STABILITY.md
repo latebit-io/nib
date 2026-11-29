@@ -12,11 +12,11 @@ happens when that part changes, and when v1 will be considered.
 | `agent` | every package outside `internal/`      |
 | `kit`   | package `kit` and package `kit/event`  |
 
-Every other `kit` package is plumbing for nib's own binaries (nib-code,
-nib-agent, nib). It is exported so those binaries can share it, and it can
+Every other `kit` package is plumbing for nib's own binaries (nib,
+nib-agent). It is exported so those binaries can share it, and it can
 change in any release.
 
-`coding`, `tui`, `engine`, and `cmd/*` are not released and carry no promise.
+`coding`, `engine`, and `cmd/*` are not released and carry no promise.
 
 ## What compatible means
 

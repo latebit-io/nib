@@ -260,11 +260,17 @@ func browserFlow(ctx context.Context, cfg browserFlowConfig, callbacks *FlowCall
 	}
 	authURL := cfg.AuthURL + "?" + params.Encode()
 
-	if callbacks != nil && callbacks.OnBrowserOpen != nil {
+	told := callbacks != nil && callbacks.OnBrowserOpen != nil
+	if told {
 		callbacks.OnBrowserOpen(authURL)
 	}
 	if err := openBrowser(authURL); err != nil {
-		return nil, fmt.Errorf("open browser: %w (URL: %s)", err, authURL)
+		// A caller that was handed the URL can show it, so the person
+		// can still open it by hand (over SSH, with no browser).
+		if !told {
+			return nil, fmt.Errorf("open browser: %w (URL: %s)", err, authURL)
+		}
+		slog.Warn("oauth: open browser", "err", err)
 	}
 
 	// Wait for callback or context cancellation.

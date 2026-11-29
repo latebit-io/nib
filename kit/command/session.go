@@ -19,7 +19,7 @@ import "context"
 // instead.
 type Session interface {
 	// Display renders text without involving the LLM, as /help does.
-	// The frontend decides how: the agent pane in a TUI, stdout in nib.
+	// The frontend decides how; nib's REPL prints it.
 	Display(text string)
 
 	// SubmitPrompt synthesizes a user message and submits it to

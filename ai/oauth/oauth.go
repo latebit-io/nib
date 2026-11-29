@@ -139,8 +139,12 @@ type DeviceCode struct {
 
 // FlowCallbacks lets callers receive progress updates from OAuth flows.
 type FlowCallbacks struct {
-	// OnBrowserOpen is called when a browser URL is about to be opened.
+	// OnBrowserOpen is called with the sign-in URL before the browser
+	// opens. When set, a browser that fails to open does not end the flow.
 	OnBrowserOpen func(url string)
+	// OnDeviceCode is called with the code the person enters at its
+	// VerificationURI. A device code flow cannot run without it.
+	OnDeviceCode func(code *DeviceCode)
 	// OnSuccess is called when authentication succeeds.
 	OnSuccess func(provider ProviderID)
 	// OnError is called when authentication fails.

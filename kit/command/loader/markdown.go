@@ -85,15 +85,9 @@ var _ kitcmd.PromptCommand = (*MarkdownCommand)(nil)
 //     will reject malformed names anyway, but Parse surfaces the
 //     reason at file granularity).
 func Parse(path string, kind kitcmd.SourceKind) (*MarkdownCommand, error) {
-	// gosec G304: Parse is the loader's public entry point and
-	// accepts a caller-provided path. The standard wiring through
-	// LoadDir constrains paths to filepath.Join(root, entry.Name())
-	// where root is configured at startup and entry comes from
-	// os.ReadDir of that root, so attacker-controlled traversal is
-	// not reachable in nib-code's call chain. External callers that
-	// pass untrusted paths take on the responsibility themselves.
-	// Size-capped so a hostile or accidental giant file cannot exhaust
-	// memory.
+	// gosec G304: LoadDir passes only entries of its configured root; a
+	// caller handing Parse an untrusted path owns that check. The size
+	// cap keeps a giant file from exhausting memory.
 	data, err := filecap.Read(path, maxCommandFileBytes, "command")
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", path, err)

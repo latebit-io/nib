@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -25,6 +26,7 @@ import (
 // session is an interactive session's agent and the blocks behind it.
 // Switching an extension replaces the agent and keeps the blocks.
 type session struct {
+	root     string              // the directory the session was started for
 	resolved *llmconfig.Resolved // the model profile; /model changes its model
 	provider llm.Provider
 	switches extension.Switches
@@ -34,7 +36,7 @@ type session struct {
 
 // newSession assembles the blocks for root and an agent on them.
 func newSession(ctx context.Context, root, prompt string, store memory.Store, resolved *llmconfig.Resolved, provider llm.Provider, chosen choices) (*session, error) {
-	s := &session{resolved: resolved, provider: provider, switches: chosen.switches}
+	s := &session{root: root, resolved: resolved, provider: provider, switches: chosen.switches}
 	// A subagent's model follows /model: the profile is read when it starts.
 	chosen.providerFor = providerFor(func() *llmconfig.Resolved { return s.resolved })
 	assembly, err := assemble(ctx, root, prompt, store, chosen)
@@ -136,6 +138,7 @@ func runInteractive(ctx, startCtx context.Context, started func(), root string, 
 type extensionCommand struct {
 	session *session
 	repl    *repl.REPL
+	noted   map[string]bool // the problems already shown
 }
 
 // Definition implements [command.Command].
@@ -145,9 +148,9 @@ func (c *extensionCommand) Definition() command.Definition {
 	return def
 }
 
-// registry returns the commands that match the session's extensions
-// now: its own, and those of every extension that is on. It is built
-// fresh each time, since a command cannot be taken out of a registry.
+// registry returns the session's own commands, those of every extension
+// that is on, and the file and server ones it does not leave out. It is
+// built fresh each time: a command cannot be taken out of a registry.
 func (c *extensionCommand) registry() (*command.Registry, error) {
 	reg := command.NewRegistry()
 	s := c.session
@@ -157,13 +160,28 @@ func (c *extensionCommand) registry() (*command.Registry, error) {
 		handler{builtin("usage", "Show the tokens this session has used."), s.usage},
 		handler{builtin("compact", "Send older tool output as one line each from the next request, to free context."), s.compact},
 		command.NewHelp(reg))
-	commands = append(commands, s.assembly.Toolset.Commands...)
-	for _, cmd := range commands {
-		if err := reg.Register(cmd); err != nil {
-			return nil, err
+	skipped, err := reg.RegisterAll(append(commands, s.assembly.Toolset.Commands...)...)
+	if err != nil {
+		return nil, err
+	}
+	c.note(skipped)
+	return reg, nil
+}
+
+// note prints the problems the session has not shown yet: the registry
+// is rebuilt on every switch, and a file's clash would repeat each time.
+func (c *extensionCommand) note(problems []error) {
+	if c.noted == nil {
+		c.noted = map[string]bool{}
+	}
+	var fresh []error
+	for _, p := range problems {
+		if !c.noted[p.Error()] {
+			c.noted[p.Error()] = true
+			fresh = append(fresh, p)
 		}
 	}
-	return reg, nil
+	printWarnings(fresh, c.session.root)
 }
 
 // Handle implements [command.HandlerCommand].
@@ -182,31 +200,42 @@ func (c *extensionCommand) Handle(ctx context.Context, sess command.Session, arg
 		change = extension.Switches{Disable: []string{name}}
 	}
 	s := c.session
+	isOn := func() bool {
+		return slices.ContainsFunc(s.assembly.Extensions(), func(e nib.ExtensionState) bool { return e.Name == name && e.On })
+	}
+	want, was := state == "on", isOn()
 	next := s.switches.Then(change)
 	seen := len(s.assembly.Warnings)
 	changed, err := s.assembly.Switch(ctx, next)
 	if err != nil {
 		return err
 	}
-	printWarnings(s.assembly.Warnings[seen:])
-	if !changed {
-		s.switches = next
+	printWarnings(s.assembly.Warnings[seen:], s.root)
+	// Changed can be another extension: a default that failed before can
+	// start now, even when the one asked for does not.
+	if changed {
+		// Checked before anything else changes: a command that clashes with
+		// one the session has must undo the switch, not half apply it.
+		reg, err := c.registry()
+		if err != nil {
+			if _, undoErr := s.assembly.Switch(ctx, s.switches); undoErr != nil {
+				err = errors.Join(err, undoErr)
+			}
+			return fmt.Errorf("%s stays as it was: %w", name, err)
+		}
+		if err := c.replaceAgent(reg); err != nil {
+			return err
+		}
+	}
+	if isOn() != want {
+		// Only a start can fail; its warning was printed above.
+		return fmt.Errorf("%s did not start, so it stays off", name)
+	}
+	s.switches = next
+	if was == want {
 		sess.Display(fmt.Sprintf("%s is already %s.", name, state))
 		return nil
 	}
-	// Checked before anything else changes: a command that clashes with
-	// one the session has must undo the switch, not half apply it.
-	reg, err := c.registry()
-	if err != nil {
-		if _, undoErr := s.assembly.Switch(ctx, s.switches); undoErr != nil {
-			err = errors.Join(err, undoErr)
-		}
-		return fmt.Errorf("%s stays as it was: %w", name, err)
-	}
-	if err := c.replaceAgent(reg); err != nil {
-		return err
-	}
-	s.switches = next
 	sess.Display(fmt.Sprintf("%s is now %s. The conversation continues.", name, state))
 	return nil
 }
@@ -352,13 +381,13 @@ func (s *session) compact(sess command.Session, _ string) error {
 func newProvider(root string) (*llmconfig.Resolved, llm.Provider, error) {
 	resolved, err := nib.ResolveProvider(root)
 	if err != nil {
-		return nil, nil, setupErr("oauth store: %v", err)
+		return nil, nil, setupErr("%v", err)
 	}
 	if err := resolved.Validate(); err != nil {
 		return nil, nil, setupErr("%v", err)
 	}
 	if !resolved.HasProvider() {
-		return nil, nil, setupErr("no LLM credentials — %s", credentialHint(resolved))
+		return nil, nil, setupErr("no LLM credentials — %s", credentialHint(resolved, root))
 	}
 	provider := resolved.NewProvider()
 	if provider == nil {

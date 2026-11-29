@@ -1,20 +1,6 @@
-// Package loader builds [kit/command.PromptCommand] instances from
-// on-disk markdown templates. Loaders construct PromptCommands; the
-// type system prevents them from constructing HandlerCommands, so
-// markdown files cannot mutate session state — that is the trust
-// firewall the layered design relies on.
-//
-// The package is split into two concerns:
-//
-//   - template.go (this file) handles argument substitution against a
-//     parsed template body.
-//   - markdown.go discovers files, parses YAML frontmatter, and
-//     constructs PromptCommand instances.
-//
-// Loaders depend only on kit/command and the standard library
-// (plus gopkg.in/yaml.v3 for frontmatter). They must not import
-// coding/, engine/, or tui/ — markdown templates are
-// frontend-agnostic by construction.
+// Package loader builds [kit/command.PromptCommand]s from markdown files
+// (markdown.go) and fills in their arguments (template.go). It cannot build
+// a HandlerCommand, so a markdown file never changes session state.
 package loader
 
 import (

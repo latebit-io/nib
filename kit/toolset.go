@@ -28,13 +28,9 @@ type Toolset struct {
 	// toolsets in Merge order.
 	Hooks Hooks
 
-	// Commands are the slash commands this bundle contributes. Order
-	// is preserved through Merge. Merge does NOT deduplicate; the
-	// composition root registers them into a [command.Registry], which
-	// owns precedence-based shadowing (project > global > MCP > builtin)
-	// and same-kind collision detection. Plug-ins ship commands at the
-	// SourceBuiltin kind; markdown loaders supply higher-precedence
-	// kinds separately.
+	// Commands are the slash commands this bundle contributes, in
+	// order; Merge does not deduplicate. A [command.Registry] owns
+	// shadowing and collisions ([command.Registry.RegisterAll]).
 	Commands []command.Command
 }
 

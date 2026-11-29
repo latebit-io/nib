@@ -72,8 +72,7 @@ jobs:
           # misses scoped "feat(x):". The second branch is api-check.sh's
           # break marker, a minor bump too; keep the two in step.
           minor_pattern: '/^(feat(\(.+\))?|[a-z]+(\([^)]+\))?!):/'
-          # Only changes to the released modules cut a release — tui/coding
-          # churn does not bump them.
+          # Only changes to the released modules cut a release.
           change_path: "agent ai kit"
           bump_each_commit: false
           search_commit_body: true

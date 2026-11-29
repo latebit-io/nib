@@ -238,10 +238,10 @@ func TestRegister_SameKindCollision(t *testing.T) {
 
 func TestRegister_HigherKindReplaces(t *testing.T) {
 	r := NewRegistry()
-	bIn := &fakeHandler{def: sourceDef("foo", SourceBuiltin)}
+	mcp := &fakeHandler{def: sourceDef("foo", SourceMCP)}
 	pj := &fakeHandler{def: sourceDef("foo", SourceProject)}
-	if err := r.Register(bIn); err != nil {
-		t.Fatalf("register builtin: %v", err)
+	if err := r.Register(mcp); err != nil {
+		t.Fatalf("register mcp: %v", err)
 	}
 	if err := r.Register(pj); err != nil {
 		t.Fatalf("register project should not error (replaces): %v", err)
@@ -255,16 +255,66 @@ func TestRegister_HigherKindReplaces(t *testing.T) {
 func TestRegister_LowerKindShadowed(t *testing.T) {
 	r := NewRegistry()
 	pj := &fakeHandler{def: sourceDef("foo", SourceProject)}
-	bIn := &fakeHandler{def: sourceDef("foo", SourceBuiltin)}
+	gl := &fakeHandler{def: sourceDef("foo", SourceGlobal)}
 	if err := r.Register(pj); err != nil {
 		t.Fatalf("register project: %v", err)
 	}
-	if err := r.Register(bIn); err != nil {
-		t.Fatalf("register builtin (shadowed) should not error: %v", err)
+	if err := r.Register(gl); err != nil {
+		t.Fatalf("register global (shadowed) should not error: %v", err)
 	}
 	got, _ := r.Lookup("foo")
 	if got != pj {
-		t.Errorf("Lookup after shadowed-builtin = %v, want project (unchanged)", got)
+		t.Errorf("Lookup after shadowed global = %v, want project (unchanged)", got)
+	}
+}
+
+// TestRegister_BuiltinReserved: no file or server command replaces a
+// builtin, and a builtin registered later replaces one.
+func TestRegister_BuiltinReserved(t *testing.T) {
+	r := NewRegistry()
+	bIn := &fakeHandler{def: sourceDef("foo", SourceBuiltin)}
+	if err := r.Register(bIn); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Register(&fakeHandler{def: sourceDef("foo", SourceProject)}); !errors.Is(err, ErrReserved) {
+		t.Errorf("project over builtin: err = %v, want ErrReserved", err)
+	}
+	if got, _ := r.Lookup("foo"); got != bIn {
+		t.Errorf("Lookup = %v, want the builtin", got)
+	}
+	pj := &fakeHandler{def: sourceDef("bar", SourceProject)}
+	later := &fakeHandler{def: sourceDef("bar", SourceBuiltin)}
+	if err := r.Register(pj); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Register(later); err != nil {
+		t.Fatalf("builtin over project: %v", err)
+	}
+	if got, _ := r.Lookup("bar"); got != later {
+		t.Errorf("Lookup = %v, want the later builtin", got)
+	}
+}
+
+// TestRegisterAll: builtins go in first whatever the order; a loaded
+// command that fails is skipped, a builtin that fails is the error.
+func TestRegisterAll(t *testing.T) {
+	r := NewRegistry()
+	skipped, err := r.RegisterAll(
+		&fakeHandler{def: sourceDef("approve", SourceProject)},
+		&fakeHandler{def: sourceDef("review", SourceProject)},
+		&fakeHandler{def: sourceDef("approve", SourceBuiltin)},
+	)
+	if err != nil || len(skipped) != 1 || !errors.Is(skipped[0], ErrReserved) {
+		t.Fatalf("RegisterAll = %v, %v; want the project /approve skipped", skipped, err)
+	}
+	if got, ok := r.Lookup("approve"); !ok || got.Definition().Source.Kind != SourceBuiltin {
+		t.Errorf("Lookup(approve) = %v, want the builtin", got)
+	}
+	if _, ok := r.Lookup("review"); !ok {
+		t.Error("the project's /review was not registered")
+	}
+	if _, err := NewRegistry().RegisterAll(&fakeHandler{def: builtinDef("x")}, &fakeHandler{def: builtinDef("x")}); !errors.Is(err, ErrCollision) {
+		t.Errorf("clashing builtins: err = %v, want ErrCollision", err)
 	}
 }
 

@@ -174,7 +174,7 @@ func warnCleartext(profile, base string) {
 }
 
 // SetAPIKey sets the API key on the resolved configuration.
-// Used by the key store to inject TUI-entered keys. No-op for OAuth profiles.
+// Used by the key store to inject stored keys. No-op for OAuth profiles.
 func (r *Resolved) SetAPIKey(key string) {
 	if r.OAuthProvider == "" {
 		r.apiKey = key

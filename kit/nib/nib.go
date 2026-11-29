@@ -18,6 +18,7 @@ import (
 	"github.com/latebit-io/nib/kit"
 	"github.com/latebit-io/nib/kit/a2a"
 	"github.com/latebit-io/nib/kit/budget"
+	"github.com/latebit-io/nib/kit/command"
 	"github.com/latebit-io/nib/kit/compact"
 	"github.com/latebit-io/nib/kit/contextfile"
 	"github.com/latebit-io/nib/kit/elicit"
@@ -114,6 +115,7 @@ type Assembly struct {
 	base      kit.Toolset      // the host's tools and the memory tools
 	prompt    string           // the host's prompt
 	skills    skill.Result
+	commands  []command.Command // the markdown slash commands
 	plugins   installed
 	started   string // what SessionStart hooks added for the model
 	limits    Limits
@@ -179,6 +181,9 @@ func Assemble(ctx context.Context, opts Options) (*Assembly, error) {
 	}
 	a.skills, err = skill.DiscoverWithPlugins(root, a.plugins.skillSources(), a.plugins.trusted)
 	a.warn(err)
+	var cmdErrs []error
+	a.commands, cmdErrs = loadCommands(root, a.plugins)
+	a.Warnings = append(a.Warnings, cmdErrs...)
 	sources, hookErrs := pluginhooks.FromPlugins(opts.Plugins, a.plugins.active)
 	a.Warnings = append(a.Warnings, hookErrs...)
 	a.Hooks = pluginhooks.New(root, opts.SessionID, sources)
@@ -273,6 +278,11 @@ func (a *Assembly) Switch(ctx context.Context, switches extension.Switches) (cha
 			continue
 		}
 		ext, err := spec.New(ctx, a.env)
+		if err == nil {
+			if err = builtinOnly(ext.Toolset.Commands); err != nil {
+				err = errors.Join(err, closeExtensions([]extension.Extension{ext}))
+			}
+		}
 		if err != nil {
 			a.warn(fmt.Errorf("extension %s: %w", spec.Name, err))
 			continue
@@ -314,8 +324,9 @@ func (a *Assembly) compose() {
 			rows = append(rows, describe(ext.Toolset, "extension:"+spec.Name)...)
 		}
 	}
-	sets = append(sets, kit.Toolset{Tools: a.skills.Tools},
+	sets = append(sets, kit.Toolset{Tools: a.skills.Tools, Commands: a.commands},
 		kit.Toolset{Tools: a.session.Tools(), Commands: a.session.Commands()}, kit.Toolset{Tools: a.remote.Tools()})
+	rows = append(rows, describe(kit.Toolset{Commands: a.commands}, "")...)
 	rest := []string{contextfile.Prompt(a.files), a.session.Prompt()}
 
 	// A subagent gets the session's tools, hooks and project text: not the
@@ -335,6 +346,18 @@ func (a *Assembly) compose() {
 	a.SystemPrompt = joinParts(prompt)
 	a.Plugins = slices.Concat(rows, a.plugins.manifest(), a.agentRows, contextfile.Plugins(a.Root, a.files),
 		skill.Plugins(a.skills), mcp.Plugins(a.servers, a.session), a2a.Plugins(a.remote))
+}
+
+// builtinOnly refuses a command that is not built in. An extension is
+// compiled, and only a builtin's clash is an error that undoes a switch
+// ([command.Registry.RegisterAll] skips the others).
+func builtinOnly(cmds []command.Command) error {
+	for _, c := range cmds {
+		if def := c.Definition(); def.Source.Kind != command.SourceBuiltin {
+			return fmt.Errorf("its command /%s is %s, not built in", def.Name, def.Source.Kind)
+		}
+	}
+	return nil
 }
 
 // joinParts joins the prompt parts that are not empty.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,6 +18,7 @@ import (
 	"github.com/latebit-io/nib/kit/command"
 	"github.com/latebit-io/nib/kit/extension"
 	"github.com/latebit-io/nib/kit/extension/workspace"
+	"github.com/latebit-io/nib/kit/internal/userconfig"
 	"github.com/latebit-io/nib/kit/mcp"
 	"github.com/latebit-io/nib/kit/meter"
 	"github.com/latebit-io/nib/kit/permission"
@@ -47,14 +49,36 @@ func write(t *testing.T, path, body string) {
 	}
 }
 
+// isolateHome keeps the person's home and config directory out of a test.
+func isolateHome(t *testing.T) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
+}
+
+// installPlugin installs src into a new plugin store, enabled.
+func installPlugin(t *testing.T, src string) (*pluginstore.Store, pluginstore.InstalledPlugin) {
+	t.Helper()
+	store, err := pluginstore.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := store.Install(context.Background(), pluginstore.LocalSource(src), pluginstore.InstallOptions{Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return store, p
+}
+
 // project builds a repository with an AGENTS.md at the root and in a
 // subdirectory, one skill and an untrusted .mcp.json. It returns the
 // subdirectory, with the user-level skill directories isolated.
 func project(t *testing.T) (root, sub string) {
 	t.Helper()
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
+	isolateHome(t)
 	t.Setenv("NIB_GLOBAL_SKILLS_DIR", t.TempDir())
 
 	root = t.TempDir()
@@ -519,14 +543,7 @@ func TestAssemble_Plugins(t *testing.T) {
 	write(t, filepath.Join(src, "skills", "tidy", "SKILL.md"), "---\nname: tidy\ndescription: Tidy up.\n---\nTidy.\n")
 	write(t, filepath.Join(src, "agents", "scout.md"), "---\nname: scout\ndescription: Scouts.\n---\nYou scout.\n")
 	write(t, filepath.Join(src, "hooks", "hooks.json"), `{"hooks":{"PreToolUse":[{"matcher":"host_tool","hooks":[{"type":"command","command":"echo nope >&2; exit 2"}]}]}}`)
-	store, err := pluginstore.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	p, err := store.Install(context.Background(), pluginstore.LocalSource(src), pluginstore.InstallOptions{Enabled: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	store, p := installPlugin(t, src)
 	assemble := func() *Assembly {
 		t.Helper()
 		a, err := Assemble(context.Background(), Options{Dir: sub, Plugins: store, Toolset: kit.Toolset{Tools: []kit.Tool{named("host_tool")}}})
@@ -556,5 +573,43 @@ func TestAssemble_Plugins(t *testing.T) {
 	a = assemble()
 	if tools := strings.Join(toolNames(a.Toolset), ","); !strings.Contains(tools, "agent_kit-scout") || !blocked(a) {
 		t.Errorf("trusted: tools %s, blocked %v; want the agent and the hook", tools, blocked(a))
+	}
+}
+
+// TestAssemble_Commands: the project's, the person's own and an enabled
+// plugin's markdown commands load, each marked with where it came from;
+// a file that does not parse is a warning.
+func TestAssemble_Commands(t *testing.T) {
+	root, sub := project(t)
+	global, err := userconfig.Path("commands")
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(root, ".project", "commands", "review.md"), "Review $1.")
+	write(t, filepath.Join(root, ".project", "commands", "broken.md"), "---\nname: [\n---\nbody")
+	write(t, filepath.Join(global, "standup.md"), "Write my standup.")
+	src := t.TempDir()
+	write(t, filepath.Join(src, ".claude-plugin", "plugin.json"), `{"name":"kit"}`)
+	write(t, filepath.Join(src, "commands", "fix.md"), "Fix it.")
+	store, _ := installPlugin(t, src)
+
+	a, err := Assemble(context.Background(), Options{Dir: sub, Plugins: store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = a.Close() }) // nothing was started that can fail to stop
+	kinds := map[string]command.SourceKind{}
+	for _, c := range a.Toolset.Commands {
+		kinds[c.Definition().Name] = c.Definition().Source.Kind
+	}
+	want := map[string]command.SourceKind{"review": command.SourceProject, "standup": command.SourceGlobal, "kit-fix": command.SourcePlugin}
+	if !maps.Equal(kinds, want) {
+		t.Errorf("commands = %v, want %v", kinds, want)
+	}
+	if !strings.Contains(fmt.Sprint(a.Warnings), "broken.md") {
+		t.Errorf("warnings = %v; want the broken file named", a.Warnings)
+	}
+	if manifest := kit.RenderPlugins(a.Plugins); !strings.Contains(manifest, "/review") || !strings.Contains(manifest, "/kit-fix") {
+		t.Errorf("manifest lacks the commands:\n%s", manifest)
 	}
 }

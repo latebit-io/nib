@@ -18,8 +18,6 @@ linters:
               desc: "agent must not import engine — the core knows nothing about the editor"
             - pkg: "github.com/latebit-io/nib/coding"
               desc: "agent must not import coding — the application layer sits above the core"
-            - pkg: "github.com/latebit-io/nib/tui"
-              desc: "agent must not import tui — the core has no UI knowledge"
             - pkg: "github.com/latebit-io/nib/cmd"
               desc: "agent must not import cmd — composition roots depend on agent"
             - pkg: "github.com/stretchr/testify"

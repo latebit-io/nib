@@ -324,6 +324,10 @@ func (c *Conn) send(ctx context.Context, m message, reply bool) error {
 		return fmt.Errorf("%s: %w: %d bytes, the cap is %d", c.opts.Name, errTooLarge, len(body), MaxMessageSize)
 	}
 	framed := c.opts.Framing.frame(body)
+	// A call whose context has ended sends nothing; a reply still goes.
+	if err := ctx.Err(); err != nil && !reply {
+		return err
+	}
 	c.admit.RLock()
 	defer c.admit.RUnlock()
 	if c.stopped {

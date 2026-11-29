@@ -537,7 +537,8 @@ func TestServe_CommandsAndModes(t *testing.T) {
 }
 
 // TestSession_PostedWork: a prompt waits for posted work and is not
-// refused, and work posted from many sides at once is all run.
+// refused; cancelled while it waits, it answers cancelled and never
+// runs; work posted from many sides at once is all run.
 func TestSession_PostedWork(t *testing.T) {
 	provider := llmtest.NewScripted(llmtest.Text("hello"))
 	h := &host{t: t, agent: newAgent(t, provider, kit.Toolset{})}
@@ -545,20 +546,49 @@ func TestSession_PostedWork(t *testing.T) {
 	id := e.open(t.TempDir())
 
 	hold, held := make(chan struct{}), make(chan struct{})
+	letGo := sync.OnceFunc(func() { close(hold) })
+	defer letGo() // a failed check below must not leave the session held
 	go h.session.Post(func() { close(held); <-hold })
 	<-held
-	answered := make(chan error, 1)
-	go func() {
-		answered <- e.try("session/prompt", promptParams{SessionID: id, Prompt: []ContentBlock{*textBlock("hi")}}, nil)
-	}()
-	select {
-	case err := <-answered:
-		t.Fatalf("the prompt ended (%v) while posted work had the session", err)
-	case <-time.After(50 * time.Millisecond):
+	type answer struct {
+		reason StopReason
+		err    error
 	}
-	close(hold)
-	if err := <-answered; err != nil || e.said() != "hello" {
-		t.Errorf("the prompt after posted work: %v, said %q; want it answered", err, e.said())
+	ask := func(text string) chan answer {
+		answered := make(chan answer, 1)
+		go func() {
+			var res promptResult
+			err := e.try("session/prompt", promptParams{SessionID: id, Prompt: []ContentBlock{*textBlock(text)}}, &res)
+			answered <- answer{res.StopReason, err}
+		}()
+		select {
+		case got := <-answered:
+			t.Fatalf("the prompt ended (%+v) while posted work had the session", got)
+		case <-time.After(50 * time.Millisecond):
+		}
+		return answered
+	}
+
+	dropped := ask("never mind")
+	if err := e.conn.Notify("session/cancel", sessionParams{SessionID: id}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-dropped:
+		if got.err != nil || got.reason != Cancelled {
+			t.Errorf("a prompt cancelled while it waited = %+v; want cancelled", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a prompt cancelled while it waited did not answer")
+	}
+
+	kept := ask("hi")
+	letGo()
+	if got := <-kept; got.err != nil || got.reason != EndTurn || e.said() != "hello" {
+		t.Errorf("the prompt after posted work: %+v, said %q; want it answered", got, e.said())
+	}
+	if n := len(provider.Requests()); n != 1 {
+		t.Errorf("the model was asked %d times; want once, not for the cancelled prompt", n)
 	}
 
 	var ran atomic.Int32
@@ -567,7 +597,7 @@ func TestSession_PostedWork(t *testing.T) {
 		posters.Go(func() { h.session.Post(func() { ran.Add(1) }) })
 	}
 	posters.Wait()
-	h.session.own() // whoever had it has run what was posted
+	h.session.own(t.Context()) // whoever had it has run what was posted
 	h.session.release()
 	if ran.Load() != 50 {
 		t.Errorf("%d of 50 posted pieces of work ran", ran.Load())

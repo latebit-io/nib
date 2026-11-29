@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -125,14 +126,18 @@ type sharedStore struct {
 // acquire returns root's store, opening it for the first session.
 // release gives it back; the last one closes it.
 func (s *stores) acquire(ctx context.Context, root string) (store memory.Store, release func(), err error) {
-	// By the directory itself: a link and its target are one project,
-	// and a second open of its store would be refused.
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// By the directory itself: a link and its target are one project.
+	// Resolved once, so the store opened is the one matched.
+	root, err = filepath.EvalSymlinks(root)
+	if err != nil {
+		return nil, nil, fmt.Errorf("memory: %w", err)
+	}
 	dir, err := os.Stat(root)
 	if err != nil {
 		return nil, nil, fmt.Errorf("memory: %w", err)
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	var shared *sharedStore
 	if i := slices.IndexFunc(s.open, func(o *sharedStore) bool { return os.SameFile(o.dir, dir) }); i >= 0 {
 		shared = s.open[i]

@@ -277,6 +277,8 @@ func TestConn_OddResponses(t *testing.T) {
 		t.Errorf("Call = %s, %v; want the null result", raw, err)
 	}
 	p.say(`{"jsonrpc":"2.0","id":7,"method":"big"}`)
+	// A missing answer ends the read below, not the whole test run.
+	defer time.AfterFunc(5*time.Second, c.Close).Stop()
 	if m := p.hear(); string(m.ID) != "7" || m.Error == nil || m.Error.Code != CodeInternal {
 		t.Errorf("answer to an oversized result = %+v; want an error under id 7", m)
 	}

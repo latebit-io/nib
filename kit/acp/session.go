@@ -94,7 +94,7 @@ type Session struct {
 	held      bool       // a prompt, posted work or Close has the session
 	prompting bool       // a prompt has been taken and not yet answered
 	mode      string
-	cancel    context.CancelFunc    // stops the prompt in progress; nil when none is
+	cancel    context.CancelFunc    // stops the prompt taken, waiting or running; nil when none is
 	deferred  []func()              // posted work waiting for the prompt to end
 	announced map[string]*sync.Once // the tool calls the editor was told of, still open
 }
@@ -125,32 +125,36 @@ func NewSession(opts SessionOptions) (*Session, error) {
 // what the agent does until it stops for the person again. The turn
 // ends early when the editor cancels it or hangs up.
 func (s *Session) prompt(ctx context.Context, blocks []ContentBlock) (StopReason, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	s.state.Lock()
 	if s.prompting {
 		s.state.Unlock()
 		return "", &jsonrpc.Error{Code: jsonrpc.CodeInvalidRequest, Message: "a prompt is already running in this session"}
 	}
-	s.prompting = true
+	// Cancellable from here: a cancel may come while the prompt waits.
+	s.prompting, s.cancel = true, cancel
 	s.state.Unlock()
-	// Posted work, such as the commands' announcement, is waited for.
-	s.own()
-	defer s.release()
 	defer func() {
 		s.state.Lock()
-		s.prompting = false
+		s.prompting, s.cancel = false, nil
 		s.state.Unlock()
 	}()
-	if s.done {
+	// Posted work, such as the commands' announcement, is waited for.
+	if !s.own(ctx) {
+		return Cancelled, nil
+	}
+	defer s.release()
+	switch {
+	case s.done:
 		return "", errors.New("the session has ended")
+	case ctx.Err() != nil:
+		return Cancelled, nil
 	}
 	text := promptText(blocks)
 	if text == "" {
 		return "", invalid("the prompt has no text")
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	s.setCancel(cancel)
-	defer s.setCancel(nil)
 
 	// A run that ended since the last prompt is noticed before this one.
 	s.conv.CatchUp()
@@ -496,13 +500,6 @@ func (s *Session) configOptions() []configOption {
 	return []configOption{opt}
 }
 
-// setCancel records how to stop the prompt in progress, or that none is.
-func (s *Session) setCancel(cancel context.CancelFunc) {
-	s.state.Lock()
-	s.cancel = cancel
-	s.state.Unlock()
-}
-
 // Cancel stops the prompt in progress, if there is one. Its answer
 // says it was cancelled. Any goroutine may call it.
 func (s *Session) Cancel() {
@@ -529,14 +526,25 @@ func (s *Session) Post(fn func()) {
 	s.release()
 }
 
-// own takes the session, waiting for whoever holds it.
-func (s *Session) own() {
+// own takes the session, waiting for whoever holds it. It reports
+// false, the session not taken, when ctx ends during the wait.
+func (s *Session) own(ctx context.Context) bool {
+	stop := context.AfterFunc(ctx, func() {
+		s.state.Lock()
+		s.free.Broadcast() // the waiter looks at ctx again
+		s.state.Unlock()
+	})
+	defer stop()
 	s.state.Lock()
+	defer s.state.Unlock()
 	for s.held {
+		if ctx.Err() != nil {
+			return false
+		}
 		s.free.Wait()
 	}
 	s.held = true
-	s.state.Unlock()
+	return true
 }
 
 // release ends the caller's hold on the session once no posted work is
@@ -566,7 +574,7 @@ func (s *Session) release() {
 // released. Closing twice is harmless.
 func (s *Session) Close() {
 	s.Cancel()
-	s.own()
+	s.own(context.Background()) // never refused: nothing ends this wait early
 	defer s.release()
 	if s.conv == nil {
 		return

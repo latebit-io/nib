@@ -282,19 +282,23 @@ func TestACP_Setup(t *testing.T) {
 	}
 
 	// One project under two spellings shares one store.
-	opens, closes := 0, 0
-	mem := &stores{dial: func(context.Context, string) (memory.Store, func() error, error) {
-		opens++
+	opens, closes, opened := 0, 0, ""
+	mem := &stores{dial: func(_ context.Context, root string) (memory.Store, func() error, error) {
+		opens, opened = opens+1, root
 		return nil, func() error { closes++; return nil }, nil
 	}}
 	link := filepath.Join(t.TempDir(), "link")
 	if err := os.Symlink(project, link); err != nil {
 		t.Fatal(err)
 	}
-	_, first, err1 := mem.acquire(t.Context(), project)
-	_, second, err2 := mem.acquire(t.Context(), link)
-	if err1 != nil || err2 != nil || opens != 1 {
-		t.Fatalf("a project and a link to it: %d opens (%v, %v); want one store", opens, err1, err2)
+	real, err := filepath.EvalSymlinks(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, first, err1 := mem.acquire(t.Context(), link)
+	_, second, err2 := mem.acquire(t.Context(), project)
+	if err1 != nil || err2 != nil || opens != 1 || opened != real {
+		t.Fatalf("a link and its project: %d opens of %q (%v, %v); want one store, opened at %s", opens, opened, err1, err2, real)
 	}
 	first()
 	first() // releasing twice gives it back once

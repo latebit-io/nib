@@ -22,7 +22,13 @@ func Login(ctx context.Context, store *Store, provider ProviderID, callbacks *Fl
 			return err
 		}
 		callbacks.OnDeviceCode(dc)
-		return CompleteCopilotDeviceFlow(ctx, store, dc)
+		if err := CompleteCopilotDeviceFlow(ctx, store, dc); err != nil {
+			return err
+		}
+		if callbacks.OnSuccess != nil {
+			callbacks.OnSuccess(ProviderCopilot)
+		}
+		return nil
 	default:
 		return fmt.Errorf("oauth: unknown provider %q", provider)
 	}

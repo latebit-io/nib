@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"unicode"
 
 	"github.com/latebit-io/nib/ai/brand"
 	"github.com/latebit-io/nib/ai/llmconfig"
@@ -300,12 +301,32 @@ func parseRooted(name, usage string, args []string) (root string, rest []string,
 	return root, flags.Args(), nil
 }
 
+// rootArg is the --root a printed command needs to read root's project
+// files, or "" when root is the working directory.
+func rootArg(root string) string {
+	if wd, err := os.Getwd(); err == nil && wd == root {
+		return ""
+	}
+	return "--root " + shellQuote(root) + " "
+}
+
+// shellQuote quotes s for a POSIX shell, unless it is plain already.
+func shellQuote(s string) string {
+	plain := s != "" && !strings.ContainsFunc(s, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("-_./:@+,=", r)
+	})
+	if plain {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
 // credentialHint produces a "set X or configure Y" message tailored to
 // the resolved profile so users see the actual env var name when one is
 // configured, not just the LLM_API_KEY default.
-func credentialHint(r *llmconfig.Resolved) string {
+func credentialHint(r *llmconfig.Resolved, root string) string {
 	if r != nil && r.OAuthProvider != "" {
-		return "run nib login " + r.Profile
+		return "run nib login " + rootArg(root) + shellQuote(r.Profile)
 	}
 	cfgPath := llmconfig.GlobalConfigPath()
 	if cfgPath == "" {

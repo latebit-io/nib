@@ -92,20 +92,20 @@ func assemble(ctx context.Context, root, prompt string, store memory.Store, chos
 	if err != nil {
 		return nil, err
 	}
-	printWarnings(a.Warnings)
+	printWarnings(a.Warnings, root)
 	return a, nil
 }
 
 // printWarnings reports what an assembly survived. Servers waiting
 // for approval get the command that gives it.
-func printWarnings(warnings []error) {
+func printWarnings(warnings []error, root string) {
 	for _, w := range warnings {
 		if errors.Is(w, mcp.ErrUntrusted) {
-			fmt.Fprintf(os.Stderr, "note: %v; run nib mcp trust to allow them\n", w)
+			fmt.Fprintf(os.Stderr, "note: %v; run nib mcp trust %sto allow them\n", w, rootArg(root))
 			continue
 		}
 		if login, ok := errors.AsType[*mcp.LoginRequiredError](w); ok {
-			fmt.Fprintf(os.Stderr, "note: %v; run nib mcp login %s\n", w, login.Server)
+			fmt.Fprintf(os.Stderr, "note: %v; run nib mcp login %s%s\n", w, rootArg(root), shellQuote(login.Server))
 			continue
 		}
 		fmt.Fprintf(os.Stderr, "warning: %v\n", w)
@@ -144,7 +144,7 @@ func printPlugins(ctx context.Context, root string, store memory.Store, chosen c
 	if err != nil {
 		slog.Debug("plugins: oauth store unavailable", "err", err)
 	}
-	provider := kit.Plugin{Kind: kit.KindProvider, Name: "(none)", Description: "no LLM credentials — " + credentialHint(resolved)}
+	provider := kit.Plugin{Kind: kit.KindProvider, Name: "(none)", Description: "no LLM credentials — " + credentialHint(resolved, root)}
 	if resolved.HasProvider() {
 		provider = kit.Plugin{Kind: kit.KindProvider, Name: resolved.Profile, Description: resolved.DisplayModel()}
 	}

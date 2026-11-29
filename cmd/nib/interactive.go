@@ -25,6 +25,7 @@ import (
 // session is an interactive session's agent and the blocks behind it.
 // Switching an extension replaces the agent and keeps the blocks.
 type session struct {
+	root     string              // the directory the session was started for
 	resolved *llmconfig.Resolved // the model profile; /model changes its model
 	provider llm.Provider
 	switches extension.Switches
@@ -34,7 +35,7 @@ type session struct {
 
 // newSession assembles the blocks for root and an agent on them.
 func newSession(ctx context.Context, root, prompt string, store memory.Store, resolved *llmconfig.Resolved, provider llm.Provider, chosen choices) (*session, error) {
-	s := &session{resolved: resolved, provider: provider, switches: chosen.switches}
+	s := &session{root: root, resolved: resolved, provider: provider, switches: chosen.switches}
 	// A subagent's model follows /model: the profile is read when it starts.
 	chosen.providerFor = providerFor(func() *llmconfig.Resolved { return s.resolved })
 	assembly, err := assemble(ctx, root, prompt, store, chosen)
@@ -179,7 +180,7 @@ func (c *extensionCommand) note(problems []error) {
 			fresh = append(fresh, p)
 		}
 	}
-	printWarnings(fresh)
+	printWarnings(fresh, c.session.root)
 }
 
 // Handle implements [command.HandlerCommand].
@@ -204,7 +205,7 @@ func (c *extensionCommand) Handle(ctx context.Context, sess command.Session, arg
 	if err != nil {
 		return err
 	}
-	printWarnings(s.assembly.Warnings[seen:])
+	printWarnings(s.assembly.Warnings[seen:], s.root)
 	if !changed {
 		s.switches = next
 		sess.Display(fmt.Sprintf("%s is already %s.", name, state))
@@ -374,7 +375,7 @@ func newProvider(root string) (*llmconfig.Resolved, llm.Provider, error) {
 		return nil, nil, setupErr("%v", err)
 	}
 	if !resolved.HasProvider() {
-		return nil, nil, setupErr("no LLM credentials — %s", credentialHint(resolved))
+		return nil, nil, setupErr("no LLM credentials — %s", credentialHint(resolved, root))
 	}
 	provider := resolved.NewProvider()
 	if provider == nil {

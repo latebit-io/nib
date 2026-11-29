@@ -165,11 +165,11 @@ func TestPatch_EdgeCases(t *testing.T) {
 	}
 	defer func() { _ = ft.Close() }() // nothing buffered
 	twice := "*** Begin Patch\n*** Update File: a.go\n-func A() {}\n+func A1() {}\n*** Update File: ./a.go\n-func B() {}\n+func B1() {}\n*** End Patch"
-	if _, err := ft.planPatch(twice); err == nil || !strings.Contains(err.Error(), "twice") {
+	if _, err := ft.planPatch(t.Context(), twice); err == nil || !strings.Contains(err.Error(), "twice") {
 		t.Errorf("one file under two names: %v; want it refused", err)
 	}
 	big := "*** Begin Patch\n*** Add File: small.txt\n+x\n*** Add File: big.txt\n+" + strings.Repeat("y", maxWriteBytes) + "\n*** End Patch"
-	if _, err := ft.planPatch(big); err == nil || !strings.Contains(err.Error(), "write cap") {
+	if _, err := ft.planPatch(t.Context(), big); err == nil || !strings.Contains(err.Error(), "write cap") {
 		t.Errorf("an added file over the cap: %v; want it refused in planning", err)
 	}
 	if _, err := os.Stat(filepath.Join(root, "pkg", "small.txt")); !os.IsNotExist(err) {
@@ -193,7 +193,7 @@ func TestPatch_LinkedNameIsTheSameFile(t *testing.T) {
 	}
 	defer func() { _ = ft.Close() }() // nothing buffered
 	patch := "*** Begin Patch\n*** Update File: f.txt\n-A\n+A1\n*** Update File: alias.txt\n-B\n+B1\n*** End Patch"
-	if _, err := ft.planPatch(patch); err == nil || !strings.Contains(err.Error(), "twice") {
+	if _, err := ft.planPatch(t.Context(), patch); err == nil || !strings.Contains(err.Error(), "twice") {
 		t.Errorf("a link and its target: %v; want them refused as one file", err)
 	}
 }

@@ -226,7 +226,7 @@ type patchArgs struct {
 
 // planPatch works out every file a patch changes, checking all of them
 // before any is written.
-func (t *Tools) planPatch(input string) ([]planned, error) {
+func (t *Tools) planPatch(ctx context.Context, input string) ([]planned, error) {
 	ops, err := parsePatch(input)
 	if err != nil {
 		return nil, err
@@ -256,7 +256,7 @@ func (t *Tools) planPatch(input string) ([]planned, error) {
 		}
 		switch op.kind {
 		case "add":
-			if _, err := t.readFile(op.path); !errors.Is(err, fs.ErrNotExist) {
+			if _, err := t.readFile(ctx, op.path); !errors.Is(err, fs.ErrNotExist) {
 				return nil, fmt.Errorf("%s exists; use *** Update File", op.path)
 			}
 			after := unlines(op.lines)
@@ -265,13 +265,13 @@ func (t *Tools) planPatch(input string) ([]planned, error) {
 			}
 			plan = append(plan, planned{path: op.path, after: after})
 		case "delete":
-			data, err := t.readFile(op.path)
+			data, err := t.readFile(ctx, op.path)
 			if err != nil {
 				return nil, err
 			}
 			plan = append(plan, planned{path: op.path, before: string(data), gone: true})
 		case "update":
-			data, err := t.readFile(op.path)
+			data, err := t.readFile(ctx, op.path)
 			if err != nil {
 				return nil, err
 			}
@@ -286,7 +286,7 @@ func (t *Tools) planPatch(input string) ([]planned, error) {
 				plan = append(plan, planned{path: op.path, before: string(data), after: after})
 				continue
 			}
-			if _, err := t.readFile(op.moveTo); !errors.Is(err, fs.ErrNotExist) {
+			if _, err := t.readFile(ctx, op.moveTo); !errors.Is(err, fs.ErrNotExist) {
 				return nil, fmt.Errorf("%s exists; a move does not replace a file", op.moveTo)
 			}
 			plan = append(plan, planned{path: op.moveTo, from: op.path, before: string(data), after: after})
@@ -296,14 +296,14 @@ func (t *Tools) planPatch(input string) ([]planned, error) {
 }
 
 // patch applies a patch: every file is checked first, then written.
-func (t *Tools) patch(_ context.Context, args patchArgs) (string, error) {
-	plan, err := t.planPatch(args.Input)
+func (t *Tools) patch(ctx context.Context, args patchArgs) (string, error) {
+	plan, err := t.planPatch(ctx, args.Input)
 	if err != nil {
 		return "", err
 	}
 	var done []string
 	for _, p := range plan {
-		if err := t.applyPlanned(p); err != nil {
+		if err := t.applyPlanned(ctx, p); err != nil {
 			if len(done) > 0 {
 				return "", fmt.Errorf("%w (already applied: %s)", err, strings.Join(done, ", "))
 			}
@@ -315,11 +315,11 @@ func (t *Tools) patch(_ context.Context, args patchArgs) (string, error) {
 }
 
 // applyPlanned writes one planned change.
-func (t *Tools) applyPlanned(p planned) error {
+func (t *Tools) applyPlanned(ctx context.Context, p planned) error {
 	if p.gone {
 		return t.remove(p.path)
 	}
-	if err := t.writeFile(p.path, p.after); err != nil {
+	if err := t.writeFile(ctx, p.path, p.after); err != nil {
 		return err
 	}
 	if p.from != "" {
@@ -372,7 +372,7 @@ func (t *Tools) PreviewPatch(args string) string {
 	if err := json.Unmarshal([]byte(args), &a); err != nil {
 		return ""
 	}
-	plan, err := t.planPatch(a.Input)
+	plan, err := t.planPatch(context.Background(), a.Input) // a policy has no context; see PreviewEdit
 	if err != nil {
 		return "(the patch would fail: " + err.Error() + ")"
 	}

@@ -12,6 +12,7 @@ import (
 	"github.com/latebit-io/nib/ai/llm"
 	"github.com/latebit-io/nib/ai/llmconfig"
 	"github.com/latebit-io/nib/kit"
+	"github.com/latebit-io/nib/kit/editor"
 	"github.com/latebit-io/nib/kit/extension"
 	"github.com/latebit-io/nib/kit/extension/code"
 	"github.com/latebit-io/nib/kit/extension/patch"
@@ -30,6 +31,10 @@ type choices struct {
 	session  string // the session's id, for hooks
 	// providerFor builds a subagent's model on the profile in use.
 	providerFor func(model, effort string) (llm.Provider, error)
+	// editor and servers come from an editor hosting the session: its
+	// open files, and the MCP servers it asks the session to use.
+	editor  editor.Files
+	servers []mcp.Server
 }
 
 // providerFor builds providers on the profile current returns, with a
@@ -75,11 +80,15 @@ func assemble(ctx context.Context, root, prompt string, store memory.Store, chos
 	if err != nil {
 		warn("plugin store", err)
 	}
+	discovery := mcpDiscovery(root)
+	// After the person's own list: a name of theirs is not taken over.
+	discovery.User = append(discovery.User, chosen.servers...)
 	a, err := nib.Assemble(ctx, nib.Options{
 		Dir:          root,
 		SystemPrompt: prompt,
 		Store:        store,
-		MCP:          mcpDiscovery(root),
+		Editor:       chosen.editor,
+		MCP:          discovery,
 		MCPTokens:    tokens,
 		A2A:          a2aAgents(),
 		Extensions:   registry,
@@ -100,17 +109,21 @@ func assemble(ctx context.Context, root, prompt string, store memory.Store, chos
 // for approval get the command that gives it.
 func printWarnings(warnings []error, root string) {
 	for _, w := range warnings {
-		if errors.Is(w, mcp.ErrUntrusted) {
-			fmt.Fprintf(os.Stderr, "note: %v; run nib mcp trust %sto allow them\n", w, rootArg(root))
-			continue
-		}
-		if login, ok := errors.AsType[*mcp.LoginRequiredError](w); ok {
-			fmt.Fprintf(os.Stderr, "note: %v; run nib mcp login %s%s\n", w, rootArg(root), shellQuote(login.Server))
-			continue
-		}
-		fmt.Fprintf(os.Stderr, "warning: %v\n", w)
-		slog.Warn("assemble", "err", w)
+		fmt.Fprintln(os.Stderr, warningLine(w, root))
 	}
+}
+
+// warningLine is one warning as the person reads it, with the command
+// that settles it when there is one.
+func warningLine(w error, root string) string {
+	if errors.Is(w, mcp.ErrUntrusted) {
+		return fmt.Sprintf("note: %v; run nib mcp trust %sto allow them", w, rootArg(root))
+	}
+	if login, ok := errors.AsType[*mcp.LoginRequiredError](w); ok {
+		return fmt.Sprintf("note: %v; run nib mcp login %s%s", w, rootArg(root), shellQuote(login.Server))
+	}
+	slog.Warn("assemble", "err", w)
+	return fmt.Sprintf("warning: %v", w)
 }
 
 // configuredSwitches reads the person's extension choices. A file that

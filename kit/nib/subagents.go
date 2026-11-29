@@ -85,6 +85,8 @@ func (a *Assembly) worktree(ctx context.Context, base subagent.Host, name string
 	c := a.child.Load()
 	env := a.env
 	env.Root, env.Dir, env.Permission = tree.Dir, tree.Dir, a.Permission.Overlay()
+	// The editor has the project open, not this copy of it.
+	env.Editor = nil
 	// The same directory inside the worktree, unless git does not track it.
 	if rel, err := filepath.Rel(a.Root, a.env.Dir); err == nil {
 		if info, err := os.Stat(filepath.Join(tree.Dir, rel)); err == nil && info.IsDir() {

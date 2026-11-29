@@ -35,7 +35,7 @@ func Spec() extension.Spec {
 }
 
 func build(_ context.Context, env extension.Env) (extension.Extension, error) {
-	ft, err := files.New(env.Root, env.Dir)
+	ft, err := files.New(env.Root, env.Dir, files.Through(env.Editor))
 	if err != nil {
 		return extension.Extension{}, err
 	}

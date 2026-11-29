@@ -26,8 +26,8 @@ func TestMain(m *testing.M) {
 func fakeServer() {
 	c := newConn(os.Stdin, os.Stdout)
 	done := make(chan struct{})
-	c.onRequest("initialize", func(json.RawMessage) (any, error) {
-		raw, err := c.call(context.Background(), "workspace/configuration", map[string]any{"items": []any{map[string]any{}, map[string]any{}}})
+	c.OnRequest("initialize", func(ctx context.Context, _ json.RawMessage) (any, error) {
+		raw, err := c.Call(ctx, "workspace/configuration", map[string]any{"items": []any{map[string]any{}, map[string]any{}}})
 		var got []any
 		if err != nil || json.Unmarshal(raw, &got) != nil || len(got) != 2 {
 			return nil, errors.New("the client did not answer workspace/configuration")
@@ -54,25 +54,26 @@ func fakeServer() {
 		}
 		first := line(text, 0)
 		at := utf16Units.units(first, len([]rune(first[:strings.Index(first, "x")])))
-		_ = c.notifyServer("textDocument/publishDiagnostics", map[string]any{ // a fake: a failed send fails the test
+		_ = c.Notify("textDocument/publishDiagnostics", map[string]any{ // a fake: a failed send fails the test
 			"uri": p.TextDocument.URI, "version": p.TextDocument.Version,
 			"diagnostics": []any{map[string]any{"range": span{Start: position{0, at}, End: position{0, at + 1}}, "severity": 1, "message": "x is undefined"}},
 		})
 	}
-	c.onNotification("textDocument/didOpen", publish)
-	c.onNotification("textDocument/didChange", publish)
-	c.onRequest("textDocument/definition", func(raw json.RawMessage) (any, error) {
+	c.OnNotification("textDocument/didOpen", publish)
+	c.OnNotification("textDocument/didChange", publish)
+	c.OnRequest("textDocument/definition", func(_ context.Context, raw json.RawMessage) (any, error) {
 		var p positionParams
 		if err := json.Unmarshal(raw, &p); err != nil {
 			return nil, err
 		}
 		return []any{location{URI: p.TextDocument.URI, Range: span{Start: p.Position, End: p.Position}}}, nil
 	})
-	c.onRequest("textDocument/hover", func(json.RawMessage) (any, error) {
+	c.OnRequest("textDocument/hover", func(context.Context, json.RawMessage) (any, error) {
 		return map[string]any{"contents": []any{"plain", map[string]string{"language": "go", "value": "func x()"}}}, nil
 	})
-	c.onRequest("shutdown", func(json.RawMessage) (any, error) { return nil, nil })
-	c.onNotification("exit", func(json.RawMessage) { close(done) })
+	c.OnRequest("shutdown", func(context.Context, json.RawMessage) (any, error) { return nil, nil })
+	c.OnNotification("exit", func(json.RawMessage) { close(done) })
+	c.Start()
 	<-done
 }
 

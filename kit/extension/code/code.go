@@ -57,7 +57,7 @@ func Spec() extension.Spec {
 }
 
 func build(_ context.Context, env extension.Env) (extension.Extension, error) {
-	ft, err := files.New(env.Root, env.Dir)
+	ft, err := files.New(env.Root, env.Dir, files.Through(env.Editor))
 	if err != nil {
 		return extension.Extension{}, err
 	}
@@ -122,7 +122,7 @@ func (c *checker) afterChange(ctx context.Context, call kit.AfterToolCallInput) 
 		if !c.client.Serves(name) && filepath.Ext(name) != ".go" {
 			continue // nothing can say: not worth reading it
 		}
-		path, text, err := c.files.Text(name)
+		path, text, err := c.files.Text(ctx, name)
 		if err != nil {
 			continue // not text, or gone again: nothing to check
 		}

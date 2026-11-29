@@ -21,6 +21,7 @@ import (
 	"github.com/latebit-io/nib/kit/command"
 	"github.com/latebit-io/nib/kit/compact"
 	"github.com/latebit-io/nib/kit/contextfile"
+	"github.com/latebit-io/nib/kit/editor"
 	"github.com/latebit-io/nib/kit/elicit"
 	"github.com/latebit-io/nib/kit/extension"
 	"github.com/latebit-io/nib/kit/internal/toolshell"
@@ -71,6 +72,9 @@ type Options struct {
 	Switches extension.Switches
 	// Limits tunes the run machinery. The zero value is the default.
 	Limits Limits
+	// Editor, when set, has the project's files open: the extensions'
+	// file tools read and write text through it.
+	Editor editor.Files
 }
 
 // Limits switches parts of the run machinery off and sets the budget.
@@ -155,7 +159,7 @@ func Assemble(ctx context.Context, opts Options) (*Assembly, error) {
 	a := &Assembly{
 		Root:       root,
 		Permission: gate,
-		env:        extension.Env{Dir: dir, Root: root, Permission: gate},
+		env:        extension.Env{Dir: dir, Root: root, Permission: gate, Editor: opts.Editor},
 		meter:      meter.New(opts.Limits.TokenBudget),
 		registry:   opts.Extensions,
 		running:    map[string]extension.Extension{},

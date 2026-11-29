@@ -35,14 +35,21 @@ const debugUsage = "Debug logging to <user-cache-dir>/" + brand.ConfigDirName + 
 
 // setupError is a configuration or environment failure: main exits
 // with code 2 for it (vs code 1 for agent runtime errors).
-type setupError struct{ msg string }
+type setupError struct{ err error }
 
 // Error implements error.
-func (e setupError) Error() string { return e.msg }
+func (e setupError) Error() string { return e.err.Error() }
 
-// setupErr formats a [setupError].
+// Unwrap returns what the failure wraps, for code that asks which it is.
+func (e setupError) Unwrap() error { return e.err }
+
+// errNoCredentials is in the chain of the [setupError] for a model
+// profile with no key or sign-in: an editor can offer the sign-in.
+var errNoCredentials = errors.New("no LLM credentials")
+
+// setupErr formats a [setupError], as [fmt.Errorf] does.
 func setupErr(format string, args ...any) error {
-	return setupError{fmt.Sprintf(format, args...)}
+	return setupError{fmt.Errorf(format, args...)}
 }
 
 func main() {
@@ -130,13 +137,15 @@ func parseArgs() config {
 }
 
 func run() error {
-	// Subcommands of their own, before the flags: nib plugin, serve, login, mcp.
+	// Subcommands of their own, before the flags: nib plugin, serve, acp, login, mcp.
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "plugin":
 			return runPlugin(os.Args[2:])
 		case "serve":
 			return runServe(os.Args[2:])
+		case "acp":
+			return runACP(os.Args[2:])
 		case "login":
 			return runLogin(os.Args[2:])
 		case "mcp":

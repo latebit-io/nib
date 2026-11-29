@@ -130,6 +130,8 @@ type AgentToolResult struct {
 	Name string
 	// IsError is true when the tool reported a failure.
 	IsError bool
+	// Output is the text the model is given as the call's result.
+	Output string
 }
 
 // AgentWaiting signals the agent finished its turn and is waiting for user input.

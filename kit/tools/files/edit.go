@@ -18,12 +18,12 @@ type editArgs struct {
 	ReplaceAll bool   `json:"replace_all,omitempty" desc:"Replace every occurrence instead of requiring exactly one."`
 }
 
-func (t *Tools) edit(_ context.Context, args editArgs) (string, error) {
-	c, err := t.planEdit(args)
+func (t *Tools) edit(ctx context.Context, args editArgs) (string, error) {
+	c, err := t.planEdit(ctx, args)
 	if err != nil {
 		return "", err
 	}
-	if err := t.writeFile(args.Path, c.after); err != nil {
+	if err := t.writeFile(ctx, args.Path, c.after); err != nil {
 		return "", err
 	}
 	out := fmt.Sprintf("Replaced %d occurrence(s) in %s.", c.n, args.Path)
@@ -43,14 +43,14 @@ type edited struct {
 // planEdit works out what an edit makes of the file. old_string is
 // looked for as sent, then without read_file's line numbers, then line by
 // line with indentation ignored, when that finds exactly one place.
-func (t *Tools) planEdit(args editArgs) (edited, error) {
+func (t *Tools) planEdit(ctx context.Context, args editArgs) (edited, error) {
 	if args.OldString == "" {
 		return edited{}, errors.New("old_string is empty; to create a file use write_file")
 	}
 	if args.OldString == args.NewString {
 		return edited{}, errors.New("old_string and new_string are the same")
 	}
-	data, err := t.readFile(args.Path)
+	data, err := t.readFile(ctx, args.Path)
 	if err != nil {
 		return edited{}, err
 	}

@@ -554,6 +554,11 @@ func TestSession_PostedWork(t *testing.T) {
 		reason StopReason
 		err    error
 	}
+	prompting := func() bool {
+		h.session.state.Lock()
+		defer h.session.state.Unlock()
+		return h.session.prompting
+	}
 	ask := func(text string) chan answer {
 		answered := make(chan answer, 1)
 		go func() {
@@ -561,6 +566,12 @@ func TestSession_PostedWork(t *testing.T) {
 			err := e.try("session/prompt", promptParams{SessionID: id, Prompt: []ContentBlock{*textBlock(text)}}, &res)
 			answered <- answer{res.StopReason, err}
 		}()
+		// A cancel sent before the session has the prompt would do nothing.
+		for start := time.Now(); !prompting(); time.Sleep(time.Millisecond) {
+			if time.Since(start) > 5*time.Second {
+				t.Fatal("the prompt never reached the session")
+			}
+		}
 		select {
 		case got := <-answered:
 			t.Fatalf("the prompt ended (%+v) while posted work had the session", got)

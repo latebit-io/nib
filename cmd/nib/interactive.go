@@ -200,6 +200,10 @@ func (c *extensionCommand) Handle(ctx context.Context, sess command.Session, arg
 		change = extension.Switches{Disable: []string{name}}
 	}
 	s := c.session
+	isOn := func() bool {
+		return slices.ContainsFunc(s.assembly.Extensions(), func(e nib.ExtensionState) bool { return e.Name == name && e.On })
+	}
+	want, was := state == "on", isOn()
 	next := s.switches.Then(change)
 	seen := len(s.assembly.Warnings)
 	changed, err := s.assembly.Switch(ctx, next)
@@ -207,28 +211,31 @@ func (c *extensionCommand) Handle(ctx context.Context, sess command.Session, arg
 		return err
 	}
 	printWarnings(s.assembly.Warnings[seen:], s.root)
-	if !changed {
-		// Only a start can fail; its warning was printed above.
-		if on := slices.ContainsFunc(s.assembly.Extensions(), func(e nib.ExtensionState) bool { return e.Name == name && e.On }); on != (state == "on") {
-			return fmt.Errorf("%s did not start, so it stays off", name)
+	// Changed can be another extension: a default that failed before can
+	// start now, even when the one asked for does not.
+	if changed {
+		// Checked before anything else changes: a command that clashes with
+		// one the session has must undo the switch, not half apply it.
+		reg, err := c.registry()
+		if err != nil {
+			if _, undoErr := s.assembly.Switch(ctx, s.switches); undoErr != nil {
+				err = errors.Join(err, undoErr)
+			}
+			return fmt.Errorf("%s stays as it was: %w", name, err)
 		}
-		s.switches = next
+		if err := c.replaceAgent(reg); err != nil {
+			return err
+		}
+	}
+	if isOn() != want {
+		// Only a start can fail; its warning was printed above.
+		return fmt.Errorf("%s did not start, so it stays off", name)
+	}
+	s.switches = next
+	if was == want {
 		sess.Display(fmt.Sprintf("%s is already %s.", name, state))
 		return nil
 	}
-	// Checked before anything else changes: a command that clashes with
-	// one the session has must undo the switch, not half apply it.
-	reg, err := c.registry()
-	if err != nil {
-		if _, undoErr := s.assembly.Switch(ctx, s.switches); undoErr != nil {
-			err = errors.Join(err, undoErr)
-		}
-		return fmt.Errorf("%s stays as it was: %w", name, err)
-	}
-	if err := c.replaceAgent(reg); err != nil {
-		return err
-	}
-	s.switches = next
 	sess.Display(fmt.Sprintf("%s is now %s. The conversation continues.", name, state))
 	return nil
 }

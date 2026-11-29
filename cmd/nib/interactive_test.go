@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -233,7 +235,7 @@ func (n noted) Handle(_ context.Context, sess command.Session, _ string) error {
 
 // TestExtensionCommand_CommandsFollowTheSwitch: an extension's commands
 // come and go with it; one whose commands clash, or are not built in,
-// is not switched on at all.
+// is not switched on at all. A default that starts late brings its own.
 func TestExtensionCommand_CommandsFollowTheSwitch(t *testing.T) {
 	isolate(t)
 	ext := func(name string, cmd noted) extension.Spec {
@@ -242,10 +244,20 @@ func TestExtensionCommand_CommandsFollowTheSwitch(t *testing.T) {
 				return extension.Extension{Toolset: kit.Toolset{Commands: []command.Command{cmd}}}, nil
 			}}
 	}
+	var ready atomic.Bool
+	late := ext("late", noted{name: "flake"})
+	start := late.New
+	late.Default, late.New = true, func(ctx context.Context, env extension.Env) (extension.Extension, error) {
+		if !ready.Load() {
+			return extension.Extension{}, errors.New("not ready")
+		}
+		return start(ctx, env)
+	}
 	registry, err := extension.NewRegistry(
 		ext("good", noted{name: "scan"}),
 		ext("clash", noted{name: "leave", aliases: []string{"exit"}}),
 		ext("loaded", noted{name: "tidy", kind: command.SourceProject}),
+		late,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -271,12 +283,15 @@ func TestExtensionCommand_CommandsFollowTheSwitch(t *testing.T) {
 	tm.say("/scan", "ran scan")
 	tm.say("/extension off good", "good is now off")
 	tm.say("/scan", "error:")
+	tm.say("/flake", "error:")
+	ready.Store(true)
 	tm.say("/extension on loaded", "loaded did not start")
 	tm.say("/tidy", "error:")
+	tm.say("/flake", "ran flake")
 	tm.quit()
 	for _, e := range s.assembly.Extensions() {
-		if e.On {
-			t.Errorf("extension %s is on at the end, want every one off", e.Name)
+		if e.On != (e.Name == "late") {
+			t.Errorf("extension %s on = %v at the end, want only late on", e.Name, e.On)
 		}
 	}
 }

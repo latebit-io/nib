@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -207,6 +208,10 @@ func (c *extensionCommand) Handle(ctx context.Context, sess command.Session, arg
 	}
 	printWarnings(s.assembly.Warnings[seen:], s.root)
 	if !changed {
+		// Only a start can fail; its warning was printed above.
+		if on := slices.ContainsFunc(s.assembly.Extensions(), func(e nib.ExtensionState) bool { return e.Name == name && e.On }); on != (state == "on") {
+			return fmt.Errorf("%s did not start, so it stays off", name)
+		}
 		s.switches = next
 		sess.Display(fmt.Sprintf("%s is already %s.", name, state))
 		return nil

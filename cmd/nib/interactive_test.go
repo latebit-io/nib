@@ -216,11 +216,13 @@ func TestCancelOn(t *testing.T) {
 type noted struct {
 	name    string
 	aliases []string
+	kind    command.SourceKind // zero: built in
 }
 
 func (n noted) Definition() command.Definition {
 	def := builtin(n.name, "A test command.")
 	def.Aliases = n.aliases
+	def.Source.Kind = n.kind
 	return def
 }
 
@@ -230,7 +232,7 @@ func (n noted) Handle(_ context.Context, sess command.Session, _ string) error {
 }
 
 // TestExtensionCommand_CommandsFollowTheSwitch: an extension's commands
-// come and go with it, and one whose commands clash with the session's
+// come and go with it; one whose commands clash, or are not built in,
 // is not switched on at all.
 func TestExtensionCommand_CommandsFollowTheSwitch(t *testing.T) {
 	isolate(t)
@@ -243,6 +245,7 @@ func TestExtensionCommand_CommandsFollowTheSwitch(t *testing.T) {
 	registry, err := extension.NewRegistry(
 		ext("good", noted{name: "scan"}),
 		ext("clash", noted{name: "leave", aliases: []string{"exit"}}),
+		ext("loaded", noted{name: "tidy", kind: command.SourceProject}),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -268,9 +271,13 @@ func TestExtensionCommand_CommandsFollowTheSwitch(t *testing.T) {
 	tm.say("/scan", "ran scan")
 	tm.say("/extension off good", "good is now off")
 	tm.say("/scan", "error:")
+	tm.say("/extension on loaded", "loaded did not start")
+	tm.say("/tidy", "error:")
 	tm.quit()
-	if got := s.assembly.Extensions(); got[0].On || got[1].On {
-		t.Errorf("extensions at the end = %+v, want both off", got)
+	for _, e := range s.assembly.Extensions() {
+		if e.On {
+			t.Errorf("extension %s is on at the end, want every one off", e.Name)
+		}
 	}
 }
 

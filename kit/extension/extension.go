@@ -17,7 +17,9 @@ import (
 // Extension is one switched-on unit of a session, as its factory
 // built it. The name and description live on its [Spec].
 type Extension struct {
-	// Toolset is its tools, hooks and slash commands.
+	// Toolset is its tools, hooks and slash commands. A command whose
+	// kind is not [github.com/latebit-io/nib/kit/command.SourceBuiltin]
+	// stops it starting.
 	Toolset kit.Toolset
 	// Prompt is added to the system prompt. Empty adds nothing.
 	Prompt string

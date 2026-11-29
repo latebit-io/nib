@@ -101,11 +101,11 @@ func assemble(ctx context.Context, root, prompt string, store memory.Store, chos
 func printWarnings(warnings []error) {
 	for _, w := range warnings {
 		if errors.Is(w, mcp.ErrUntrusted) {
-			fmt.Fprintf(os.Stderr, "note: %v; run nib --trust-mcp to allow them\n", w)
+			fmt.Fprintf(os.Stderr, "note: %v; run nib mcp trust to allow them\n", w)
 			continue
 		}
 		if login, ok := errors.AsType[*mcp.LoginRequiredError](w); ok {
-			fmt.Fprintf(os.Stderr, "note: %v; run nib --mcp-login %s\n", w, login.Server)
+			fmt.Fprintf(os.Stderr, "note: %v; run nib mcp login %s\n", w, login.Server)
 			continue
 		}
 		fmt.Fprintf(os.Stderr, "warning: %v\n", w)

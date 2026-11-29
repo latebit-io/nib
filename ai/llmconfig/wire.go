@@ -9,14 +9,9 @@ import (
 	"github.com/latebit-io/nib/ai/oauth"
 )
 
-// WireOAuth attaches an OAuth authenticator to a resolved profile when
-// the profile uses subscription-based auth and the store holds a valid or
-// refreshable token for the provider. Returns true if Auth was set.
-//
-// This is the canonical OAuth-attach for any binary that resolves an
-// LLM profile. Each binary owns its own store creation (default path or
-// otherwise) and passes the store in. Centralizing here means one
-// switch on [oauth.ProviderID]; new OAuth providers add a single case.
+// WireOAuth attaches an OAuth authenticator to an OAuth profile whose
+// provider has a usable token in store, and reports whether it did. A
+// new provider adds a case here and one in [oauth.Login].
 func WireOAuth(resolved *Resolved, store *oauth.Store) bool {
 	if resolved == nil || store == nil || resolved.OAuthProvider == "" {
 		return false

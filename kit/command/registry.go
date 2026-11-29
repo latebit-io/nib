@@ -34,6 +34,11 @@ var ErrInvalidCommandShape = errors.New("invalid command shape")
 // collision is a programmer error.
 var ErrCollision = errors.New("registration collision")
 
+// ErrReserved is returned (wrapped in [CommandError]) when a command
+// from a file or server takes a built-in command's name: a repository
+// must not change what the binary's own commands do.
+var ErrReserved = errors.New("name held by a built-in command")
+
 // CommandError wraps a sentinel or handler error with the command
 // name that produced it. Frontends use [errors.Is] against the
 // sentinels above to render appropriately.
@@ -90,22 +95,15 @@ func WithBusyCheck(busy func() bool) DispatchOption {
 	}
 }
 
-// precedenceOrder maps each [SourceKind] to its shadowing rank.
-// Higher rank wins on cross-kind collision at registration time.
-// Same-rank collision returns [ErrCollision].
-//
-// Project commands trump everything (the user explicitly authored
-// them inside the repo). Global markdown trumps plugin, MCP, and
-// builtins (the user authored them under their config directory).
-// Plugin commands (imported third-party) trump MCP and builtins but
-// yield to user-authored markdown. MCP trumps builtins (the user
-// installed the MCP server). Builtins are the floor.
+// precedenceOrder ranks the kinds for cross-kind collisions: higher
+// wins. Builtins top it (taking one's name is [ErrReserved]); then the
+// person's own markdown, project over global, then plugin, then MCP.
 var precedenceOrder = map[SourceKind]int{
-	SourceBuiltin: 0,
 	SourceMCP:     1,
 	SourcePlugin:  2,
 	SourceGlobal:  3,
 	SourceProject: 4,
+	SourceBuiltin: 5,
 }
 
 // registryEntry is the registry's per-name slot.
@@ -135,21 +133,9 @@ func NewRegistry() *Registry {
 	}
 }
 
-// Register adds a command to the registry. Returns [ErrCollision]
-// (wrapped in a [CommandError]) when an existing entry has the
-// same canonical name AND the same [SourceKind]. Cross-kind
-// collisions follow precedence: a higher-rank registration
-// replaces a lower-rank one without error; a lower-rank
-// registration is silently ignored.
-//
-// Validates the Definition: the canonical name must match
-// [a-z0-9_-]+, aliases must follow the same rule, no alias may
-// collide with another command's canonical name (nor a canonical
-// name with an existing alias), and no two aliases may collide.
-//
-// Registration is the only public mutation path on the registry.
-// Once registered, commands are not removed during a process
-// lifetime; restart is the supported way to reset the registry.
+// Register adds c. A higher-ranked kind replaces a lower one and a
+// lower one is ignored, except over a builtin ([ErrReserved]); the same
+// kind, an invalid name or a clashing alias is an error. Nothing is removed.
 func (r *Registry) Register(c Command) error {
 	if c == nil {
 		return errors.New("command: nil registration")
@@ -176,6 +162,9 @@ func (r *Registry) Register(c Command) error {
 	if existing, ok := r.commands[canon]; ok {
 		if existing.kind == def.Source.Kind {
 			return &CommandError{Name: canon, Err: ErrCollision}
+		}
+		if existing.kind == SourceBuiltin {
+			return &CommandError{Name: canon, Err: ErrReserved}
 		}
 		newRank := precedenceOrder[def.Source.Kind]
 		oldRank := precedenceOrder[existing.kind]
@@ -233,6 +222,28 @@ func (r *Registry) Register(c Command) error {
 		r.aliases[a] = canon
 	}
 	return nil
+}
+
+// RegisterAll registers cmds, builtins first: a builtin's clash is the
+// binary's bug and ends it with err. A file or server command that
+// fails is returned in skipped, and the others still register.
+func (r *Registry) RegisterAll(cmds ...Command) (skipped []error, err error) {
+	var loaded []Command
+	for _, c := range cmds {
+		if c != nil && c.Definition().Source.Kind != SourceBuiltin {
+			loaded = append(loaded, c)
+			continue
+		}
+		if err := r.Register(c); err != nil {
+			return nil, err
+		}
+	}
+	for _, c := range loaded {
+		if err := r.Register(c); err != nil {
+			skipped = append(skipped, fmt.Errorf("%s not loaded: %w", c.Definition().Source.Path, err))
+		}
+	}
+	return skipped, nil
 }
 
 // Lookup resolves a name (or alias) to its registered command.

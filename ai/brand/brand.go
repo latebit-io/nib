@@ -45,12 +45,8 @@ const (
 	EnvKeyToolOutputCapDisabled = EnvPrefix + "TOOL_OUTPUT_CAP_DISABLED"
 
 	// EnvKeyBashApproval overrides the per-command bash approval default
-	// (see [BashApprovalEnabled]): every bash command is proposed to the
-	// frontend (AgentCommandProposed) and blocks until approved or
-	// rejected. Interactive sessions default ON now that the TUI surface
-	// ships; "0", "false", or "off" is the kill switch restoring
-	// guard-only behaviour, any other non-empty value forces it on
-	// (e.g. to opt a headless run into the per-command status trace).
+	// (see [BashApprovalEnabled]): when on, each bash command waits for
+	// the frontend's approval.
 	EnvKeyBashApproval = EnvPrefix + "BASH_APPROVAL"
 
 	// EnvKeyTaskTokenBudget sets the per-task token budget cap (see
@@ -97,13 +93,9 @@ const (
 	MCPServerName = Name
 )
 
-// BashApprovalEnabled reports whether per-command bash approval is
-// armed, combining [EnvKeyBashApproval] with the binary's default.
-// Unset or empty defers to defaultOn; "0", "false", or "off"
-// (case-insensitive) disables; any other value enables. Interactive
-// binaries pass defaultOn=true (the TUI ships the approval surface);
-// headless binaries pass false (their runner auto-approves, so arming
-// only adds a per-command status trace).
+// BashApprovalEnabled reports whether per-command bash approval is armed:
+// [EnvKeyBashApproval] unset defers to defaultOn, "0", "false" or "off"
+// (any case) disables, any other value enables.
 func BashApprovalEnabled(defaultOn bool) bool {
 	v := strings.TrimSpace(os.Getenv(EnvKeyBashApproval))
 	if v == "" {

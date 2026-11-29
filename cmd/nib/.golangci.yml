@@ -1,7 +1,7 @@
 version: "2"
 
 # nib is the base agent and proves the kit boundary. It must build using only kit/, ai/,
-# and stdlib — never coding/, engine/, or tui/. If a kit consumer needs
+# and stdlib — never coding/ or engine/. If a kit consumer needs
 # anything from those packages, the kit boundary has a leak: extend kit
 # rather than reach across.
 linters:
@@ -17,5 +17,3 @@ linters:
               desc: nib proves the kit boundary; it must not depend on coding/. If coding has something kit needs, promote it to kit.
             - pkg: github.com/latebit-io/nib/engine
               desc: nib must not depend on engine/. Engine is the editor module; its presence here means the kit boundary leaked.
-            - pkg: github.com/latebit-io/nib/tui
-              desc: nib is a CLI; tui/ has no place here.

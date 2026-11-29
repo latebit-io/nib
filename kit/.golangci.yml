@@ -8,13 +8,11 @@ linters:
     depguard:
       rules:
         # Whole-module backstop: kit is the public library layer below
-        # coding/tui/cmd and beside engine. Nothing downstream, ever.
+        # coding/cmd and beside engine. Nothing downstream, ever.
         kit-no-downstream:
           deny:
             - pkg: "github.com/latebit-io/nib/coding"
               desc: "kit must not import coding — coding depends on kit, not the reverse"
-            - pkg: "github.com/latebit-io/nib/tui"
-              desc: "kit must not import tui — frontends are downstream"
             - pkg: "github.com/latebit-io/nib/engine"
               desc: "kit must not import engine — kit carries no editor dependency (kit/tools/search takes a SearchFunc for this reason)"
             - pkg: "github.com/latebit-io/nib/cmd"

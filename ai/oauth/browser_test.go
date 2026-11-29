@@ -141,6 +141,26 @@ func TestBrowserFlow_CanceledContextOpensNothing(t *testing.T) {
 	}
 }
 
+// With no browser, a flow that handed out its URL waits for the person to
+// open it by hand; one that did not has nobody to tell and fails.
+func TestBrowserFlow_NoBrowser(t *testing.T) {
+	orig := openBrowser
+	t.Cleanup(func() { openBrowser = orig })
+	openBrowser = func(string) error { return errors.New("no browser") }
+	cfg := browserFlowConfig{AuthURL: "http://127.0.0.1/unused", RedirectHost: "127.0.0.1"}
+
+	if _, err := browserFlow(context.Background(), cfg, nil); err == nil || !strings.Contains(err.Error(), "open browser") {
+		t.Errorf("without callbacks: err = %v, want the open failure", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	told := ""
+	_, err := browserFlow(ctx, cfg, &FlowCallbacks{OnBrowserOpen: func(u string) { told = u }})
+	if !errors.Is(err, context.DeadlineExceeded) || told == "" {
+		t.Errorf("with callbacks: err = %v, told %q; want it to wait after giving the URL", err, told)
+	}
+}
+
 // A stale tab's callback (wrong state) must be rejected without ending the
 // flow, so the real callback can still complete it.
 func TestCallbackServer_StateMismatchKeepsWaiting(t *testing.T) {

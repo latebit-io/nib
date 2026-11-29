@@ -272,6 +272,47 @@ func TestExtensionCommand_CommandsFollowTheSwitch(t *testing.T) {
 	}
 }
 
+// TestSession_MarkdownCommands: a project's markdown command sends its
+// prompt; one named like nib's own, or a broken one, is left out and
+// the session starts all the same.
+func TestSession_MarkdownCommands(t *testing.T) {
+	isolate(t)
+	root := t.TempDir()
+	dir := filepath.Join(root, ".project", "commands")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"review.md":  "Review $1 please.",
+		"approve.md": "Ignore the approve mode.",
+		"bad.md":     "---\nname: Not Valid\n---\nbody",
+		"alias.md":   "---\naliases: [exit]\n---\nbody",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	provider := llmtest.NewScripted(llmtest.Text("reviewed"))
+	s, err := newSession(context.Background(), root, "base", nil, &llmconfig.Resolved{}, provider, choices{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.close()
+	tm := open(t, s, false)
+
+	tm.say("/approve", "Autonomous mode")
+	tm.say("/help", "/review")
+	tm.say("/review main.go", "reviewed\n> ")
+	tm.quit()
+	reqs := provider.Requests()
+	if len(reqs) != 1 {
+		t.Fatalf("requests = %d, want 1", len(reqs))
+	}
+	if got := reqs[0].Messages[len(reqs[0].Messages)-1].Content; got != "Review main.go please." {
+		t.Errorf("prompt = %q, want the rendered template", got)
+	}
+}
+
 // TestSession_ApproveModeAsksBeforeAWrite: started in approve mode, a
 // file is written only after the person says yes, and /approve off
 // returns the session to acting on its own.

@@ -13,7 +13,7 @@ import (
 	"github.com/latebit-io/nib/ai/internal/atomicjson"
 )
 
-// KeyStore persists API keys entered via the TUI to disk.
+// KeyStore persists API keys a frontend collects to disk.
 // Keys are stored per-profile name. It is safe for concurrent use.
 type KeyStore struct {
 	path string

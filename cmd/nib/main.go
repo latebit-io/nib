@@ -32,13 +32,16 @@ var systemPromptTemplate string
 // debugUsage is the --debug flag's help, for nib and nib serve alike.
 const debugUsage = "Debug logging to <user-cache-dir>/" + brand.ConfigDirName + "/nib-debug.log"
 
-// errSetup wraps configuration / environment failures so main can exit
-// with code 2 (vs code 1 for agent runtime errors).
-var errSetup = errors.New("setup")
+// setupError is a configuration or environment failure: main exits
+// with code 2 for it (vs code 1 for agent runtime errors).
+type setupError struct{ msg string }
 
-// setupErr wraps err with the [errSetup] sentinel so main exits 2.
+// Error implements error.
+func (e setupError) Error() string { return e.msg }
+
+// setupErr formats a [setupError].
 func setupErr(format string, args ...any) error {
-	return fmt.Errorf("%s: %w", fmt.Sprintf(format, args...), errSetup)
+	return setupError{fmt.Sprintf(format, args...)}
 }
 
 func main() {
@@ -47,7 +50,7 @@ func main() {
 		return
 	}
 	fmt.Fprintf(os.Stderr, "error: %v\n", err)
-	if errors.Is(err, errSetup) {
+	if _, ok := errors.AsType[setupError](err); ok {
 		os.Exit(2)
 	}
 	os.Exit(1)
@@ -55,24 +58,22 @@ func main() {
 
 // config holds parsed command-line arguments.
 type config struct {
-	message  string
-	root     string
-	list     bool
-	show     string
-	plugins  bool
-	trustMCP bool
-	mcpLogin string
-	with     string
-	without  string
-	approve  bool
-	budget   int
-	debug    bool
+	message string
+	root    string
+	list    bool
+	show    string
+	plugins bool
+	with    string
+	without string
+	approve bool
+	budget  int
+	debug   bool
 }
 
 // interactive reports whether no flag asked for anything else: the
 // default is a session in the terminal.
 func (c config) interactive() bool {
-	return c.message == "" && !c.list && c.show == "" && !c.plugins && !c.trustMCP && c.mcpLogin == ""
+	return c.message == "" && !c.list && c.show == "" && !c.plugins
 }
 
 // choices merges configuration, environment and flags; the later one
@@ -122,20 +123,24 @@ func parseArgs() config {
 	flag.StringVar(&c.without, "without", "", "Extensions to switch off for this run, comma-separated")
 	flag.BoolVar(&c.approve, "approve", false, "Start the session in approve mode: ask before each command and file change")
 	flag.IntVar(&c.budget, "budget", 0, "End the session's runs once this many tokens are used (default: "+brand.EnvKeyTaskTokenBudget+", else none)")
-	flag.BoolVar(&c.trustMCP, "trust-mcp", false, "Allow the MCP servers this project's .mcp.json names, and exit")
-	flag.StringVar(&c.mcpLogin, "mcp-login", "", "Sign in to the named HTTP MCP server in the browser, keep the sign-in, and exit")
 	flag.BoolVar(&c.debug, "debug", false, debugUsage)
 	flag.Parse()
 	return c
 }
 
 func run() error {
-	// Subcommands of their own, before the flags: nib plugin, nib serve.
-	if len(os.Args) > 1 && os.Args[1] == "plugin" {
-		return runPlugin(os.Args[2:])
-	}
-	if len(os.Args) > 1 && os.Args[1] == "serve" {
-		return runServe(os.Args[2:])
+	// Subcommands of their own, before the flags: nib plugin, serve, login, mcp.
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "plugin":
+			return runPlugin(os.Args[2:])
+		case "serve":
+			return runServe(os.Args[2:])
+		case "login":
+			return runLogin(os.Args[2:])
+		case "mcp":
+			return runMCP(os.Args[2:])
+		}
 	}
 	cfg := parseArgs()
 
@@ -144,14 +149,6 @@ func run() error {
 	root, err := resolveRoot(cfg.root)
 	if err != nil {
 		return setupErr("resolve root: %v", err)
-	}
-
-	// Needs no memory store and no model: do it before either starts.
-	if cfg.trustMCP {
-		return trustMCP(root)
-	}
-	if cfg.mcpLogin != "" {
-		return mcpLogin(root, cfg.mcpLogin)
 	}
 
 	// An interactive session takes Ctrl-C itself: it stops a run
@@ -286,10 +283,30 @@ func resolveRoot(override string) (string, error) {
 	return os.Getwd()
 }
 
+// parseRooted parses a subcommand's --root and --debug, sets up the
+// logging, and returns the root and the arguments after the flags.
+func parseRooted(name, usage string, args []string) (root string, rest []string, err error) {
+	flags := flag.NewFlagSet(name, flag.ContinueOnError)
+	rootFlag := flags.String("root", "", "Working directory whose project is read (default: cwd)")
+	debugLog := flags.Bool("debug", false, debugUsage)
+	flags.Usage = func() { fmt.Fprintln(os.Stderr, usage); flags.PrintDefaults() }
+	if err := flags.Parse(args); err != nil {
+		return "", nil, setupErr("%v", err)
+	}
+	setupLogging(*debugLog)
+	if root, err = resolveRoot(*rootFlag); err != nil {
+		return "", nil, setupErr("resolve root: %v", err)
+	}
+	return root, flags.Args(), nil
+}
+
 // credentialHint produces a "set X or configure Y" message tailored to
 // the resolved profile so users see the actual env var name when one is
 // configured, not just the LLM_API_KEY default.
 func credentialHint(r *llmconfig.Resolved) string {
+	if r != nil && r.OAuthProvider != "" {
+		return "run nib login " + r.Profile
+	}
 	cfgPath := llmconfig.GlobalConfigPath()
 	if cfgPath == "" {
 		cfgPath = "<user-config-dir>/" + brand.ConfigDirName + "/llm.json"

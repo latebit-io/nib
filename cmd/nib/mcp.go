@@ -14,6 +14,30 @@ import (
 	"github.com/latebit-io/nib/kit/nib"
 )
 
+// mcpUsage is `nib mcp`'s help.
+const mcpUsage = `usage: nib mcp trust [--root <path>]          allow the MCP servers this project's .mcp.json names
+       nib mcp login [--root <path>] <server>  sign in to an HTTP MCP server in the browser and keep the sign-in`
+
+// runMCP is `nib mcp`: trust approves the project's server list, login
+// signs in to one HTTP server. Neither needs the memory store or a model.
+func runMCP(args []string) error {
+	if len(args) == 0 {
+		return setupErr("%s", mcpUsage)
+	}
+	verb := args[0]
+	root, rest, err := parseRooted("mcp "+verb, mcpUsage, args[1:])
+	if err != nil {
+		return err
+	}
+	switch {
+	case verb == "trust" && len(rest) == 0:
+		return trustMCP(root)
+	case verb == "login" && len(rest) == 1:
+		return mcpLogin(root, rest[0])
+	}
+	return setupErr("%s", mcpUsage)
+}
+
 // trustStore opens the store of approved project server lists.
 func trustStore() (*mcp.TrustStore, error) {
 	path, err := mcp.DefaultTrustPath()

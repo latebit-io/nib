@@ -1,6 +1,6 @@
 # nib
 
-`nib` is the base agent: the default assembly of `kit/` blocks (memory, skills, `AGENTS.md`, MCP, A2A, extensions), put together by `kit/nib`. It is built entirely on `kit/`, `ai/`, and stdlib (MCP and A2A through their official Go SDKs inside `kit/mcp` and `kit/a2a`), with no `coding/`, `engine/`, or `tui/`. The depguard rule in `.golangci.yml` enforces that boundary.
+`nib` is the base agent: the default assembly of `kit/` blocks (memory, skills, `AGENTS.md`, MCP, A2A, extensions), put together by `kit/nib`. It is built entirely on `kit/`, `ai/`, and stdlib (MCP and A2A through their official Go SDKs inside `kit/mcp` and `kit/a2a`), with no `coding/` or `engine/`. The depguard rule in `.golangci.yml` enforces that boundary.
 
 If a kit consumer needs anything `coding/` provides, the kit boundary has a leak — fix kit, don't reach across.
 
@@ -12,14 +12,17 @@ nib -m "<message>"      # run once on the given prompt
 nib --list              # print the session index
 nib --show <id>         # print a specific session's memory page
 nib --plugins           # print the manifest (provider, store, context files, extensions, tools, MCP servers, A2A agents) and exit
-nib --trust-mcp         # allow the MCP servers this project's .mcp.json names, and exit
-nib --mcp-login <name>  # sign in to an HTTP MCP server in the browser, keep the sign-in, and exit
 nib --approve           # start a session that asks before each command and file change
 nib plugin list         # installed plugins; also install <source>, remove, enable, disable, trust, untrust <id>
 nib serve               # serve this project's nib as an A2A agent on 127.0.0.1:8765 (--addr to change)
+nib login <profile>     # sign in to a model profile's provider (chatgpt, copilot) and keep the sign-in
+nib mcp trust           # allow the MCP servers this project's .mcp.json names
+nib mcp login <name>    # sign in to an HTTP MCP server in the browser and keep the sign-in
 ```
 
 In a session, a line goes to the agent and its answer streams back, with one line per tool call. Ctrl-C stops a run, or leaves when nothing is running. A line typed while the agent works is queued as a follow-up. `/help` lists the commands: `/clear`, `/quit`, `/extension`, `/approve`, `/model`, `/usage` and `/compact` (send older tool output as one line each from the next request, to free context).
+
+Markdown slash commands are prompt templates: a file in `.project/commands`, `<user-config-dir>/nib/commands` or an enabled plugin becomes `/<name>`, its body sent as your message with `$1`, `$2` and `$@` (or `$ARGUMENTS`) replaced by the arguments. Frontmatter may set `name`, `description` and `aliases`. On a clash the project's wins, then yours, then a plugin's, then an MCP prompt; none replaces one of nib's own commands, and a session names each command it leaves out.
 
 nib acts without asking by default; the shell still refuses in-place edits and destructive commands. In approve mode (`--approve`, or `/approve on` in a session) it asks before every call that may change something: shell commands, file changes, memory writes, skills and MCP tools. Reads are not asked about. A file change is shown as a diff under the question. Answer `y`, `a` (always, for the rest of the session) or `n`. A risky shell command runs only when you approve that call. The commands a skill runs when it loads (its `` !`command` `` lines) go through the same shell, so they are refused, asked about and hooked like any other; without the `workspace` extension they do not run.
 
@@ -27,7 +30,7 @@ Long sessions are kept in bounds automatically. Tool output is sent whole once, 
 
 `AGENTS.md` (or `CLAUDE.md`) files from the repository root down to the working directory are added to the system prompt as reference data, nearest last.
 
-MCP servers come from `NIB_MCP` (`name=command args` or `name=https://endpoint`, separated by `;`) and from the project's `.mcp.json`. In `.mcp.json`, `command` is the program, taken whole, and `args` are its arguments; an HTTP server has `url` (and optionally `"type": "http"`, `headers`, and `oauth.clientId` for a client registered ahead of time). Use https for an HTTP endpoint; plain http is allowed, since a service mesh or a TLS proxy may secure it, and a session warns at start when headers would go over it to another network, whether or not the server then starts. An OAuth sign-in needs https unless the server is on this machine: its token is never sent over plain http to another machine. The deprecated HTTP+SSE transport (`"type": "sse"`) is refused. Header values may use `${NAME}` from the environment, except in a project's file. A project's servers start only after `--trust-mcp`, and again after the file changes.
+MCP servers come from `NIB_MCP` (`name=command args` or `name=https://endpoint`, separated by `;`) and from the project's `.mcp.json`. In `.mcp.json`, `command` is the program, taken whole, and `args` are its arguments; an HTTP server has `url` (and optionally `"type": "http"`, `headers`, and `oauth.clientId` for a client registered ahead of time). Use https for an HTTP endpoint; plain http is allowed, since a service mesh or a TLS proxy may secure it, and a session warns at start when headers would go over it to another network, whether or not the server then starts. An OAuth sign-in needs https unless the server is on this machine: its token is never sent over plain http to another machine. The deprecated HTTP+SSE transport (`"type": "sse"`) is refused. Header values may use `${NAME}` from the environment, except in a project's file. A project's servers start only after `nib mcp trust`, and again after the file changes.
 
 nib speaks MCP revision 2026-07-28 and falls back to 2024-11-05 through 2025-11-25 for older servers. A server's tools are named `mcp__<server>__<tool>`; its prompts are slash commands of the same form (`/mcp__<server>__<prompt> args`, the last argument taking the rest of the line); its resources are reached through `list_mcp_resources` and `read_mcp_resource`; its instructions join the system prompt. When a server's tools or prompts change, the session picks them up after the current step. A server that asks you something mid-call (elicitation) is answered in the session: a form field by field with a review before it is sent, or a page to open in the browser after a yes; without a session (`-m`) the question is dismissed.
 
@@ -37,7 +40,7 @@ Hooks follow Claude Code's protocol: `PreToolUse` and `PostToolUse` around each 
 
 Subagents are agent definitions (Markdown with `name`, `description`, `tools`, `model`, `maxTurns` frontmatter) in `.project/agents`, `<user-config-dir>/nib/agents`, or a trusted plugin. Each becomes a tool `agent_<name>`; the model gives it a task, and a separate agent does it with the session's tools (narrowed by `tools`, which may scope the shell, like `Bash(git *)`) and the session's approvals, budget and hooks, and returns its answer. A skill marked `context: fork` runs the same way, as `skill_<name>`. A definition with `isolation: worktree` runs in a git worktree of its own, on a new branch, made from the last commit in `<user-cache-dir>/nib/worktrees`: when it changed nothing there the worktree and branch are removed, and otherwise the answer says where they are, for you to review and merge.
 
-An HTTP server that needs OAuth is signed in to once with `nib --mcp-login <name>`. The sign-in is kept in `<user-config-dir>/nib/mcp-auth.json` (readable only by you) and refreshed by later sessions; a session never opens a browser itself, and a server whose sign-in is missing or expired is reported with the command to run.
+An HTTP server that needs OAuth is signed in to once with `nib mcp login <name>`. The sign-in is kept in `<user-config-dir>/nib/mcp-auth.json` (readable only by you) and refreshed by later sessions; a session never opens a browser itself, and a server whose sign-in is missing or expired is reported with the command to run.
 
 Other agents are reached over A2A (Agent2Agent v1.0). List them in `<user-config-dir>/nib/a2a.json` or `NIB_A2A`, in the same JSON: `{"agents": {"<name>": {"url": "https://agent.example/", "headers": {"Authorization": "Bearer ${TOKEN}"}}}}`; the variable wins on a name both define. `url` is where the agent card is (its well-known path is added when the URL has none). Use https; plain http is allowed, and a session warns at start when headers would go over it to another network, whether or not the agent then connects. Header values may use `${NAME}` from the environment and go only to that agent's origin. Each agent becomes a tool `a2a__<name>` that sends a message and returns the answer. The answer names its conversation, and the task when the agent asks for more; passing them back continues it, so the session's agent and its subagents never share one by accident. A call waits at most 30 minutes for an answer, and responses over 8 MiB are refused. A repository cannot add agents: the list is yours alone.
 
@@ -74,9 +77,11 @@ Resolved via `ai/llmconfig`:
 3. `<root>/.project/llm.json` (project-local)
 4. Env vars (`LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL`, or profile-specific keys)
 
+A profile with `oauth_provider` (the built-in `chatgpt` and `copilot`) signs in instead of taking a key: `nib login <profile>` runs the provider's sign-in (ChatGPT in the browser, Copilot with a code to enter on GitHub) and keeps the token in `<user-config-dir>/nib/auth.json` for later sessions, which refresh it. A key saved by an earlier nib-code in `keys.json` is used when the environment has none.
+
 A profile's `api` names the wire format: `chat` (OpenAI-compatible chat completions), `messages` (Anthropic) or `responses` (Open Responses, `<base_url>/responses`). Without it, an `anthropic.com` base URL speaks `messages` and anything else `chat`.
 
-Same `llm.json` as `nib-code` and `nib-agent` — one global config across all three binaries.
+Same `llm.json` as `nib-agent` — one global config across both binaries.
 
 ## Exit codes
 

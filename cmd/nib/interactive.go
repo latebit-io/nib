@@ -136,6 +136,7 @@ func runInteractive(ctx, startCtx context.Context, started func(), root string, 
 type extensionCommand struct {
 	session *session
 	repl    *repl.REPL
+	noted   map[string]bool // the problems already shown
 }
 
 // Definition implements [command.Command].
@@ -145,9 +146,9 @@ func (c *extensionCommand) Definition() command.Definition {
 	return def
 }
 
-// registry returns the commands that match the session's extensions
-// now: its own, and those of every extension that is on. It is built
-// fresh each time, since a command cannot be taken out of a registry.
+// registry returns the session's own commands, those of every extension
+// that is on, and the file and server ones it does not leave out. It is
+// built fresh each time: a command cannot be taken out of a registry.
 func (c *extensionCommand) registry() (*command.Registry, error) {
 	reg := command.NewRegistry()
 	s := c.session
@@ -157,13 +158,28 @@ func (c *extensionCommand) registry() (*command.Registry, error) {
 		handler{builtin("usage", "Show the tokens this session has used."), s.usage},
 		handler{builtin("compact", "Send older tool output as one line each from the next request, to free context."), s.compact},
 		command.NewHelp(reg))
-	commands = append(commands, s.assembly.Toolset.Commands...)
-	for _, cmd := range commands {
-		if err := reg.Register(cmd); err != nil {
-			return nil, err
+	skipped, err := reg.RegisterAll(append(commands, s.assembly.Toolset.Commands...)...)
+	if err != nil {
+		return nil, err
+	}
+	c.note(skipped)
+	return reg, nil
+}
+
+// note prints the problems the session has not shown yet: the registry
+// is rebuilt on every switch, and a file's clash would repeat each time.
+func (c *extensionCommand) note(problems []error) {
+	if c.noted == nil {
+		c.noted = map[string]bool{}
+	}
+	var fresh []error
+	for _, p := range problems {
+		if !c.noted[p.Error()] {
+			c.noted[p.Error()] = true
+			fresh = append(fresh, p)
 		}
 	}
-	return reg, nil
+	printWarnings(fresh)
 }
 
 // Handle implements [command.HandlerCommand].
@@ -352,7 +368,7 @@ func (s *session) compact(sess command.Session, _ string) error {
 func newProvider(root string) (*llmconfig.Resolved, llm.Provider, error) {
 	resolved, err := nib.ResolveProvider(root)
 	if err != nil {
-		return nil, nil, setupErr("oauth store: %v", err)
+		return nil, nil, setupErr("%v", err)
 	}
 	if err := resolved.Validate(); err != nil {
 		return nil, nil, setupErr("%v", err)

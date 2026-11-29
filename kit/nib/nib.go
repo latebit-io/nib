@@ -18,6 +18,7 @@ import (
 	"github.com/latebit-io/nib/kit"
 	"github.com/latebit-io/nib/kit/a2a"
 	"github.com/latebit-io/nib/kit/budget"
+	"github.com/latebit-io/nib/kit/command"
 	"github.com/latebit-io/nib/kit/compact"
 	"github.com/latebit-io/nib/kit/contextfile"
 	"github.com/latebit-io/nib/kit/elicit"
@@ -114,6 +115,7 @@ type Assembly struct {
 	base      kit.Toolset      // the host's tools and the memory tools
 	prompt    string           // the host's prompt
 	skills    skill.Result
+	commands  []command.Command // the markdown slash commands
 	plugins   installed
 	started   string // what SessionStart hooks added for the model
 	limits    Limits
@@ -179,6 +181,9 @@ func Assemble(ctx context.Context, opts Options) (*Assembly, error) {
 	}
 	a.skills, err = skill.DiscoverWithPlugins(root, a.plugins.skillSources(), a.plugins.trusted)
 	a.warn(err)
+	var cmdErrs []error
+	a.commands, cmdErrs = loadCommands(root, a.plugins)
+	a.Warnings = append(a.Warnings, cmdErrs...)
 	sources, hookErrs := pluginhooks.FromPlugins(opts.Plugins, a.plugins.active)
 	a.Warnings = append(a.Warnings, hookErrs...)
 	a.Hooks = pluginhooks.New(root, opts.SessionID, sources)
@@ -314,8 +319,9 @@ func (a *Assembly) compose() {
 			rows = append(rows, describe(ext.Toolset, "extension:"+spec.Name)...)
 		}
 	}
-	sets = append(sets, kit.Toolset{Tools: a.skills.Tools},
+	sets = append(sets, kit.Toolset{Tools: a.skills.Tools, Commands: a.commands},
 		kit.Toolset{Tools: a.session.Tools(), Commands: a.session.Commands()}, kit.Toolset{Tools: a.remote.Tools()})
+	rows = append(rows, describe(kit.Toolset{Commands: a.commands}, "")...)
 	rest := []string{contextfile.Prompt(a.files), a.session.Prompt()}
 
 	// A subagent gets the session's tools, hooks and project text: not the

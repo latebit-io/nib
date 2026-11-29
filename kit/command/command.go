@@ -1,29 +1,6 @@
-// Package command provides the slash-command framework that any kit
-// consumer can register commands into. The framework owns the
-// dispatch contract; consumers own the commands themselves.
-//
-// Two interfaces split commands by trust:
-//
-//   - [HandlerCommand] is Go code with full session-mutation access
-//     via [Session]. Built-ins and Go-defined extensions implement
-//     this. Markdown cannot.
-//   - [PromptCommand] is a pure text template. The framework's
-//     dispatcher renders the template against the user's argument
-//     string and submits the result through [Session.SubmitPrompt].
-//     A markdown loader can construct only PromptCommands; promoting
-//     a markdown command to handler-level requires writing Go.
-//
-// The trust boundary is the type, not a flag — a markdown loader has
-// no path to register a HandlerCommand. That keeps the trust model
-// reviewable in the type system rather than in convention.
-//
-// Frontend-shaped operations (clearing transcript, quitting) are
-// NOT on Session and NOT in this package. They live in their owning
-// frontend (e.g. tui/command/) and are registered by the binary's
-// composition site (e.g. cmd/nib-code/main.go) into a single
-// [Registry]. Domain-shaped operations (compaction, autonomy)
-// likewise live in their owning consumer package (coding/command/).
-// Kit owns only the framework plus [NewHelp].
+// Package command is the slash-command framework: a [HandlerCommand] is Go
+// code with the [Session]; a [PromptCommand] is a text template and the only
+// kind a markdown loader can build, so the trust boundary is the type.
 package command
 
 import (
@@ -79,9 +56,8 @@ func (d Definition) Permissions() *toolperm.Matcher {
 }
 
 // Source identifies where a command originated. The kind drives
-// shadowing precedence (project > global > MCP > builtin); the path
-// is a free-form diagnostic pointer (package path for builtins,
-// file path for markdown commands, server name for MCP).
+// shadowing precedence (builtin, then project > global > plugin > MCP);
+// the path points at the origin for diagnostics.
 type Source struct {
 	// Kind classifies the origin for shadowing precedence.
 	Kind SourceKind
@@ -99,14 +75,12 @@ type Source struct {
 type SourceKind int
 
 const (
-	// SourceBuiltin is for commands compiled into a binary. Lowest
-	// precedence — any other source shadows a builtin.
+	// SourceBuiltin is for commands compiled into a binary. Nothing
+	// shadows one: a file or server taking its name is [ErrReserved].
 	SourceBuiltin SourceKind = iota
 
-	// SourceMCP is for commands exposed by an MCP server. Higher
-	// precedence than builtin (the user installed the server) but
-	// lower than user/project markdown (which the user authored
-	// directly).
+	// SourceMCP is for commands exposed by an MCP server. Lowest
+	// precedence: the person authored the markdown kinds directly.
 	SourceMCP
 
 	// SourceGlobal is for commands authored as markdown under the
@@ -114,15 +88,13 @@ const (
 	SourceGlobal
 
 	// SourceProject is for commands authored as markdown under the
-	// project root (e.g. .nib/commands/). Highest precedence —
-	// project commands shadow everything else.
+	// project root (.project/commands/). It shadows every kind but
+	// builtin.
 	SourceProject
 
 	// SourcePlugin is for commands imported from a managed plugin's
-	// converted tree. Ranked above MCP/builtin but below user-authored
-	// markdown (project/global) so a user's own command always wins over
-	// a third-party plugin command. Its iota position is irrelevant —
-	// shadowing rank is set explicitly in precedenceOrder.
+	// converted tree: above MCP, below the person's own markdown. Its
+	// rank is set in precedenceOrder, not by its iota position.
 	SourcePlugin
 )
 

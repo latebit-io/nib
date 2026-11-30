@@ -85,26 +85,47 @@ func completed() object {
 	return object{"type": "response.completed", "response": resource("completed", object{"completed_at": 1777000001, "usage": usage})}
 }
 
-// answer is the events of an assistant message saying text in two parts.
-func answer(first, second string) []object {
+// message is the events of an assistant message whose one content part,
+// of kind output_text or refusal, arrives in two deltas.
+func message(kind, first, second string) []object {
 	text := first + second
-	at := object{"item_id": "msg_1", "output_index": 0, "content_index": 0}
-	part := func(typ string, with object) object {
-		event := object{"type": typ}
-		maps.Copy(event, at)
-		maps.Copy(event, with)
-		return event
+	part := func(text string) object {
+		if kind == "refusal" {
+			return object{"type": "refusal", "refusal": text}
+		}
+		return object{"type": "output_text", "text": text, "annotations": []any{}, "logprobs": []any{}}
 	}
-	said := object{"type": "output_text", "text": text, "annotations": []any{}, "logprobs": []any{}}
+	// Output text names its finished text "text" and carries logprobs.
+	field, extra := "refusal", object{}
+	if kind == "output_text" {
+		field, extra = "text", object{"logprobs": []any{}}
+	}
+	event := func(typ string, with ...object) object {
+		e := object{"type": "response." + typ, "item_id": "msg_1", "output_index": 0, "content_index": 0}
+		for _, w := range with {
+			maps.Copy(e, w)
+		}
+		return e
+	}
+	item := func(status string, content ...any) object {
+		return object{"type": "message", "id": "msg_1", "role": "assistant", "status": status, "content": append([]any{}, content...)}
+	}
 	return []object{
-		{"type": "response.output_item.added", "output_index": 0, "item": object{"type": "message", "id": "msg_1", "role": "assistant", "status": "in_progress", "content": []any{}}},
-		part("response.content_part.added", object{"part": object{"type": "output_text", "text": "", "annotations": []any{}, "logprobs": []any{}}}),
-		part("response.output_text.delta", object{"delta": first, "logprobs": []any{}}),
-		part("response.output_text.delta", object{"delta": second, "logprobs": []any{}}),
-		part("response.output_text.done", object{"text": text, "logprobs": []any{}}),
-		part("response.content_part.done", object{"part": said}),
-		{"type": "response.output_item.done", "output_index": 0, "item": object{"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": []any{said}}},
+		{"type": "response.output_item.added", "output_index": 0, "item": item("in_progress")},
+		event("content_part.added", object{"part": part("")}),
+		event(kind+".delta", object{"delta": first}, extra),
+		event(kind+".delta", object{"delta": second}, extra),
+		event(kind+".done", object{field: text}, extra),
+		event("content_part.done", object{"part": part(text)}),
+		{"type": "response.output_item.done", "output_index": 0, "item": item("completed", part(text))},
 	}
+}
+
+// cutOff ends a stream with a response stopped at the output limit.
+func cutOff() object {
+	return object{"type": "response.incomplete", "response": resource("incomplete", object{
+		"incomplete_details": object{"reason": "max_output_tokens"}, "usage": usage,
+	})}
 }
 
 // lookup is a tool, as nib declares one.
@@ -170,6 +191,8 @@ func TestRequests(t *testing.T) {
 			sends: []string{"tools"},
 		},
 		{
+			// The cap is the caller's and is sent as given: one under the
+			// release's floor of 16 is the endpoint's to refuse.
 			name:      "a raised output cap",
 			maxTokens: 4096,
 			messages:  []llm.Message{{Role: "user", Content: "go on"}},
@@ -192,10 +215,14 @@ func TestRequests(t *testing.T) {
 					t.Errorf("the body has %q, which release %s does not: %s", field, Release, body)
 				}
 			}
-			for _, field := range append([]string{"model", "input", "stream", "store"}, tc.sends...) {
+			for _, field := range append([]string{"model", "input", "store"}, tc.sends...) {
 				if _, ok := sent[field]; !ok {
 					t.Errorf("the body lacks %q: %s", field, body)
 				}
+			}
+			// A false is valid too, but the endpoint then answers with JSON.
+			if sent["stream"] != true {
+				t.Errorf("stream = %v; want true: %s", sent["stream"], body)
 			}
 		})
 	}
@@ -211,7 +238,6 @@ var unfed = []string{
 	"response.reasoning_summary_part.done",
 	"response.reasoning_summary_text.delta",
 	"response.reasoning_summary_text.done",
-	"response.refusal.done",
 }
 
 // TestStreams: streams made of valid events of the specification are
@@ -242,7 +268,7 @@ func TestStreams(t *testing.T) {
 					{"type": "response.created", "response": resource("in_progress", nil)},
 					{"type": "response.in_progress", "response": resource("in_progress", nil)},
 				},
-				answer("Hel", "lo"),
+				message("output_text", "Hel", "lo"),
 				[]object{
 					{"type": "response.output_item.added", "output_index": 1, "item": call},
 					{"type": "response.function_call_arguments.delta", "item_id": "fc_1", "output_index": 1, "delta": `{"word":`},
@@ -262,27 +288,31 @@ func TestStreams(t *testing.T) {
 					{"type": "response.reasoning.done", "item_id": "rs_1", "output_index": 0, "content_index": 0, "text": "thinking"},
 					{"type": "acme:trace", "detail": "an event of an implementation's own, which a client passes over"},
 				},
-				answer("Hel", "lo"),
+				message("output_text", "Hel", "lo"),
 				[]object{completed()},
 			),
 			wantText: "Hello", wantUsage: true,
 		},
 		{
-			name: "a refusal",
-			stream: []object{
-				{"type": "response.refusal.delta", "item_id": "msg_1", "output_index": 0, "content_index": 0, "delta": "I can't help with that."},
-				completed(),
-			},
+			name:     "a refusal",
+			stream:   append(message("refusal", "I can't ", "help with that."), completed()),
 			wantText: "I can't help with that.", wantUsage: true,
 		},
 		{
-			name: "cut off at the output limit",
-			stream: slices.Concat(answer("Hel", "lo"), []object{
-				{"type": "response.incomplete", "response": resource("incomplete", object{
-					"incomplete_details": object{"reason": "max_output_tokens"}, "usage": usage,
-				})},
-			}),
+			name:     "cut off at the output limit",
+			stream:   append(message("output_text", "Hel", "lo"), cutOff()),
 			wantText: "Hello", wantTruncated: true, wantUsage: true,
+		},
+		{
+			// No finished item follows, so the arguments read are the
+			// deltas alone: elsewhere the item's own copy replaces them.
+			name: "cut off inside a tool call's arguments",
+			stream: []object{
+				{"type": "response.output_item.added", "output_index": 0, "item": call},
+				{"type": "response.function_call_arguments.delta", "item_id": "fc_1", "output_index": 0, "delta": `{"word":`},
+				cutOff(),
+			},
+			wantCall: `{"word":`, wantTruncated: true, wantUsage: true,
 		},
 		{
 			name: "a failed response",

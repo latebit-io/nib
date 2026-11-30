@@ -15,7 +15,7 @@ happens when that part changes, and when v1 will be considered.
 Every other `kit` package is plumbing for the `nib` binary. It is exported
 so that binary can use it, and it can change in any release.
 
-`cmd/*` is not released and carries no promise.
+`cmd/*` and `conformance` are not released and carry no promise.
 
 ## What compatible means
 

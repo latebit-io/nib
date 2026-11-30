@@ -10,6 +10,7 @@ Go modules, each with its own `go.mod` (the `Makefile`'s `MODULES` lists them). 
 
 ```
 ai → agent → kit → cmd/nib
+ └→ conformance
 ```
 
 | Module | Role |
@@ -18,6 +19,7 @@ ai → agent → kit → cmd/nib
 | `agent/` | Core multi-turn LLM loop, tool dispatch, hooks — knows nothing about coding, memory, UI. `kit` is the curated way in; import `agent` directly for the bare loop and its events |
 | `kit/` | The blocks: `kit.Tool`, memory, commands, skills, MCP, A2A, permissions, LSP, extensions, and `kit/nib`, which assembles them |
 | `cmd/nib` | `nib`, the base agent, on `kit/` + `ai/` only |
+| `conformance/` | Checks against the specifications' own documents. Today: the Open Responses provider against that standard's OpenAPI document (release 2026-04-24), requests and streams both. Not released |
 
 `ai`, `agent`, and `kit` are released for other programs to import. [STABILITY.md](STABILITY.md) says which of their packages carry a compatibility promise and how a breaking change is marked.
 

@@ -118,15 +118,17 @@ func TestDiscover_SourcesAndCollisions(t *testing.T) {
 	cfg, err := Discover(DiscoverOptions{
 		ProjectDir: dir, TrustProject: true, User: user,
 		Plugins: []ConfigSource{
-			{Plugin: "acme", Path: pluginFile}, {Plugin: "acme", ID: "other__acme", Path: pluginFile},
-			{Plugin: "bad", Path: broken},
+			// Two plugins named acme, the marketplace one first: either order
+			// must give each its own names.
+			{Plugin: "acme", ID: "other__acme", Path: pluginFile}, {Plugin: "acme", ID: "acme", Path: pluginFile},
+			{Plugin: "solo", ID: "mkt__solo", Path: pluginFile}, {Plugin: "bad", Path: broken},
 		},
 	})
 	if err == nil || !strings.Contains(err.Error(), "broken.json") {
 		t.Errorf("err = %v, want the bad file reported", err)
 	}
-	if got := strings.Join(names(cfg.Servers), ","); got != "docs,plugin_acme_docs,plugin_other__acme_docs" {
-		t.Fatalf("servers = %s, want the person's docs and one per plugin, the second acme by its id", got)
+	if got := strings.Join(names(cfg.Servers), ","); got != "docs,plugin_acme_docs,plugin_other__acme_docs,plugin_solo_docs" {
+		t.Fatalf("servers = %s, want the person's docs and one per plugin: by id where a name is shared, by name where it is not", got)
 	}
 	if s := cfg.Servers[0]; s.Origin != OriginUser || s.Command != "my-docs" || !slices.Equal(s.Args, []string{"--flag"}) {
 		t.Errorf("docs = %+v, want the person's own definition", s)

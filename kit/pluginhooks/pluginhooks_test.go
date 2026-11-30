@@ -282,14 +282,14 @@ func TestTranscript(t *testing.T) {
 	got := string(data)
 	for _, want := range []string{
 		`"type":"assistant"`, `"type":"tool_use","id":"1","name":"Write"`, `"file_path":"a.go"`,
-		`"type":"user"`, `"type":"tool_result","tool_use_id":"1","content":"wrote a.go"`,
+		`"type":"user"`, `"type":"tool_result","tool_use_id":"1"}`,
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("transcript lacks %s:\n%.400s", want, got)
 		}
 	}
-	if strings.Count(got, "\n") != 2 || strings.Contains(got, "curl") || strings.Contains(got, "xxx") {
-		t.Errorf("transcript: %d lines, %d bytes; want the one call that ran and none of the written content", strings.Count(got, "\n"), len(got))
+	if strings.Count(got, "\n") != 2 || strings.Contains(got, "curl") || strings.Contains(got, "xxx") || strings.Contains(got, "wrote") {
+		t.Errorf("transcript: %d lines, %d bytes; want the one call that ran, no written content and no result text", strings.Count(got, "\n"), len(got))
 	}
 	if info, err := os.Stat(log); err != nil || info.Mode().Perm() != 0o600 {
 		t.Errorf("transcript mode: %v, %v; want it readable by its owner alone", info, err)

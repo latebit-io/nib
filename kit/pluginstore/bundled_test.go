@@ -18,7 +18,7 @@ func TestEnsureBundled(t *testing.T) {
 	ensure := func(version string) InstalledPlugin {
 		t.Helper()
 		writePlugin(t, bundle, "memory", version)
-		if _, err := store.EnsureBundled(t.Context(), "memory", version); err != nil {
+		if err := store.EnsureBundled(t.Context(), "memory", version); err != nil {
 			t.Fatal(err)
 		}
 		p, ok := store.Get("memory")

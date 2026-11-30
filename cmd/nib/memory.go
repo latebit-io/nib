@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"embed"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -74,8 +75,7 @@ func installMemory(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	installed, err := store.EnsureBundled(ctx, manifest.Name, manifest.Version)
-	if err != nil {
+	if err := store.EnsureBundled(ctx, manifest.Name, manifest.Version); err != nil {
 		return err
 	}
 	p, ok := store.Get(manifest.Name)
@@ -87,18 +87,23 @@ func installMemory(ctx context.Context) error {
 		return err
 	}
 	helper := filepath.Join(home, ".demarkus", "bin", "demarkus-plugin")
-	return setUpMemory(ctx, store.SourceDir(p.ID), helper, installed)
+	done := filepath.Join(store.DataDir(p.ID), "set-up")
+	return setUpMemory(ctx, store.SourceDir(p.ID), helper, done, p.Version)
 }
 
 // memorySetupTimeout bounds the downloads of a first run.
 const memorySetupTimeout = 10 * time.Minute
 
 // setUpMemory runs what the plugin's MCP launcher runs before it serves:
-// its bootstrap, then the helper's provision. Done here, on a first run or
-// after an update, their downloads do not outlast the server's handshake.
-func setUpMemory(ctx context.Context, pluginDir, helper string, updated bool) error {
-	if _, err := os.Stat(helper); err == nil && !updated {
-		return nil // set up before: the launcher's own check is quick
+// its bootstrap, then the helper's provision, so their downloads do not
+// outlast the server's handshake. done records the version both finished for.
+func setUpMemory(ctx context.Context, pluginDir, helper, done, version string) error {
+	finished, err := os.ReadFile(done)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("set up memory: %w", err)
+	}
+	if _, err := os.Stat(helper); err == nil && string(finished) == version {
+		return nil // set up for this version: the launcher's own check is quick
 	}
 	bootstrap := filepath.Join(pluginDir, "scripts", "bootstrap.sh")
 	if _, err := os.Stat(bootstrap); err != nil {
@@ -113,6 +118,13 @@ func setUpMemory(ctx context.Context, pluginDir, helper string, updated bool) er
 		if err := cmd.Run(); err != nil {
 			return fmt.Errorf("set up memory: %s: %w", filepath.Base(step[0]), err)
 		}
+	}
+	// Only now: a start after a failed step tries again.
+	if err := os.MkdirAll(filepath.Dir(done), 0o755); err != nil {
+		return fmt.Errorf("set up memory: %w", err)
+	}
+	if err := os.WriteFile(done, []byte(version), 0o644); err != nil {
+		return fmt.Errorf("set up memory: %w", err)
 	}
 	return nil
 }

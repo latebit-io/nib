@@ -77,7 +77,9 @@ sub, err := a.Subscribe(kit.SubscribeOptions{})
 if err != nil {
 	return err
 }
+printed := make(chan struct{})
 go func() {
+	defer close(printed)
 	for ev := range sub.Events() {
 		if token, ok := ev.(event.AgentToken); ok {
 			fmt.Print(token.Text)
@@ -86,6 +88,8 @@ go func() {
 }()
 
 _, err = a.Run(context.Background(), []llm.Message{{Role: "user", Content: "say hello"}})
+a.Close() // ends the subscription, so the reader finishes
+<-printed
 return err
 ```
 

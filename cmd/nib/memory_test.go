@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/latebit-io/nib/kit"
@@ -24,7 +25,7 @@ func TestBundledMemory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.EnsureBundled(t.Context(), manifest.Name, manifest.Version); err != nil {
+	if err := store.EnsureBundled(t.Context(), manifest.Name, manifest.Version); err != nil {
 		t.Fatal(err)
 	}
 	p, ok := store.Get(manifest.Name)
@@ -71,46 +72,60 @@ func TestUnaskedMemoryReads(t *testing.T) {
 }
 
 // TestSetUpMemory: the bootstrap and the helper's provision run on a
-// first start and after an update, and not on an ordinary start.
+// first start, again after a step failed and after an update, and not
+// on an ordinary start.
 func TestSetUpMemory(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	helper, ran := filepath.Join(dir, "bin", "helper"), filepath.Join(dir, "ran")
-	// The bootstrap installs a helper that records what it is asked.
+	done, fail := filepath.Join(dir, "data", "set-up"), filepath.Join(dir, "fail")
+	// The bootstrap installs a helper that records what it is asked, and
+	// fails while the file fail exists.
 	script := "#!/bin/sh\nmkdir -p '" + filepath.Dir(helper) + "'\n" +
-		"printf '#!/bin/sh\\necho \"$1\" >> %s\\n' '" + ran + "' > '" + helper + "'\nchmod +x '" + helper + "'\n"
+		"printf '#!/bin/sh\\necho \"$1\" >> %s\\n[ ! -e %s ]\\n' '" + ran + "' '" + fail + "' > '" + helper + "'\nchmod +x '" + helper + "'\n"
 	if err := os.MkdirAll(filepath.Join(dir, "scripts"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "scripts", "bootstrap.sh"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	steps := func() string {
-		data, err := os.ReadFile(ran)
-		if err != nil && !os.IsNotExist(err) {
-			t.Fatal(err)
-		}
-		return string(data)
+	if err := os.WriteFile(fail, nil, 0o644); err != nil {
+		t.Fatal(err)
 	}
 
 	for _, tc := range []struct {
 		name    string
-		updated bool
-		want    string
+		version string
+		before  func()
+		wantErr bool
+		wantRan int // times provision has run so far
 	}{
-		{"a first start", false, "provision\n"},
-		{"an ordinary start", false, "provision\n"},
-		{"after an update", true, "provision\nprovision\n"},
+		{name: "a first start whose provision fails", version: "1.0.0", wantErr: true, wantRan: 1},
+		{name: "the next start tries again", version: "1.0.0", before: func() {
+			if err := os.Remove(fail); err != nil {
+				t.Fatal(err)
+			}
+		}, wantRan: 2},
+		{name: "an ordinary start", version: "1.0.0", wantRan: 2},
+		{name: "after an update", version: "1.1.0", wantRan: 3},
 	} {
-		if err := setUpMemory(t.Context(), dir, helper, tc.updated); err != nil {
-			t.Fatalf("%s: %v", tc.name, err)
+		if tc.before != nil {
+			tc.before()
 		}
-		if got := steps(); got != tc.want {
-			t.Errorf("%s: the helper ran %q; want %q", tc.name, got, tc.want)
+		err := setUpMemory(t.Context(), dir, helper, done, tc.version)
+		if (err != nil) != tc.wantErr {
+			t.Fatalf("%s: err = %v; want an error: %v", tc.name, err, tc.wantErr)
+		}
+		data, rerr := os.ReadFile(ran)
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		if got := strings.Count(string(data), "provision\n"); got != tc.wantRan {
+			t.Errorf("%s: provision has run %d times; want %d", tc.name, got, tc.wantRan)
 		}
 	}
 	// A plugin with no bootstrap is left to set itself up.
-	if err := setUpMemory(t.Context(), t.TempDir(), filepath.Join(t.TempDir(), "none"), true); err != nil {
+	if err := setUpMemory(t.Context(), t.TempDir(), filepath.Join(t.TempDir(), "none"), filepath.Join(t.TempDir(), "set-up"), "1.0.0"); err != nil {
 		t.Errorf("a plugin laid out otherwise: %v; want nothing done", err)
 	}
 }

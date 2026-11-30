@@ -14,18 +14,17 @@ import (
 	"github.com/latebit-io/nib/kit"
 )
 
-// Bounds on what one call adds to the transcript.
 const (
-	maxLoggedValue  = 4 << 10
-	maxLoggedResult = 256
+	// maxLoggedValue bounds one argument kept in the transcript.
+	maxLoggedValue = 4 << 10
 	// staleAfter is how long an unwritten transcript is kept: one left by
 	// a session that was killed is removed by a later one.
 	staleAfter = 7 * 24 * time.Hour
 )
 
 // loggedKeys are the arguments a transcript keeps: what a call ran on.
-// Everything else is left out, so a file's content or a document's body
-// never lands in the log.
+// Other arguments and every result are left out, so a file's content is
+// in the log only where a shell command itself spells it out.
 var loggedKeys = []string{"file_path", "path", "notebook_path", "command", "url", "route", "subagent_type"}
 
 // SetTranscript keeps a log of the tool calls that ran at path, in the
@@ -67,7 +66,7 @@ type entry struct {
 	} `json:"message"`
 }
 
-// block is a tool call (tool_use) or its outcome (tool_result).
+// block is a tool call (tool_use) or whether it failed (tool_result).
 type block struct {
 	Type      string          `json:"type"`
 	ID        string          `json:"id,omitempty"`
@@ -75,7 +74,6 @@ type block struct {
 	Input     json.RawMessage `json:"input,omitempty"`
 	ToolUseID string          `json:"tool_use_id,omitempty"`
 	IsError   bool            `json:"is_error,omitempty"`
-	Content   string          `json:"content,omitempty"`
 }
 
 // record appends a call that ran and its outcome, named as a hook knows
@@ -89,7 +87,7 @@ func (d *Dispatcher) record(c kit.AfterToolCallInput) {
 	enc := json.NewEncoder(&lines)
 	use, result := entry{Type: "assistant"}, entry{Type: "user"}
 	use.Message.Content = []block{{Type: "tool_use", ID: c.CallID, Name: ccName(c.Name), Input: bounded(ccInput(c.Name, c.Args))}}
-	result.Message.Content = []block{{Type: "tool_result", ToolUseID: c.CallID, IsError: c.Result.IsError, Content: head(c.Result.Content, maxLoggedResult)}}
+	result.Message.Content = []block{{Type: "tool_result", ToolUseID: c.CallID, IsError: c.Result.IsError}}
 	for _, e := range []entry{use, result} {
 		if err := enc.Encode(e); err != nil {
 			slog.Warn("pluginhooks: transcript line", "err", err)

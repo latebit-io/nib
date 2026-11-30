@@ -175,11 +175,14 @@ func splitRules(s string) []string {
 	return tokens
 }
 
-// Matcher evaluates a tool invocation against an allow set and a deny
-// set. The zero value denies everything; construct with [New].
+// Matcher evaluates a tool call against allow and deny rules; deny wins.
+// With no allow rules, as in the zero value, [Matcher.Allows] permits
+// nothing while Admits and PermitsArg restrict nothing. See [DenyAll].
 type Matcher struct {
 	allow []compiledRule
 	deny  []compiledRule
+	// none is DenyAll's mark: every question is answered no.
+	none bool
 }
 
 // compiledRule pairs a Rule with its glob compiled once at [New] time,
@@ -212,23 +215,17 @@ func compileRules(rules []Rule) []compiledRule {
 	return out
 }
 
-// DenyAll returns a matcher that permits nothing. It is the fail-closed
-// default callers use when grant parsing fails: a dropped deny rule must
-// never let an otherwise-broad allow through, so the safe response to a
-// malformed grant set is to deny everything.
-func DenyAll() *Matcher { return &Matcher{} }
+// DenyAll returns a matcher that refuses every tool and every call,
+// whichever method asks: the fail-closed answer to a grant set that
+// did not parse, where a dropped deny rule could let a broad allow through.
+func DenyAll() *Matcher { return &Matcher{none: true} }
 
-// HasAllowList reports whether any allow rules are present. An empty
-// allow list grants nothing — useful for callers that want to treat a
-// no-grants artifact as prompt-only rather than running it through the
-// matcher.
-func (m *Matcher) HasAllowList() bool { return len(m.allow) > 0 }
+// hasAllowList reports whether any allow rules are present.
+func (m *Matcher) hasAllowList() bool { return len(m.allow) > 0 }
 
-// GrantsTool reports whether the tool is granted in any form — an allow
-// rule names it, regardless of argument pattern. Used for tool-LEVEL
-// filtering (does the child get this tool at all), distinct from
-// [Matcher.Allows] which gates a specific invocation's arguments.
-func (m *Matcher) GrantsTool(tool string) bool {
+// grantsTool reports whether an allow rule names the tool, whatever its
+// argument pattern: whether the tool is offered, not whether a call may run.
+func (m *Matcher) grantsTool(tool string) bool {
 	for _, r := range m.allow {
 		if strings.EqualFold(r.Tool, tool) {
 			return true
@@ -240,14 +237,12 @@ func (m *Matcher) GrantsTool(tool string) bool {
 // Admits reports whether a tool is offered at all: with an allow list,
 // only one it names; in either case, none it denies outright.
 func (m *Matcher) Admits(tool string) bool {
-	return !m.DeniesTool(tool) && (!m.HasAllowList() || m.GrantsTool(tool))
+	return !m.none && !m.deniesTool(tool) && (!m.hasAllowList() || m.grantsTool(tool))
 }
 
-// DeniesTool reports whether the tool is denied outright — a bare deny
-// rule names it with no argument pattern (e.g. `Write`). An
-// argument-scoped deny like `Bash(rm *)` does NOT deny the tool itself,
-// only matching invocations, so it is not reported here.
-func (m *Matcher) DeniesTool(tool string) bool {
+// deniesTool reports whether a bare deny rule names the tool. A deny
+// scoped by argument, as in Bash(rm *), refuses matching calls only.
+func (m *Matcher) deniesTool(tool string) bool {
 	for _, r := range m.deny {
 		if r.Arg == "" && strings.EqualFold(r.Tool, tool) {
 			return true
@@ -287,12 +282,15 @@ func (m *Matcher) Allows(tool, arg string) bool {
 // restricts it to matching arguments; a deny-only grant
 // (`disallowedTools: bash(rm *)`) blocks only the matching commands.
 func (m *Matcher) PermitsArg(tool, arg string) bool {
+	if m.none {
+		return false
+	}
 	for _, r := range m.deny {
 		if r.matches(tool, arg) {
 			return false
 		}
 	}
-	if !m.GrantsTool(tool) {
+	if !m.grantsTool(tool) {
 		// The allow set never names this tool, so it imposes no
 		// argument restriction on it — permit (deny rules already checked).
 		return true

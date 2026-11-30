@@ -203,7 +203,7 @@ func TestNeedsShell(t *testing.T) {
 func isolateUser(t *testing.T) (globalDir string) {
 	t.Helper()
 	globalDir = t.TempDir()
-	t.Setenv("NIB_GLOBAL_SKILLS_DIR", globalDir)
+	t.Setenv(EnvGlobalDir, globalDir)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home) // os.UserHomeDir on Windows
@@ -337,7 +337,7 @@ func TestProjectDir(t *testing.T) {
 }
 
 func TestGlobalDir_EnvOverride(t *testing.T) {
-	t.Setenv("NIB_GLOBAL_SKILLS_DIR", filepath.Join("custom", "skills"))
+	t.Setenv(EnvGlobalDir, filepath.Join("custom", "skills"))
 	dir, ok := GlobalDir()
 	if !ok || dir != filepath.Join("custom", "skills") {
 		t.Fatalf("GlobalDir with override = (%q, %v), want (custom/skills, true)", dir, ok)

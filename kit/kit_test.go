@@ -508,10 +508,8 @@ func TestFoundationObservability_NotInConsumerStream(t *testing.T) {
 	// switch in this assertion documents the kit consumer surface.
 	for _, ev := range got {
 		switch ev.(type) {
-		case event.AgentToken, event.AgentTurnUsage, event.AgentInputEstimate,
-			event.AgentCompacted, event.AgentError, event.AgentDone,
-			event.AgentToolCall, event.AgentToolResult, event.AgentWaiting, event.AgentStatus,
-			event.AgentMaxTurns:
+		case event.AgentToken, event.AgentTurnUsage, event.AgentError, event.AgentDone,
+			event.AgentToolCall, event.AgentToolResult, event.AgentWaiting, event.AgentMaxTurns:
 			// allowed — every kit/event type a Phase 2 facade can produce
 			// or that an application hook may have emitted directly.
 		default:

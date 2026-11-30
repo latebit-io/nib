@@ -36,11 +36,12 @@ trap 'rm -rf "$WORK"' EXIT
 git archive "$BASE" | tar -x -C "$WORK"
 OLD="$WORK/old.export"
 
-# covered <module>: go list patterns for the module's stable packages
-# (STABILITY.md). Only kit exports packages outside the surface.
+# covered <module>: go list patterns for the module's stable packages.
+# Only kit exports packages outside the surface; keep its list in step
+# with STABILITY.md and stable-surface-closed in kit/.golangci.yml.
 covered() {
 	case "$1" in
-	kit) echo ". ./event" ;;
+	kit) echo ". ./event ./command ./dyncontext ./toolperm" ;;
 	*) echo "./..." ;;
 	esac
 }

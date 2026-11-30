@@ -127,13 +127,13 @@ func TestRegister_LookupAndList(t *testing.T) {
 	if err := r.Register(a); err != nil {
 		t.Fatalf("register alpha: %v", err)
 	}
-	got, ok := r.Lookup("alpha")
+	got, ok := r.lookup("alpha")
 	if !ok || got != a {
-		t.Fatalf("Lookup(alpha) = (%v, %v), want a, true", got, ok)
+		t.Fatalf("lookup(alpha) = (%v, %v), want a, true", got, ok)
 	}
-	got, ok = r.Lookup("ALPHA") // case-insensitive
+	got, ok = r.lookup("ALPHA") // case-insensitive
 	if !ok || got != a {
-		t.Fatalf("Lookup(ALPHA) = (%v, %v), want a, true", got, ok)
+		t.Fatalf("lookup(ALPHA) = (%v, %v), want a, true", got, ok)
 	}
 	list := r.List()
 	if len(list) != 2 {
@@ -155,13 +155,13 @@ func TestRegister_AliasResolves(t *testing.T) {
 		t.Fatalf("register: %v", err)
 	}
 	for _, key := range []string{"foo", "f", "F", "fooo", "FOOO"} {
-		got, ok := r.Lookup(key)
+		got, ok := r.lookup(key)
 		if !ok {
-			t.Errorf("Lookup(%q) not found", key)
+			t.Errorf("lookup(%q) not found", key)
 			continue
 		}
 		if got != cmd {
-			t.Errorf("Lookup(%q) returned wrong command", key)
+			t.Errorf("lookup(%q) returned wrong command", key)
 		}
 	}
 }
@@ -205,7 +205,7 @@ func TestRegister_AliasCollidesWithAlias(t *testing.T) {
 
 // TestRegister_NameCollidesWithAlias: the alias-collision check must be
 // symmetric — a canonical name equal to an existing alias would
-// otherwise silently shadow that alias in Lookup.
+// otherwise silently shadow that alias in lookup.
 func TestRegister_NameCollidesWithAlias(t *testing.T) {
 	r := NewRegistry()
 	def1 := builtinDef("foo")
@@ -217,7 +217,7 @@ func TestRegister_NameCollidesWithAlias(t *testing.T) {
 	if err := r.Register(&fakeHandler{def: sourceDef("x", SourceProject)}); err == nil {
 		t.Fatalf("canonical name colliding with an alias should error")
 	}
-	if got, ok := r.Lookup("x"); !ok || got != foo {
+	if got, ok := r.lookup("x"); !ok || got != foo {
 		t.Errorf("alias x must still resolve to foo after rejected registration")
 	}
 }
@@ -246,9 +246,9 @@ func TestRegister_HigherKindReplaces(t *testing.T) {
 	if err := r.Register(pj); err != nil {
 		t.Fatalf("register project should not error (replaces): %v", err)
 	}
-	got, _ := r.Lookup("foo")
+	got, _ := r.lookup("foo")
 	if got != pj {
-		t.Errorf("Lookup after replace = %v, want project", got)
+		t.Errorf("lookup after replace = %v, want project", got)
 	}
 }
 
@@ -262,9 +262,9 @@ func TestRegister_LowerKindShadowed(t *testing.T) {
 	if err := r.Register(gl); err != nil {
 		t.Fatalf("register global (shadowed) should not error: %v", err)
 	}
-	got, _ := r.Lookup("foo")
+	got, _ := r.lookup("foo")
 	if got != pj {
-		t.Errorf("Lookup after shadowed global = %v, want project (unchanged)", got)
+		t.Errorf("lookup after shadowed global = %v, want project (unchanged)", got)
 	}
 }
 
@@ -279,8 +279,8 @@ func TestRegister_BuiltinReserved(t *testing.T) {
 	if err := r.Register(&fakeHandler{def: sourceDef("foo", SourceProject)}); !errors.Is(err, ErrReserved) {
 		t.Errorf("project over builtin: err = %v, want ErrReserved", err)
 	}
-	if got, _ := r.Lookup("foo"); got != bIn {
-		t.Errorf("Lookup = %v, want the builtin", got)
+	if got, _ := r.lookup("foo"); got != bIn {
+		t.Errorf("lookup = %v, want the builtin", got)
 	}
 	pj := &fakeHandler{def: sourceDef("bar", SourceProject)}
 	later := &fakeHandler{def: sourceDef("bar", SourceBuiltin)}
@@ -290,8 +290,8 @@ func TestRegister_BuiltinReserved(t *testing.T) {
 	if err := r.Register(later); err != nil {
 		t.Fatalf("builtin over project: %v", err)
 	}
-	if got, _ := r.Lookup("bar"); got != later {
-		t.Errorf("Lookup = %v, want the later builtin", got)
+	if got, _ := r.lookup("bar"); got != later {
+		t.Errorf("lookup = %v, want the later builtin", got)
 	}
 }
 
@@ -307,10 +307,10 @@ func TestRegisterAll(t *testing.T) {
 	if err != nil || len(skipped) != 1 || !errors.Is(skipped[0], ErrReserved) {
 		t.Fatalf("RegisterAll = %v, %v; want the project /approve skipped", skipped, err)
 	}
-	if got, ok := r.Lookup("approve"); !ok || got.Definition().Source.Kind != SourceBuiltin {
-		t.Errorf("Lookup(approve) = %v, want the builtin", got)
+	if got, ok := r.lookup("approve"); !ok || got.Definition().Source.Kind != SourceBuiltin {
+		t.Errorf("lookup(approve) = %v, want the builtin", got)
 	}
-	if _, ok := r.Lookup("review"); !ok {
+	if _, ok := r.lookup("review"); !ok {
 		t.Error("the project's /review was not registered")
 	}
 	if _, err := NewRegistry().RegisterAll(&fakeHandler{def: builtinDef("x")}, &fakeHandler{def: builtinDef("x")}); !errors.Is(err, ErrCollision) {
@@ -333,13 +333,13 @@ func TestRegister_ReplaceClearsAliases(t *testing.T) {
 		t.Fatalf("register project: %v", err)
 	}
 	// Old alias "f" must not resolve any longer.
-	if _, ok := r.Lookup("f"); ok {
-		t.Errorf("Lookup(f) should not resolve after global was replaced")
+	if _, ok := r.lookup("f"); ok {
+		t.Errorf("lookup(f) should not resolve after global was replaced")
 	}
 	// New alias "p" must resolve to project command.
-	got, ok := r.Lookup("p")
+	got, ok := r.lookup("p")
 	if !ok || got != pCmd {
-		t.Errorf("Lookup(p) = (%v, %v), want project, true", got, ok)
+		t.Errorf("lookup(p) = (%v, %v), want project, true", got, ok)
 	}
 }
 
@@ -377,18 +377,18 @@ func TestRegister_ReplaceAliasCollisionPreservesExisting(t *testing.T) {
 
 	// Existing global "foo" and its alias "f" must still resolve;
 	// the failed replacement must not have deleted them.
-	got, ok := r.Lookup("foo")
+	got, ok := r.lookup("foo")
 	if !ok || got != gCmd {
-		t.Errorf("Lookup(foo) after failed replacement = (%v, %v), want global, true", got, ok)
+		t.Errorf("lookup(foo) after failed replacement = (%v, %v), want global, true", got, ok)
 	}
-	got, ok = r.Lookup("f")
+	got, ok = r.lookup("f")
 	if !ok || got != gCmd {
-		t.Errorf("Lookup(f) after failed replacement = (%v, %v), want global, true", got, ok)
+		t.Errorf("lookup(f) after failed replacement = (%v, %v), want global, true", got, ok)
 	}
 	// Third command must still own "x".
-	got, ok = r.Lookup("x")
+	got, ok = r.lookup("x")
 	if !ok || got != other {
-		t.Errorf("Lookup(x) after failed replacement = (%v, %v), want other, true", got, ok)
+		t.Errorf("lookup(x) after failed replacement = (%v, %v), want other, true", got, ok)
 	}
 }
 

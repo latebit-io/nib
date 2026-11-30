@@ -139,7 +139,7 @@ func (c *Client) Initialize(ctx context.Context) error {
 
 // sdkClient builds the SDK client with this Client's handlers.
 func (c *Client) sdkClient() *sdk.Client {
-	return sdk.NewClient(&sdk.Implementation{Name: brand.MCPServerName, Version: version()}, &sdk.ClientOptions{
+	return sdk.NewClient(&sdk.Implementation{Name: brand.Name, Version: version()}, &sdk.ClientOptions{
 		// Set, so the SDK does not offer roots; both elicitation modes are
 		// offered, and with nobody to ask the answer is "cancel".
 		Capabilities: &sdk.ClientCapabilities{Elicitation: &sdk.ElicitationCapabilities{

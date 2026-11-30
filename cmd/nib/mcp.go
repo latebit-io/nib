@@ -8,7 +8,6 @@ import (
 	"os/signal"
 	"slices"
 
-	"github.com/latebit-io/nib/ai/brand"
 	"github.com/latebit-io/nib/ai/oauth"
 	"github.com/latebit-io/nib/kit/mcp"
 	"github.com/latebit-io/nib/kit/nib"
@@ -86,7 +85,7 @@ func mcpDiscovery(root string) mcp.DiscoverOptions {
 	if err != nil {
 		warn("MCP trust store", err)
 	}
-	user, err := mcp.ParseSpec(os.Getenv(brand.EnvKeyMCP), brand.EnvKeyMCP)
+	user, err := mcp.ParseSpec(os.Getenv(envMCP), envMCP)
 	if err != nil {
 		warn("MCP servers", err)
 	}

@@ -11,13 +11,14 @@ import (
 	"testing"
 
 	"github.com/latebit-io/nib/agent"
-	"github.com/latebit-io/nib/ai/brand"
 	"github.com/latebit-io/nib/ai/llm"
 	"github.com/latebit-io/nib/ai/llmtest"
 	"github.com/latebit-io/nib/kit"
 	"github.com/latebit-io/nib/kit/agentdef"
+	"github.com/latebit-io/nib/kit/contracttest"
 	"github.com/latebit-io/nib/kit/dyncontext"
 	"github.com/latebit-io/nib/kit/skill"
+	"github.com/latebit-io/nib/kit/toolperm"
 	"github.com/latebit-io/nib/kit/tools/files"
 )
 
@@ -225,7 +226,7 @@ func TestForkTool(t *testing.T) {
 // TestDiscover: the project's agents win a name over the person's.
 func TestDiscover(t *testing.T) {
 	root, global := t.TempDir(), t.TempDir()
-	t.Setenv(brand.EnvKeyGlobalAgentsDir, global)
+	t.Setenv(EnvGlobalDir, global)
 	write := func(dir, name, desc string) {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
@@ -379,4 +380,14 @@ func TestGrants_OmittedPath(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestScoped_ForwardsOptionalInterfaces: a scoped grant wraps a tool, so
+// it must pass on what the tool offers beyond the tool interface.
+func TestScoped_ForwardsOptionalInterfaces(t *testing.T) {
+	t.Parallel()
+	same := func(p string) (string, error) { return p, nil }
+	contracttest.ToolWrapper(t, func(inner kit.Tool) kit.Tool {
+		return &scoped{Tool: inner, grants: toolperm.New(nil, nil), resolve: same}
+	})
 }

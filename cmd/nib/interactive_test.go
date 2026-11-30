@@ -17,7 +17,6 @@ import (
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/latebit-io/nib/ai/brand"
 	"github.com/latebit-io/nib/ai/llm"
 	"github.com/latebit-io/nib/ai/llmconfig"
 	"github.com/latebit-io/nib/ai/llmtest"
@@ -26,6 +25,7 @@ import (
 	"github.com/latebit-io/nib/kit/extension"
 	"github.com/latebit-io/nib/kit/nib"
 	"github.com/latebit-io/nib/kit/repl"
+	"github.com/latebit-io/nib/kit/skill"
 )
 
 // isolate keeps the person's own config, trust store and skills out
@@ -37,8 +37,8 @@ func isolate(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("XDG_CONFIG_HOME", home)
 	t.Setenv("APPDATA", home)
-	t.Setenv(brand.EnvKeyGlobalSkillsDir, t.TempDir())
-	t.Setenv(brand.EnvKeyMCP, "")
+	t.Setenv(skill.EnvGlobalDir, t.TempDir())
+	t.Setenv(envMCP, "")
 }
 
 // screen is the session's output, safe to read while it is written.
@@ -378,8 +378,8 @@ func TestSession_ApproveModeAsksBeforeAWrite(t *testing.T) {
 
 func TestChoices(t *testing.T) {
 	isolate(t)
-	t.Setenv(brand.EnvKeyTaskTokenBudget, "5000")
-	t.Setenv(brand.EnvKeyToolOutputCapDisabled, "")
+	t.Setenv(envTaskTokenBudget, "5000")
+	t.Setenv(envToolOutputCapDisabled, "")
 
 	chosen, err := config{}.choices()
 	if err != nil || chosen.limits.TokenBudget != 5000 || chosen.limits.NoTrimming || chosen.approve {
@@ -388,7 +388,7 @@ func TestChoices(t *testing.T) {
 	if chosen, _ := (config{budget: 900, approve: true}).choices(); chosen.limits.TokenBudget != 900 || !chosen.approve {
 		t.Errorf("choices = %+v, want the flag to decide over the environment", chosen)
 	}
-	t.Setenv(brand.EnvKeyTaskTokenBudget, "2m")
+	t.Setenv(envTaskTokenBudget, "2m")
 	if _, err := (config{}).choices(); err == nil {
 		t.Error("a budget that is not a number must be an error, not no budget")
 	}
@@ -408,7 +408,7 @@ func TestSession_FollowsServerChanges(t *testing.T) {
 	server.AddTool(&sdk.Tool{Name: "first", InputSchema: map[string]any{"type": "object"}}, noop)
 	srv := httptest.NewServer(sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return server }, nil))
 	t.Cleanup(srv.Close) // after the session's: the server waits for open streams
-	t.Setenv(brand.EnvKeyMCP, "web="+srv.URL)
+	t.Setenv(envMCP, "web="+srv.URL)
 
 	provider := llmtest.NewScripted(llmtest.Text("one"), llmtest.Text("two"))
 	s, err := newSession(context.Background(), t.TempDir(), "base", nil, &llmconfig.Resolved{}, provider, choices{})

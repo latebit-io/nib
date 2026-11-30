@@ -11,6 +11,9 @@ import (
 	"slices"
 	"strings"
 	"sync"
+
+	"github.com/latebit-io/nib/ai/brand"
+	"github.com/latebit-io/nib/kit/internal/userconfig"
 )
 
 // Store is the managed plugin store rooted at a directory. It owns the
@@ -30,6 +33,15 @@ type Option func(*Store)
 // network-free fetcher; production uses [DefaultFetcher].
 func WithFetcher(f Fetcher) Option {
 	return func(s *Store) { s.fetcher = f }
+}
+
+// EnvDir overrides where installed plugins are kept when set non-empty.
+const EnvDir = brand.EnvPrefix + "PLUGINS_DIR"
+
+// DefaultDir is where installed plugins are kept: [EnvDir] as given,
+// else "plugins" in nib's directory under the user's config directory.
+func DefaultDir() (string, error) {
+	return userconfig.PathOr(EnvDir, "plugins")
 }
 
 // New opens (or initializes) a store at root, loading registry.json if

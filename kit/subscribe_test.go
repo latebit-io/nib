@@ -16,9 +16,7 @@ func TestIsStreamingEvent(t *testing.T) {
 	}{
 		{event.AgentToken{}, true},
 		{event.AgentTurnUsage{}, true},
-		{event.AgentInputEstimate{}, true},
-		{event.AgentStatus{}, false},
-		{event.AgentCompacted{}, false},
+		{event.AgentError{}, false},
 		{event.AgentDone{}, false},
 	}
 	for _, test := range tests {
@@ -41,8 +39,8 @@ func TestAgentSubscribeDelegatesPolicyAndErrors(t *testing.T) {
 		t.Errorf("Drops = %d; want 1", got)
 	}
 
-	if _, err := a.Subscribe(SubscribeOptions{OnControlFull: DropPolicy(99)}); !errors.Is(err, eventbus.ErrInvalidPolicy) {
-		t.Errorf("invalid policy error = %v; want eventbus.ErrInvalidPolicy", err)
+	if _, err := a.Subscribe(SubscribeOptions{OnControlFull: DropPolicy(99)}); !errors.Is(err, ErrInvalidPolicy) {
+		t.Errorf("invalid policy error = %v; want ErrInvalidPolicy", err)
 	}
 	a.bus.Close()
 	if _, err := a.Subscribe(SubscribeOptions{}); !errors.Is(err, ErrClosed) {

@@ -36,7 +36,7 @@ bash pre-commit.sh   # gofmt, module tidy, vet, and golangci-lint checks per mod
 
 `cmd/nib/bin/nib`; its flags and commands are in [cmd/nib/README.md](cmd/nib/README.md#usage). A script pipes the message in and reads the result as JSON: `echo "fix lint" | cmd/nib/bin/nib -m - --output json`.
 
-Runtime knobs are `NIB_*` environment variables (e.g. `NIB_MCP`, `NIB_TASK_TOKEN_BUDGET`, `NIB_TOOL_OUTPUT_CAP_DISABLED`); most are documented in `ai/brand/brand.go`, the rest beside the code that reads them (`NIB_A2A` in `kit/a2a`).
+Runtime knobs are `NIB_*` environment variables (e.g. `NIB_MCP`, `NIB_TASK_TOKEN_BUDGET`, `NIB_TOOL_OUTPUT_CAP_DISABLED`); each is documented beside the code that reads it: the binary's own in `cmd/nib/env.go`, the rest in their packages (`NIB_A2A` in `kit/a2a`).
 
 ## License
 

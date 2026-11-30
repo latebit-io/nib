@@ -18,3 +18,12 @@ func Path(name string) (string, error) {
 	}
 	return filepath.Join(dir, brand.ConfigDirName, name), nil
 }
+
+// PathOr is the value of the environment variable env when it is set,
+// else [Path] of name: how a person moves one of nib's directories.
+func PathOr(env, name string) (string, error) {
+	if override := os.Getenv(env); override != "" {
+		return override, nil
+	}
+	return Path(name)
+}

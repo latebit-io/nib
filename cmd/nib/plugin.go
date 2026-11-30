@@ -6,13 +6,12 @@ import (
 	"os"
 	"os/signal"
 
-	"github.com/latebit-io/nib/ai/brand"
 	"github.com/latebit-io/nib/kit/pluginstore"
 )
 
 // pluginStore opens the store of installed plugins.
 func pluginStore() (*pluginstore.Store, error) {
-	dir, err := brand.PluginsDir()
+	dir, err := pluginstore.DefaultDir()
 	if err != nil {
 		return nil, err
 	}

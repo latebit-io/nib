@@ -80,6 +80,10 @@ var ErrRunInProgress = agent.ErrRunInProgress
 // [Agent.Subscribe] after [Agent.Close]. Other methods stay safe to call.
 var ErrClosed = agent.ErrClosed
 
+// ErrInvalidPolicy is returned by [Agent.Subscribe] for a [DropPolicy]
+// it does not know.
+var ErrInvalidPolicy = eventbus.ErrInvalidPolicy
+
 // ErrAborted is the foundation's [agent.ErrAborted]: the
 // [event.AgentDone.Err] of a run that [Agent.Cancel] stopped.
 var ErrAborted = agent.ErrAborted
@@ -218,22 +222,9 @@ func New(cfg Config) (*Agent, error) {
 	return a, nil
 }
 
-// Subscribe registers a new subscriber for this agent's event stream
-// and returns a [Subscription] whose inbox receives events from the
-// next [eventbus.Bus.Publish] onward.
-//
-// Default [SubscribeOptions] (zero value) preserve the legacy
-// single-consumer channel semantics: streaming events drop on a full
-// inbox; control events block the publisher until the inbox accepts.
-// Override the options for subscribers with different needs (a probe
-// that can tolerate event loss on every class; a recorder that needs
-// strict streaming-event delivery).
-//
-// Subscribe returns [ErrClosed] if the agent has been closed and
-// [eventbus.ErrInvalidPolicy] for unsupported policy values. Late
-// subscribers (registered after some events were already published)
-// receive only events published after their subscribe call; the bus
-// does not journal.
+// Subscribe registers a subscriber, which receives the events published
+// from now on; earlier ones are not replayed. It returns [ErrClosed] on
+// a closed agent and [ErrInvalidPolicy] for a policy it does not know.
 func (a *Agent) Subscribe(opts SubscribeOptions) (*Subscription, error) {
 	sub, err := a.bus.Subscribe(toEventBusOptions(opts))
 	if errors.Is(err, eventbus.ErrClosed) {

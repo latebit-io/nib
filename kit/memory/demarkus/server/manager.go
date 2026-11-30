@@ -576,11 +576,16 @@ func (m *Manager) EnsureToken() (string, error) {
 	_, rawErr := os.Stat(m.tokenFile)
 	_, regErr := os.Stat(m.tokensFile)
 	if rawErr == nil && regErr == nil {
-		if data, err := os.ReadFile(m.tokenFile); err == nil {
-			token := strings.TrimSpace(string(data))
-			if token != "" {
-				return token, nil
-			}
+		data, err := os.ReadFile(m.tokenFile)
+		if token := strings.TrimSpace(string(data)); err == nil && token != "" {
+			return token, nil
+		}
+		rawErr = err
+	}
+	// A missing file is the normal first run; anything else is said.
+	for _, err := range []error{rawErr, regErr} {
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			slog.Warn("memory server: cannot reuse the auth token, generating another", "err", err)
 		}
 	}
 
@@ -588,7 +593,7 @@ func (m *Manager) EnsureToken() (string, error) {
 
 	tokenBin := filepath.Join(m.binDir, "demarkus-token")
 	cmd := exec.Command(tokenBin, "generate",
-		"-label", brand.ProcessLabel,
+		"-label", brand.Name,
 		"-paths", "/**",
 		"-ops", "publish,append",
 		"-tokens", m.tokensFile,

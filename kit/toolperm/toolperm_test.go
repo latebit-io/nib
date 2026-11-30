@@ -219,11 +219,17 @@ func TestGrantsAndDeniesTool(t *testing.T) {
 	}
 }
 
+// TestDenyAll: it refuses whichever method asks; a matcher with no rules
+// refuses through Allows only.
 func TestDenyAll(t *testing.T) {
 	t.Parallel()
 	m := DenyAll()
-	if m.Allows("Read", "x") || m.Allows("Bash", "git status") {
+	if m.Allows("Read", "x") || m.Allows("Bash", "git status") || m.Admits("Read") || m.PermitsArg("Bash", "git status") {
 		t.Errorf("DenyAll must permit nothing")
+	}
+	var zero Matcher
+	if zero.Allows("Read", "x") || !zero.Admits("Read") || !zero.PermitsArg("Read", "x") {
+		t.Errorf("a matcher with no rules must refuse through Allows and restrict nothing else")
 	}
 }
 

@@ -89,16 +89,9 @@ func PluginsDir() (string, error) {
 	return filepath.Join(dir, ConfigDirName, "plugins"), nil
 }
 
-// DebugLogPath resolves a debug-log path under the user's cache directory
-// ([os.UserCacheDir]/[ConfigDirName]/<name>) and ensures the parent
-// directory exists with mode 0700. The user-cache directory is a
-// single-user trust boundary, which makes symlink-clobber attacks (a real
-// concern with /tmp + O_TRUNC patterns) a non-issue without needing
-// O_NOFOLLOW or random suffixes — we get a stable, predictable path the
-// developer can `tail -F` across runs.
-//
-// name is the basename (e.g. "debug.log", "agent-debug.log"); callers
-// should not include path separators.
+// DebugLogPath returns <user-cache-dir>/<ConfigDirName>/<name>, making
+// the directory with mode 0700. The cache directory is the user's own,
+// so a fixed name is safe to truncate. name has no path separators.
 func DebugLogPath(name string) (string, error) {
 	cacheDir, err := os.UserCacheDir()
 	if err != nil {

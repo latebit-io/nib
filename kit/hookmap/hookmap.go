@@ -17,12 +17,11 @@ var pairs = []struct{ nib, cc string }{
 
 // nibToCC and ccToNib are derived from pairs, so the two directions
 // cannot drift apart.
-var nibToCC, ccToNib = func() (map[string]string, map[string][]string) {
-	forward, reverse := map[string]string{}, map[string][]string{}
+var nibToCC, ccToNib = func() (forward, reverse map[string]string) {
+	forward, reverse = map[string]string{}, map[string]string{}
 	for _, p := range pairs {
 		forward[p.nib] = p.cc
-		key := strings.ToLower(p.cc)
-		reverse[key] = append(reverse[key], p.nib)
+		reverse[strings.ToLower(p.cc)] = p.nib
 	}
 	return forward, reverse
 }()
@@ -39,16 +38,8 @@ func CCName(nibTool string) (cc string, ok bool) {
 // The lookup is case-insensitive. ok is false when CC names a tool nib
 // has no builtin equivalent for.
 func NibName(ccTool string) (nib string, ok bool) {
-	names := ccToNib[strings.ToLower(ccTool)]
-	if len(names) == 0 {
-		return "", false
-	}
-	return names[0], true
-}
-
-// NibNames returns every nib tool name a Claude Code alias stands for.
-func NibNames(ccTool string) []string {
-	return ccToNib[strings.ToLower(ccTool)]
+	nib, ok = ccToNib[strings.ToLower(ccTool)]
+	return nib, ok
 }
 
 // Matches reports whether a hook group applies to a nib tool call. A CC

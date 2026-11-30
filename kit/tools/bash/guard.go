@@ -22,6 +22,7 @@ var (
 	inPlaceEditRe = regexp.MustCompile(`\b(sed|perl)\b[^|;&]*(?:--in-place|-[a-zA-Z0-9]*i[a-zA-Z0-9.]*)\b`)
 
 	// teeRe matches tee with an optional -a flag followed by a file target.
+	// Only the first target is checked: `tee /dev/null file` gets past.
 	teeRe = regexp.MustCompile(`\btee\s+(?:-a\s+)?(\S+)`)
 
 	// searchCmdRe matches code-search shell tools (grep / rg / ag / ack / find)

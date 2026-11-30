@@ -2,7 +2,6 @@ package hookmap
 
 import (
 	"fmt"
-	"slices"
 	"testing"
 
 	"github.com/latebit-io/nib/kit/hookspec"
@@ -70,8 +69,8 @@ func TestNibName(t *testing.T) {
 // nib name is among those its alias stands for.
 func TestNameRoundTrip(t *testing.T) {
 	for nib, cc := range nibToCC {
-		if !slices.Contains(NibNames(cc), nib) {
-			t.Fatalf("NibNames(CCName(%q)=%q) = %v, want it to include %q", nib, cc, NibNames(cc), nib)
+		if got, _ := NibName(cc); got != nib {
+			t.Fatalf("NibName(CCName(%q)=%q) = %q, want %q", nib, cc, got, nib)
 		}
 	}
 }

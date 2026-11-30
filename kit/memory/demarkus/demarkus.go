@@ -1,13 +1,6 @@
-// Package demarkus provides a high-level facade for connecting a kit-based
-// agent to a demarkus memory server. It composes the binary install,
-// auth-token bootstrap, server lifecycle, and MCP-store adapter into a
-// single [Open] call so consumers do not need to know about the internal
-// subpackages ([server], [mcpadapter], [seed]).
-//
-// The facade is the recommended entry point for kit consumers (research
-// agents, ops agents, the coding agent's wire layer). Callers that need
-// finer control (custom seeding, skipping the install step, etc.) can
-// drop into the subpackages directly.
+// Package demarkus connects a kit agent to a demarkus memory server:
+// [Open] installs the binary, sets up the token, starts the server and
+// returns the store. The subpackages give finer control.
 package demarkus
 
 import (

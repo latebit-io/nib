@@ -205,8 +205,9 @@ func TestMessageFrom(t *testing.T) {
 	}
 }
 
-// TestCheckOutput: --output takes text or json, and only with -m.
-func TestCheckOutput(t *testing.T) {
+// TestValidate: --output takes text or json, and only with -m; approve
+// mode needs a session, and printing past sessions does not check it.
+func TestValidate(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		cfg config
@@ -218,10 +219,14 @@ func TestCheckOutput(t *testing.T) {
 		{config{message: "hi", output: "text"}, true},
 		{config{message: "hi", output: "yaml"}, false},
 		{config{output: "json"}, false},
+		{config{approve: true}, true},
+		{config{approve: true, message: "do it"}, false},
+		{config{approve: true, plugins: true}, false},
+		{config{approve: true, list: true}, true},
 	}
 	for _, tc := range cases {
-		if err := tc.cfg.checkOutput(); (err == nil) != tc.ok {
-			t.Errorf("checkOutput(-m %q --output %q) = %v; want ok %v", tc.cfg.message, tc.cfg.output, err, tc.ok)
+		if err := tc.cfg.validate(); (err == nil) != tc.ok {
+			t.Errorf("validate(%+v) = %v; want ok %v", tc.cfg, err, tc.ok)
 		}
 	}
 }
@@ -247,6 +252,10 @@ func TestPrintResult(t *testing.T) {
 	}
 	if got.Success || got.Summary != "half done" || len(got.Errors) != 1 || got.Errors[0] != "boom" {
 		t.Errorf("JSON result = %+v; want the failed run as it was", got)
+	}
+	var ended strings.Builder
+	if err := printResult(&ended, &headless.Result{Summary: "done\n\n"}, false); err != nil || ended.String() != "done\n" {
+		t.Errorf("an answer ending in newlines printed %q, %v; want one newline", ended.String(), err)
 	}
 	var none strings.Builder
 	if err := printResult(&none, &headless.Result{Success: true}, false); err != nil || none.Len() != 0 {

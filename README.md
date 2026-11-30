@@ -15,7 +15,7 @@ ai → agent → kit → cmd/nib
 | Module | Role |
 |--------|------|
 | `ai/` | LLM providers, OAuth, `llmconfig` profiles, `brand` (names, `NIB_*` env catalog) |
-| `agent/` | Core multi-turn LLM loop, tool dispatch, hooks — knows nothing about coding, memory, UI |
+| `agent/` | Core multi-turn LLM loop, tool dispatch, hooks — knows nothing about coding, memory, UI. `kit` is the curated way in; import `agent` directly for the bare loop and its events |
 | `kit/` | The blocks: `kit.Tool`, memory, commands, skills, MCP, A2A, permissions, LSP, extensions, and `kit/nib`, which assembles them |
 | `cmd/nib` | `nib`, the base agent, on `kit/` + `ai/` only |
 
@@ -32,14 +32,9 @@ bash pre-commit.sh   # gofmt, module tidy, vet, and golangci-lint checks per mod
 
 ## Running
 
-`cmd/nib/bin/nib`; its flags and commands are in [cmd/nib/README.md](cmd/nib/README.md#usage). A single run, for a script:
+`cmd/nib/bin/nib`; its flags and commands are in [cmd/nib/README.md](cmd/nib/README.md#usage). A script pipes the message in and reads the result as JSON: `echo "fix lint" | cmd/nib/bin/nib -m - --output json`.
 
-```bash
-cmd/nib/bin/nib -m "fix the failing test in internal/foo.go"
-echo "fix lint" | cmd/nib/bin/nib -m - --output json
-```
-
-Runtime knobs are `NIB_*` environment variables (e.g. `NIB_MCP`, `NIB_TASK_TOKEN_BUDGET`, `NIB_TOOL_OUTPUT_CAP_DISABLED`); the catalog with doc comments lives in `ai/brand/brand.go`.
+Runtime knobs are `NIB_*` environment variables (e.g. `NIB_MCP`, `NIB_TASK_TOKEN_BUDGET`, `NIB_TOOL_OUTPUT_CAP_DISABLED`); most are documented in `ai/brand/brand.go`, the rest beside the code that reads them (`NIB_A2A` in `kit/a2a`).
 
 ## License
 

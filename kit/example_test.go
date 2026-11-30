@@ -18,6 +18,7 @@ func Example() {
 		fmt.Println(err)
 		return
 	}
+	defer a.Close()
 	sub, err := a.Subscribe(kit.SubscribeOptions{})
 	if err != nil {
 		fmt.Println(err)

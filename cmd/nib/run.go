@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -48,6 +49,13 @@ func runAgent(ctx context.Context, root string, store memory.Store, message stri
 	assembly.StartSession(ctx, "startup")
 	prompt, err := assembly.Hooks.Prompt(ctx, message)
 	if err != nil {
+		// A blocked prompt is a failed run: JSON output gets a result too.
+		if asJSON {
+			blocked := &headless.Result{Errors: []string{err.Error()}}
+			if perr := printResult(os.Stdout, blocked, true); perr != nil {
+				return errors.Join(err, perr)
+			}
+		}
 		return err
 	}
 	ag, err := assembly.Agent(provider)
@@ -61,9 +69,7 @@ func runAgent(ctx context.Context, root string, store memory.Store, message stri
 	}
 	events := sub.Events()
 
-	// Single-shot Runner: AgentWaiting (emitted by the foundation just
-	// before parking on awaitReply, translated by kit) triggers Cancel +
-	// Success=true. AgentToken events accumulate into Result.Summary.
+	// A single run ends where the agent would wait for a reply.
 	runner := headless.New(ag, events)
 	result := runner.Run(ctx, prompt)
 	if again := assembly.Hooks.Stop(ctx, result.Summary, false); again != "" {
@@ -119,16 +125,15 @@ func messageFrom(message string, in io.Reader) (string, error) {
 // printResult writes a single run's result: its summary as text, or
 // the whole result as JSON, which a failed run prints too.
 func printResult(w io.Writer, result *headless.Result, asJSON bool) error {
-	if asJSON {
-		if err := result.WriteJSON(w); err != nil {
-			return fmt.Errorf("write result: %w", err)
-		}
-		return nil
+	var err error
+	switch {
+	case asJSON:
+		err = result.WriteJSON(w)
+	case result.Summary != "":
+		// One newline ends it, however the answer ended.
+		_, err = fmt.Fprintln(w, strings.TrimRight(result.Summary, "\n"))
 	}
-	if result.Summary == "" {
-		return nil
-	}
-	if _, err := fmt.Fprintln(w, result.Summary); err != nil {
+	if err != nil {
 		return fmt.Errorf("write result: %w", err)
 	}
 	return nil

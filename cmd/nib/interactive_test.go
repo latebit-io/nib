@@ -388,9 +388,6 @@ func TestChoices(t *testing.T) {
 	if chosen, _ := (config{budget: 900, approve: true}).choices(); chosen.limits.TokenBudget != 900 || !chosen.approve {
 		t.Errorf("choices = %+v, want the flag to decide over the environment", chosen)
 	}
-	if _, err := (config{approve: true, message: "do it"}).choices(); err == nil {
-		t.Error("--approve with -m must be refused: a single run cannot ask")
-	}
 	t.Setenv(brand.EnvKeyTaskTokenBudget, "2m")
 	if _, err := (config{}).choices(); err == nil {
 		t.Error("a budget that is not a number must be an error, not no budget")

@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // sessionIDTimeFormat is the YYYY-MM-DD-HHMMSS prefix on every session
@@ -65,7 +66,6 @@ func validSessionID(id string) bool {
 // [slugMaxLen]. An empty result falls back to "session" so every ID has
 // a non-empty trailing segment.
 func slugify(s string) string {
-	s = strings.ToLower(s)
 	var b strings.Builder
 	b.Grow(slugMaxLen)
 	lastDash := false
@@ -73,7 +73,8 @@ func slugify(s string) string {
 		if b.Len() >= slugMaxLen {
 			break
 		}
-		switch {
+		// Lowered as it is read: only the head of a long message is.
+		switch r = unicode.ToLower(r); {
 		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'):
 			b.WriteRune(r)
 			lastDash = false

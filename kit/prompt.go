@@ -1,19 +1,8 @@
 package kit
 
-// PromptContributor is the optional interface a [Tool] may implement to
-// contribute usage guidance to a consumer's system prompt. The bullets
-// describe non-obvious behaviors and anti-patterns the tool's schema
-// alone cannot teach ("keep search short", "prefer this tool over bash
-// for X") — the schema advertises WHAT a tool does; guidelines teach
-// HOW to use it well.
-//
-// The agent core never reads this interface: prompt construction is an
-// application-layer concern, so consumers (the coding agent's prompt
-// builder, any future kit-built binary) collect guidance themselves via
-// [ToolPromptGuidelines]. A tool that implements PromptContributor is
-// self-documenting at the prompt level — registering it carries its
-// guidance with it, with no central template edit. This mirrors the
-// [Described] pattern for the introspection surface.
+// PromptContributor is the optional interface a [Tool] implements to
+// add usage guidance to a system prompt: what its schema cannot teach.
+// The loop never reads it; a host collects it with [ToolPromptGuidelines].
 type PromptContributor interface {
 	// PromptGuidelines returns guidance bullets for the system prompt.
 	// Each entry is one bullet: a single sentence or two, no leading

@@ -12,10 +12,9 @@ RELEASED_MODULES := ai agent kit
 
 all: build
 
-# Compile every module, then link the binaries.
+# Compile every module, then link the binary.
 build:
 	@set -e; for mod in $(MODULES); do echo "build $$mod"; (cd $$mod && go build ./...); done
-	mkdir -p cmd/nib/bin
 	cd cmd/nib && go build -o bin/nib .
 
 install: build

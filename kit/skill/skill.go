@@ -74,11 +74,9 @@ type Skill struct {
 	// gate keys on: a [SourcePlugin] shell skill loads only if its plugin
 	// is trusted. Stamped by [DiscoverWithPlugins].
 	PluginID string
-	// Context selects how the skill runs. Empty injects the body as
-	// prompt instructions (the default). "fork" runs the body as an
-	// isolated child agent instead — see [Skill.IsFork]. A forking skill
-	// is not adapted to a prompt tool here; the coding layer turns it into
-	// a spawn tool.
+	// Context selects how the skill runs: empty injects the body as
+	// prompt instructions; "fork" runs it as a child agent, which the
+	// host turns into a spawn tool ([Skill.IsFork]).
 	Context string
 	// Agent optionally names a subagent type to fork into when
 	// Context=="fork". Empty forks an agent built from the skill itself.

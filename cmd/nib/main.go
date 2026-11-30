@@ -64,9 +64,16 @@ func main() {
 	os.Exit(1)
 }
 
+// What --output takes.
+const (
+	outputText = "text"
+	outputJSON = "json"
+)
+
 // config holds parsed command-line arguments.
 type config struct {
 	message string
+	output  string
 	root    string
 	list    bool
 	show    string
@@ -82,6 +89,21 @@ type config struct {
 // default is a session in the terminal.
 func (c config) interactive() bool {
 	return c.message == "" && !c.list && c.show == "" && !c.plugins
+}
+
+// checkOutput refuses an --output nib does not have, or one without a
+// single run to print.
+func (c config) checkOutput() error {
+	switch c.output {
+	case "":
+		return nil
+	case outputText, outputJSON:
+		if c.message == "" {
+			return errors.New("--output needs -m: only a single run prints a result")
+		}
+		return nil
+	}
+	return fmt.Errorf("--output %q: want %s or %s", c.output, outputText, outputJSON)
 }
 
 // choices merges configuration, environment and flags; the later one
@@ -122,7 +144,8 @@ func (c config) switches() extension.Switches {
 
 func parseArgs() config {
 	var c config
-	flag.StringVar(&c.message, "m", "", "Message: runs nib once with this prompt instead of starting a session")
+	flag.StringVar(&c.message, "m", "", "Message: runs nib once with this prompt instead of starting a session; - reads it from stdin")
+	flag.StringVar(&c.output, "output", "", "With -m, what the run prints: text (the answer, the default) or json (success, summary, errors)")
 	flag.StringVar(&c.root, "root", "", "Working directory for bash and demarkus root (default: cwd)")
 	flag.BoolVar(&c.list, "list", false, "Print the session index and exit")
 	flag.StringVar(&c.show, "show", "", "Print a specific session's memory page and exit")
@@ -153,6 +176,14 @@ func run() error {
 		}
 	}
 	cfg := parseArgs()
+	if err := cfg.checkOutput(); err != nil {
+		return setupErr("%v", err)
+	}
+	// Read before anything starts: a bad message costs no memory server.
+	message, err := messageFrom(cfg.message, os.Stdin)
+	if err != nil {
+		return err
+	}
 
 	setupLogging(cfg.debug)
 
@@ -206,7 +237,7 @@ func run() error {
 	case cfg.interactive():
 		return runInteractive(ctx, startCtx, started, root, mem.Store, chosen, interrupt)
 	default:
-		return runAgent(ctx, root, mem.Store, cfg.message, chosen)
+		return runAgent(ctx, root, mem.Store, message, chosen, cfg.output == outputJSON)
 	}
 }
 

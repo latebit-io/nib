@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 )
 
 const (
@@ -22,20 +21,9 @@ const (
 	// variables. Must equal strings.ToUpper(Name) + "_".
 	EnvPrefix = "NIB_"
 
-	// EnvKeySmokeDisabled disables the smoke_run tool when set non-empty.
-	EnvKeySmokeDisabled = EnvPrefix + "SMOKE_DISABLED"
-
-	// EnvKeyValidatorsDisabled disables the post-edit validator pipeline
-	// when set non-empty.
-	EnvKeyValidatorsDisabled = EnvPrefix + "VALIDATORS_DISABLED"
-
 	// EnvKeyMCP carries an inline MCP server config when no .mcp.json
 	// file is present. Format: "name=command arg1 arg2;name2=...".
 	EnvKeyMCP = EnvPrefix + "MCP"
-
-	// EnvKeyCaptureDisabled disables capture-event recording when set
-	// non-empty.
-	EnvKeyCaptureDisabled = EnvPrefix + "CAPTURE_DISABLED"
 
 	// EnvKeyToolOutputCapDisabled disables the per-tool-output cap when
 	// set non-empty — older oversize tool results are not replaced with
@@ -44,17 +32,9 @@ const (
 	// cap is a net win on cache rate and billable tokens.
 	EnvKeyToolOutputCapDisabled = EnvPrefix + "TOOL_OUTPUT_CAP_DISABLED"
 
-	// EnvKeyBashApproval overrides the per-command bash approval default
-	// (see [BashApprovalEnabled]): when on, each bash command waits for
-	// the frontend's approval.
-	EnvKeyBashApproval = EnvPrefix + "BASH_APPROVAL"
-
-	// EnvKeyTaskTokenBudget sets the per-task token budget cap (see
-	// [coding/agent.NewOptions.TaskTokenBudget]). The cap is disabled by
-	// default; set this to a positive integer to arm it (e.g. the value
-	// of [kit/budget.RecommendedTaskTokens]). Unset, zero, or negative
-	// leaves it disabled. A non-empty, non-integer value is rejected at
-	// startup ([kit/budget.ParseEnvCap]) rather than silently ignored.
+	// EnvKeyTaskTokenBudget caps the tokens a session's runs may use.
+	// Unset, zero or negative means no cap; a value that is not an
+	// integer is refused at startup ([kit/budget.ParseEnvCap]).
 	EnvKeyTaskTokenBudget = EnvPrefix + "TASK_TOKEN_BUDGET"
 
 	// EnvKeyPluginsDir overrides the managed plugin store root (default
@@ -92,21 +72,6 @@ const (
 	// clients during the initialise handshake.
 	MCPServerName = Name
 )
-
-// BashApprovalEnabled reports whether per-command bash approval is armed:
-// [EnvKeyBashApproval] unset defers to defaultOn, "0", "false" or "off"
-// (any case) disables, any other value enables.
-func BashApprovalEnabled(defaultOn bool) bool {
-	v := strings.TrimSpace(os.Getenv(EnvKeyBashApproval))
-	if v == "" {
-		return defaultOn
-	}
-	switch strings.ToLower(v) {
-	case "0", "false", "off":
-		return false
-	}
-	return true
-}
 
 // PluginsDir resolves the managed plugin store root:
 // <UserConfigDir>/<ConfigDirName>/plugins (e.g.

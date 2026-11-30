@@ -14,9 +14,8 @@ These apply everywhere in this repository.
 
 The repository is multi-module. Import direction matters and is enforced by review:
 
-- `ai/` imports nothing nib-internal. `agent/` imports only `ai/`. `kit/` imports `ai/` + `agent/`. `engine/` imports nothing nib-internal (zero nib deps) — never `agent/` or `coding/`.
-- `coding/` depends on `ai/`, `agent/`, `engine/`, `kit/` — but **must not** import any UI framework.
-- `cmd/nib` is built on `kit/` + `ai/` only — never `coding/` or `engine/`.
+- `ai/` imports nothing nib-internal. `agent/` imports only `ai/`. `kit/` imports `ai/` + `agent/`.
+- `cmd/nib` is built on `kit/` + `ai/` only — never `agent/` directly.
 - `cmd/` binaries are the composition root — they wire the layers together.
 
 Flag any import that violates these directions.

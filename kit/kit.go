@@ -1,31 +1,6 @@
-// Package kit is the curated library surface for building agents on the
-// nib foundation. It wraps [github.com/latebit-io/nib/agent] (the bare
-// loop) with a small facade that re-exposes the foundation's tool and
-// hook contracts under the kit namespace and translates the foundation's
-// loop-lifecycle events into the consumer-facing
-// [github.com/latebit-io/nib/kit/event] vocabulary.
-//
-// The consumer pattern: the composition root builds a [Toolset]
-// literal from the tools, hooks and commands it wants (see
-// cmd/nib and coding/agent) — [Merge] combines several bundles
-// when a root assembles more than one. Events flow through a fan-out
-// bus — register a [Subscription] via [Agent.Subscribe] to observe them.
-//
-//	a, err := kit.New(kit.Config{
-//	    Provider: provider,
-//	    Toolset:  kit.Toolset{Tools: tools, Hooks: hooks},
-//	})
-//	if err != nil { ... }
-//	sub, err := a.Subscribe(kit.SubscribeOptions{})
-//	if err != nil { ... }
-//	defer sub.Close()
-//	go drain(sub.Events())
-//	a.Prompt(ctx, "do the thing")
-//
-// Applications that need the foundation's lower-level event stream or
-// raw lifecycle observability can import
-// [github.com/latebit-io/nib/agent] directly — kit is the curated path,
-// not the only path.
+// Package kit is the curated surface for building agents on nib: the
+// loop of [github.com/latebit-io/nib/agent] behind [New], a [Toolset] of
+// tools, hooks and commands, and events through [Agent.Subscribe].
 package kit
 
 import (

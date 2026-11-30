@@ -10,9 +10,6 @@ Go modules, each with its own `go.mod` (the `Makefile`'s `MODULES` lists them). 
 
 ```
 ai → agent → kit → cmd/nib
-                └→ coding → cmd/agent
-                      │
-            engine ───┘   (engine has zero nib deps; coding imports it)
 ```
 
 | Module | Role |
@@ -21,28 +18,25 @@ ai → agent → kit → cmd/nib
 | `agent/` | Core multi-turn LLM loop, tool dispatch, hooks — knows nothing about coding, memory, UI |
 | `kit/` | The blocks: `kit.Tool`, memory, commands, skills, MCP, A2A, permissions, LSP, extensions, and `kit/nib`, which assembles them |
 | `cmd/nib` | `nib`, the base agent, on `kit/` + `ai/` only |
-| `engine/` | Parked: the editor engine (buffer, syntax highlighting, validators, LSP, lint) |
-| `coding/` | Parked: the earlier coding agent (`agent`, `session`, `headless`, `wire`, tools) |
-| `cmd/agent` | Parked: `nib-agent`, the earlier headless binary on `coding/` |
 
-`ai`, `agent`, and `kit` are released for other programs to import. [STABILITY.md](STABILITY.md) says which of their packages carry a compatibility promise and how a breaking change is marked. The parked modules are kept building until they are removed.
+`ai`, `agent`, and `kit` are released for other programs to import. [STABILITY.md](STABILITY.md) says which of their packages carry a compatibility promise and how a breaking change is marked.
 
 ## Building
 
 ```bash
-make build      # compile every module and produce the binaries under cmd/*/bin
-make install    # symlink nib-agent and nib into ~/.local/bin
+make build      # compile every module and produce cmd/nib/bin/nib
+make install    # symlink nib into ~/.local/bin
 make test       # go test -race across every module
 bash pre-commit.sh   # gofmt, module tidy, vet, and golangci-lint checks per module
 ```
 
 ## Running
 
-`cmd/nib/bin/nib`; its flags and commands are in [cmd/nib/README.md](cmd/nib/README.md#usage). The parked headless binary:
+`cmd/nib/bin/nib`; its flags and commands are in [cmd/nib/README.md](cmd/nib/README.md#usage). A single run, for a script:
 
 ```bash
-cmd/agent/bin/nib-agent "fix the failing test" internal/foo.go
-echo "fix lint" | cmd/agent/bin/nib-agent --output json
+cmd/nib/bin/nib -m "fix the failing test in internal/foo.go"
+echo "fix lint" | cmd/nib/bin/nib -m - --output json
 ```
 
 Runtime knobs are `NIB_*` environment variables (e.g. `NIB_MCP`, `NIB_TASK_TOKEN_BUDGET`, `NIB_TOOL_OUTPUT_CAP_DISABLED`); the catalog with doc comments lives in `ai/brand/brand.go`.

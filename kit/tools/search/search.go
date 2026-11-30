@@ -1,8 +1,6 @@
-// Package search provides a kit-generic project search tool. The tool
-// wraps a caller-supplied [SearchFunc] so the search backend is
-// injected at construction — kit carries no engine/ dependency.
-// Any kit-based agent can register it with whatever search
-// implementation fits (ripgrep wrapper, LSP workspace/symbol, etc.).
+// Package search provides a project search tool around a caller-supplied
+// [SearchFunc]: kit carries no search engine of its own, so an agent
+// registers whatever backend fits (ripgrep, LSP workspace symbols).
 package search
 
 import (

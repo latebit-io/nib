@@ -12,8 +12,7 @@ import (
 var pairs = []struct{ nib, cc string }{
 	{"write_file", "Write"}, {"edit_file", "Edit"}, {"read_file", "Read"}, {"bash", "Bash"},
 	{"glob", "Glob"}, {"search_project", "Grep"},
-	// Two generations of the listing tool share LS; the parked agent's first.
-	{"list_files", "LS"}, {"list_dir", "LS"},
+	{"list_dir", "LS"},
 }
 
 // nibToCC and ccToNib are derived from pairs, so the two directions
@@ -47,8 +46,7 @@ func NibName(ccTool string) (nib string, ok bool) {
 	return names[0], true
 }
 
-// NibNames returns every nib tool name a Claude Code alias stands for:
-// two generations of nib tools share some aliases.
+// NibNames returns every nib tool name a Claude Code alias stands for.
 func NibNames(ccTool string) []string {
 	return ccToNib[strings.ToLower(ccTool)]
 }

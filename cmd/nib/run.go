@@ -3,7 +3,10 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/latebit-io/nib/ai/llmconfig"
@@ -22,13 +25,10 @@ const eventBufferSize = 128
 // store cannot wedge nib shutdown.
 const indexWriteTimeout = 5 * time.Second
 
-// runAgent boots a kit agent on the given prompt, drives the event
-// stream through [kit/headless.Runner] in single-shot mode, writes the
-// resulting index entry, and prints the agent's final summary to stdout.
-//
-// The binary owns the index write — not the agent — so the index stays
-// consistent even when the agent runs out of budget mid-update.
-func runAgent(ctx context.Context, root string, store memory.Store, message string, chosen choices) error {
+// runAgent runs the agent once on message and prints the result: its
+// final summary, or with asJSON the whole result. The binary writes the
+// index entry itself, so it holds when the agent runs out of budget.
+func runAgent(ctx context.Context, root string, store memory.Store, message string, chosen choices, asJSON bool) error {
 	resolved, provider, err := newProvider(root)
 	if err != nil {
 		return err
@@ -81,14 +81,55 @@ func runAgent(ctx context.Context, root string, store memory.Store, message stri
 
 	recordSession(store, sessionID, message, status)
 
-	if result.Summary != "" {
-		fmt.Println(result.Summary)
+	if err := printResult(os.Stdout, result, asJSON); err != nil {
+		return err
 	}
 	if status != statusSuccess {
 		if len(result.Errors) > 0 {
 			return fmt.Errorf("agent completed with errors: %s", result.Errors[0])
 		}
 		return fmt.Errorf("agent completed with errors")
+	}
+	return nil
+}
+
+// maxMessageSize bounds a message read from stdin.
+const maxMessageSize = 10 << 20
+
+// messageFrom returns the run's message; "-" reads it from in, so a
+// script can pipe a long one.
+func messageFrom(message string, in io.Reader) (string, error) {
+	if message != "-" {
+		return message, nil
+	}
+	data, err := io.ReadAll(io.LimitReader(in, maxMessageSize+1))
+	if err != nil {
+		return "", setupErr("read stdin: %v", err)
+	}
+	if len(data) > maxMessageSize {
+		return "", setupErr("the message on stdin is over %d bytes", maxMessageSize)
+	}
+	text := strings.TrimSpace(string(data))
+	if text == "" {
+		return "", setupErr("no message on stdin")
+	}
+	return text, nil
+}
+
+// printResult writes a single run's result: its summary as text, or
+// the whole result as JSON, which a failed run prints too.
+func printResult(w io.Writer, result *headless.Result, asJSON bool) error {
+	if asJSON {
+		if err := result.WriteJSON(w); err != nil {
+			return fmt.Errorf("write result: %w", err)
+		}
+		return nil
+	}
+	if result.Summary == "" {
+		return nil
+	}
+	if _, err := fmt.Fprintln(w, result.Summary); err != nil {
+		return fmt.Errorf("write result: %w", err)
 	}
 	return nil
 }

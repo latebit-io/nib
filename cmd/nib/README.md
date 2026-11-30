@@ -1,14 +1,13 @@
 # nib
 
-`nib` is the base agent: the default assembly of `kit/` blocks (memory, skills, `AGENTS.md`, MCP, A2A, extensions), put together by `kit/nib`. It is built entirely on `kit/`, `ai/`, and stdlib (MCP and A2A through their official Go SDKs inside `kit/mcp` and `kit/a2a`), with no `coding/` or `engine/`. The depguard rule in `.golangci.yml` enforces that boundary.
-
-If a kit consumer needs anything `coding/` provides, the kit boundary has a leak — fix kit, don't reach across.
+`nib` is the base agent: the default assembly of `kit/` blocks (memory, skills, `AGENTS.md`, MCP, A2A, extensions), put together by `kit/nib`. It is built entirely on `kit/`, `ai/`, and stdlib (MCP and A2A through their official Go SDKs inside `kit/mcp` and `kit/a2a`), and never on `agent/` directly. The depguard rule in `.golangci.yml` enforces that boundary: if nib needs the loop itself, kit is missing something.
 
 ## Usage
 
 ```sh
 nib                     # start a session in the terminal
-nib -m "<message>"      # run once on the given prompt
+nib -m "<message>"      # run once on the given prompt; -m - reads it from stdin
+nib -m "<message>" --output json   # print the run's result as JSON: success, summary, errors
 nib --list              # print the session index
 nib --show <id>         # print a specific session's memory page
 nib --plugins           # print the manifest (provider, store, context files, extensions, tools, MCP servers, A2A agents) and exit
@@ -85,8 +84,6 @@ Resolved via `ai/llmconfig`:
 A profile with `oauth_provider` (the built-in `chatgpt` and `copilot`) signs in instead of taking a key: `nib login <profile>` runs the provider's sign-in (ChatGPT in the browser, Copilot with a code to enter on GitHub) and keeps the token in `<user-config-dir>/nib/auth.json` for later sessions, which refresh it. A key saved by an earlier nib-code in `keys.json` is used when the environment has none.
 
 A profile's `api` names the wire format: `chat` (OpenAI-compatible chat completions), `messages` (Anthropic) or `responses` (Open Responses, `<base_url>/responses`). Without it, an `anthropic.com` base URL speaks `messages` and anything else `chat`.
-
-Same `llm.json` as `nib-agent` — one global config across both binaries.
 
 ## Exit codes
 

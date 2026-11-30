@@ -31,7 +31,6 @@ go.work.sum
 # Bare-binary patterns catch `go build` runs that drop the binary in the
 # package directory (default output name = directory name).
 bin/
-cmd/agent/agent
 cmd/nib/nib
 
 .mcp.json

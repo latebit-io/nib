@@ -2,37 +2,28 @@ BIN_DIR := $(HOME)/.local/bin
 
 # Every Go module in the repo (each has its own go.mod). Library modules
 # first, binaries last. Per-module targets below loop over this list.
-MODULES := ai agent engine kit coding cmd/agent cmd/nib
+MODULES := ai agent kit cmd/nib
 
 # Modules published for external consumers, in dependency order.
 # release.yml tags exactly these, in lockstep.
 RELEASED_MODULES := ai agent kit
 
-# Tree-sitter grammars whose highlights.scm we vendor into engine/highlight/queries/<lang>/.
-# Format: <lang>:<module-path>. Add a new language by appending one line.
-QUERY_LANGS := \
-	go:github.com/tree-sitter/tree-sitter-go \
-	lua:github.com/tree-sitter-grammars/tree-sitter-lua \
-	yaml:github.com/tree-sitter-grammars/tree-sitter-yaml
-
-.PHONY: all build clean install uninstall test fmt fmt-check mod-tidy-check vet lint consumer-smoke api-check sync-queries run-nib
+.PHONY: all build clean install uninstall test fmt fmt-check mod-tidy-check vet lint consumer-smoke api-check run-nib
 
 all: build
 
 # Compile every module, then link the binaries.
 build:
 	@set -e; for mod in $(MODULES); do echo "build $$mod"; (cd $$mod && go build ./...); done
-	mkdir -p cmd/agent/bin cmd/nib/bin
-	cd cmd/agent && go build -o bin/nib-agent .
+	mkdir -p cmd/nib/bin
 	cd cmd/nib && go build -o bin/nib .
 
 install: build
 	mkdir -p $(BIN_DIR)
-	ln -sf $(CURDIR)/cmd/agent/bin/nib-agent $(BIN_DIR)/nib-agent
 	ln -sf $(CURDIR)/cmd/nib/bin/nib $(BIN_DIR)/nib
 	@echo "Installed. Ensure $(BIN_DIR) is in PATH."
 
-# nib-code is the retired TUI's link, still left by older installs.
+# nib-code and nib-agent are retired binaries whose links older installs left.
 uninstall:
 	rm -f $(BIN_DIR)/nib-code $(BIN_DIR)/nib-agent $(BIN_DIR)/nib
 
@@ -81,18 +72,3 @@ clean:
 run-nib:
 	cd cmd/nib && go run . $(ARGS)
 
-# Re-vendor highlights.scm for every language in QUERY_LANGS, resolving the
-# exact on-disk path from each module's current pinned version. Run after
-# bumping a tree-sitter grammar dependency.
-sync-queries:
-	@set -e; for pair in $(QUERY_LANGS); do \
-		lang=$${pair%%:*}; \
-		mod=$${pair#*:}; \
-		dir=$$(cd engine && go list -m -f '{{.Dir}}' $$mod); \
-		src=$$dir/queries/highlights.scm; \
-		dst=engine/highlight/queries/$$lang/highlights.scm; \
-		if [ ! -f "$$src" ]; then echo "missing: $$src" >&2; exit 1; fi; \
-		mkdir -p "engine/highlight/queries/$$lang"; \
-		install -m 644 "$$src" "$$dst"; \
-		echo "synced $$mod@$$(cd engine && go list -m -f '{{.Version}}' $$mod) -> $$dst"; \
-	done

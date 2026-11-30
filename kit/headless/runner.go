@@ -1,19 +1,6 @@
-// Package headless provides a frontend-free runner that drives a kit
-// agent to completion by draining its event channel. It owns the
-// generic event vocabulary (token, status, lifecycle, error) and the
-// REPL loop in TTY mode; specializations layer domain-specific event
-// handling via an [EventHandler].
-//
-// Two entry points fit different agent shapes:
-//
-//   - [Runner.Run] starts the agent on a prompt string and drains
-//     events. Use this when the agent's run-start API is the
-//     kit-generic [Agent.Prompt].
-//   - [Runner.Drive] enters the drain loop without starting the
-//     agent. Use this when the caller's run-start API is richer than
-//     [Agent.Prompt] and translating to a single prompt string would
-//     lose fidelity (the coding agent's per-run setup is the
-//     canonical example).
+// Package headless drives a kit agent to completion without a frontend
+// by draining its events. [Runner.Run] starts the agent on a prompt;
+// [Runner.Drive] drains one the caller started some richer way.
 package headless
 
 import (
@@ -29,12 +16,9 @@ import (
 	"github.com/latebit-io/nib/kit/event"
 )
 
-// Agent is the narrow surface a [Runner] needs to drain events and
-// run the REPL loop. Required for both [Runner.Run] and
-// [Runner.Drive]. Agents whose run-start API takes a single prompt
-// string additionally satisfy [Prompter]; richer run-start paths
-// (the coding agent's [Run] is the canonical case) use [Runner.Drive]
-// and start the agent independently.
+// Agent is what a [Runner] needs to drain events and take follow-up
+// input. One started from a single prompt string also satisfies
+// [Prompter]; any other is started by the caller and given to Drive.
 type Agent interface {
 	// Reply queues a follow-up input on a running agent. Returns true
 	// when the reply was accepted; false when the agent is no longer
@@ -169,7 +153,7 @@ func (r *Runner) Run(ctx context.Context, prompt string) *Result {
 
 // Drive drains events without starting the agent. Use this when the
 // caller has already started the agent through a richer surface than
-// [Agent.Prompt] (the coding agent's [Run] is the canonical case).
+// [Agent.Prompt].
 func (r *Runner) Drive(ctx context.Context) *Result {
 	result := &Result{}
 	r.processEvents(ctx, result)

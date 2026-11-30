@@ -228,13 +228,9 @@ func TestDestructiveCommandGuard(t *testing.T) {
 	}
 }
 
-// TestRedactCommandPreview locks in the rune-aware truncation contract:
-// the byte cap must NOT split a multibyte UTF-8 sequence. Without this,
-// a path containing a CJK glyph or em-dash whose rune-start happens to
-// land just before the cap would yield invalid UTF-8 in slog output —
-// some log backends drop or re-encode such strings, hiding the very
-// signal we wanted preserved. Mirrors the pattern at
-// engine/agent/prompt.go:51.
+// TestRedactCommandPreview: the byte cap must not split a multibyte
+// UTF-8 sequence, or the log line carries invalid UTF-8 and some
+// backends drop it.
 func TestRedactCommandPreview(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

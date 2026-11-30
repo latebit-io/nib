@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -175,5 +177,79 @@ func TestClassifyStatus(t *testing.T) {
 				t.Errorf("classifyStatus = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestMessageFrom: "-" takes the message from stdin, within the cap,
+// and anything else is the message itself.
+func TestMessageFrom(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name, message, stdin, want string
+		refused                    bool
+	}{
+		{name: "given", message: "fix lint", stdin: "ignored", want: "fix lint"},
+		{name: "stdin", message: "-", stdin: "  fix lint\n", want: "fix lint"},
+		{name: "empty stdin", message: "-", stdin: " \n", refused: true},
+		{name: "over the cap", message: "-", stdin: strings.Repeat("x", maxMessageSize+1), refused: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := messageFrom(tc.message, strings.NewReader(tc.stdin))
+			_, setup := errors.AsType[setupError](err)
+			if got != tc.want || (err != nil) != tc.refused || setup != tc.refused {
+				t.Errorf("messageFrom = %q, %v; want %q, refused as a setup error: %v", got, err, tc.want, tc.refused)
+			}
+		})
+	}
+}
+
+// TestCheckOutput: --output takes text or json, and only with -m.
+func TestCheckOutput(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		cfg config
+		ok  bool
+	}{
+		{config{}, true},
+		{config{message: "hi"}, true},
+		{config{message: "hi", output: "json"}, true},
+		{config{message: "hi", output: "text"}, true},
+		{config{message: "hi", output: "yaml"}, false},
+		{config{output: "json"}, false},
+	}
+	for _, tc := range cases {
+		if err := tc.cfg.checkOutput(); (err == nil) != tc.ok {
+			t.Errorf("checkOutput(-m %q --output %q) = %v; want ok %v", tc.cfg.message, tc.cfg.output, err, tc.ok)
+		}
+	}
+}
+
+// TestPrintResult: text is the summary alone; JSON is the whole result,
+// a failed one included.
+func TestPrintResult(t *testing.T) {
+	t.Parallel()
+	failed := &headless.Result{Summary: "half done", Errors: []string{"boom"}}
+	var text, encoded strings.Builder
+	if err := printResult(&text, failed, false); err != nil {
+		t.Fatal(err)
+	}
+	if text.String() != "half done\n" {
+		t.Errorf("text = %q; want the summary and a newline", text.String())
+	}
+	if err := printResult(&encoded, failed, true); err != nil {
+		t.Fatal(err)
+	}
+	var got headless.Result
+	if err := json.Unmarshal([]byte(encoded.String()), &got); err != nil {
+		t.Fatalf("the JSON result does not parse: %v\n%s", err, encoded.String())
+	}
+	if got.Success || got.Summary != "half done" || len(got.Errors) != 1 || got.Errors[0] != "boom" {
+		t.Errorf("JSON result = %+v; want the failed run as it was", got)
+	}
+	var none strings.Builder
+	if err := printResult(&none, &headless.Result{Success: true}, false); err != nil || none.Len() != 0 {
+		t.Errorf("a run with no summary printed %q, %v; want nothing", none.String(), err)
 	}
 }

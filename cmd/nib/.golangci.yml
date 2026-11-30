@@ -1,9 +1,8 @@
 version: "2"
 
-# nib is the base agent and proves the kit boundary. It must build using only kit/, ai/,
-# and stdlib — never coding/ or engine/. If a kit consumer needs
-# anything from those packages, the kit boundary has a leak: extend kit
-# rather than reach across.
+# nib is the base agent and proves the kit boundary. It must build using
+# only kit/, ai/, and stdlib. If nib needs the loop itself, the kit
+# boundary has a leak: extend kit rather than reach past it.
 linters:
   enable:
     - depguard
@@ -13,7 +12,5 @@ linters:
         kit-boundary:
           list-mode: lax
           deny:
-            - pkg: github.com/latebit-io/nib/coding
-              desc: nib proves the kit boundary; it must not depend on coding/. If coding has something kit needs, promote it to kit.
-            - pkg: github.com/latebit-io/nib/engine
-              desc: nib must not depend on engine/. Engine is the editor module; its presence here means the kit boundary leaked.
+            - pkg: github.com/latebit-io/nib/agent
+              desc: nib proves the kit boundary; it must not depend on agent/. If agent has something nib needs, kit should offer it.

@@ -128,12 +128,9 @@ type Command interface {
 	Definition() Definition
 }
 
-// HandlerCommand is a command implemented in Go code. Its [Handle]
-// method receives a [Session] for kit-level mutations (display
-// inline, submit a synthesized prompt) and the user's raw argument
-// string. Domain-specific mutations are NOT on Session — handlers
-// that need them capture their domain dependency at construction
-// (see coding/command/compact for the pattern).
+// HandlerCommand is a command implemented in Go. Handle gets a [Session]
+// for kit-level effects and the raw argument string; a handler that
+// needs more takes that dependency when it is constructed.
 type HandlerCommand interface {
 	Command
 

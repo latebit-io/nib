@@ -20,7 +20,7 @@ func TestCCName(t *testing.T) {
 		{"bash", "Bash", true},
 		{"glob", "Glob", true},
 		{"search_project", "Grep", true},
-		{"list_files", "LS", true},
+		{"list_dir", "LS", true},
 		// Case-insensitive on the nib name.
 		{"WRITE_FILE", "Write", true},
 		{"Search_Project", "Grep", true},
@@ -47,7 +47,7 @@ func TestNibName(t *testing.T) {
 	}{
 		{"Write", "write_file", true},
 		{"Grep", "search_project", true},
-		{"LS", "list_files", true},
+		{"LS", "list_dir", true},
 		// Case-insensitive on the CC name.
 		{"write", "write_file", true},
 		{"GREP", "search_project", true},
@@ -73,9 +73,6 @@ func TestNameRoundTrip(t *testing.T) {
 		if !slices.Contains(NibNames(cc), nib) {
 			t.Fatalf("NibNames(CCName(%q)=%q) = %v, want it to include %q", nib, cc, NibNames(cc), nib)
 		}
-	}
-	if got, _ := NibName("LS"); got != "list_files" {
-		t.Errorf("NibName(LS) = %q, want the parked agent's list_files first", got)
 	}
 }
 

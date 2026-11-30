@@ -7,26 +7,9 @@ import (
 	"unicode/utf8"
 )
 
-// Bash command guards.
-//
-// The LLM has dedicated tools for editing (edit_file/write_file), searching
-// (search_project), and structural questions (glob, list_files). Shell
-// commands that bypass those tools either skip the approval flow, return
-// non-portable results (BSD vs GNU sed/head/find), or do something
-// destructive the dev didn't ask for. The guards here catch the common
-// patterns and return an error message that steers the model toward the
-// right tool — replacing prose-only "don't do X" rules in the system prompt
-// with deterministic enforcement.
-//
-// This is a heuristic, not a sandbox. Known bypass vectors that require a
-// full shell parser to detect (accepted risks):
-//   - Command substitution: sed $(echo -i) 's/x/y/' file.go
-//   - Variable indirection: f=file.go; echo x > $f
-//   - eval / source: eval "echo x > file.go"
-//   - tee with safe first arg: tee /dev/null file2 (only first target checked)
-//
-// Defense-in-depth comes from the system prompt + this guard + the approval
-// flow on edit_file.
+// Bash command guards: commands that bypass the dedicated tools are
+// refused with a message naming the right one. A heuristic, not a
+// sandbox: substitution, variable indirection and eval get past it.
 
 var (
 	// redirectRe matches output redirects: >, >>, or >| followed by a target token.

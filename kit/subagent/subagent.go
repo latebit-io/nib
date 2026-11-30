@@ -175,7 +175,7 @@ func nibGrants(allowed, disallowed []string, resolve func(string) (string, error
 				}
 			}
 			out = append(out, r)
-			for _, nib := range hookmap.NibNames(r.Tool) {
+			if nib, ok := hookmap.NibName(r.Tool); ok {
 				alias := r
 				alias.Tool = nib
 				out = append(out, alias)

@@ -5,9 +5,7 @@ import (
 	"io"
 )
 
-// WriteJSON encodes the result as indented JSON to w. Specialization
-// Results that embed [Result] gain this method through promotion;
-// override it to emit additional fields in a deterministic order.
+// WriteJSON encodes the result as indented JSON to w.
 func (r *Result) WriteJSON(w io.Writer) error {
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")

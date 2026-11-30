@@ -1,13 +1,6 @@
-// Package bash provides a kit-generic shell-execution tool. The tool
-// runs commands inside a project root with a head+tail output cap,
-// timeout enforcement, and a guard layer (see [guard.go]) that blocks
-// destructive or write-bypassing patterns at the shell layer rather
-// than relying solely on system-prompt prose.
-//
-// The tool depends only on [github.com/latebit-io/nib/agent] for the
-// generic Tool/ToolResult types and [github.com/latebit-io/nib/ai/llm]
-// for the tool definition shape — no kit, no coding, no engine
-// imports. Any kit-based agent can register it.
+// Package bash provides a shell tool: commands run inside a project
+// root with an output cap, a timeout, and guards that refuse destructive
+// or write-bypassing commands (guard.go). Any kit agent can register it.
 package bash
 
 import (

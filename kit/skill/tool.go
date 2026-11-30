@@ -159,10 +159,9 @@ type Result struct {
 	// Refused are the project skills whose link resolves outside the
 	// project. A cloned repository may not pull in a directory beyond it.
 	Refused []Skill
-	// Forking are skills with `context: fork`: they run as a child agent
-	// rather than injecting prompt text, so they are NOT adapted to a
-	// prompt tool here. The coding layer turns each into a spawn tool.
-	// Plugin forking skills appear here only when their plugin is trusted.
+	// Forking are skills with `context: fork`: each runs as a child
+	// agent, so no prompt tool is made and the host turns it into a
+	// spawn tool. A plugin's is here only when the plugin is trusted.
 	Forking []Skill
 }
 
@@ -275,10 +274,9 @@ func DiscoverWithPlugins(projectRoot string, pluginSkills []PluginSkillSource, t
 			"skill", s.Name, "source", s.Source, "path", s.Path)
 	}
 	for _, s := range winners {
-		// Forking skills run as a child agent; they are routed to the
-		// coding layer rather than adapted to a prompt tool. A plugin
-		// forking skill requires trust — it spawns an agent (tools/edits),
-		// so it is at least as powerful as a shell skill.
+		// A forking skill runs as a child agent, so the host gets it and
+		// no prompt tool is made. A plugin's needs trust: it can spawn
+		// an agent with tools, as much as a shell skill can do.
 		if s.IsFork() {
 			if s.Source == SourcePlugin && !shellTrusted(s, trusted) {
 				res.Skipped = append(res.Skipped, s)

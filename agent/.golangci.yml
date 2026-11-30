@@ -14,10 +14,6 @@ linters:
           deny:
             - pkg: "github.com/latebit-io/nib/kit"
               desc: "agent must not import kit — kit composes agent, not the reverse"
-            - pkg: "github.com/latebit-io/nib/engine"
-              desc: "agent must not import engine — the core knows nothing about the editor"
-            - pkg: "github.com/latebit-io/nib/coding"
-              desc: "agent must not import coding — the application layer sits above the core"
             - pkg: "github.com/latebit-io/nib/cmd"
               desc: "agent must not import cmd — composition roots depend on agent"
             - pkg: "github.com/stretchr/testify"

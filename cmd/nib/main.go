@@ -64,9 +64,16 @@ func main() {
 	os.Exit(1)
 }
 
+// What --output takes.
+const (
+	outputText = "text"
+	outputJSON = "json"
+)
+
 // config holds parsed command-line arguments.
 type config struct {
 	message string
+	output  string
 	root    string
 	list    bool
 	show    string
@@ -81,16 +88,35 @@ type config struct {
 // interactive reports whether no flag asked for anything else: the
 // default is a session in the terminal.
 func (c config) interactive() bool {
-	return c.message == "" && !c.list && c.show == "" && !c.plugins
+	return c.message == "" && !c.reads() && !c.plugins
+}
+
+// reads reports whether the flags only print past sessions: no agent
+// runs, so run settings cannot stop it.
+func (c config) reads() bool { return c.list || c.show != "" }
+
+// validate refuses flags that cannot go together, before anything
+// starts.
+func (c config) validate() error {
+	switch c.output {
+	case "":
+	case outputText, outputJSON:
+		if c.message == "" {
+			return errors.New("--output needs -m: only a single run prints a result")
+		}
+	default:
+		return fmt.Errorf("--output %q: want %s or %s", c.output, outputText, outputJSON)
+	}
+	if c.approve && !c.interactive() && !c.reads() {
+		return errors.New("--approve needs a session: a single run has nobody to ask")
+	}
+	return nil
 }
 
 // choices merges configuration, environment and flags; the later one
-// decides. Approve mode needs a session, since a single run cannot ask.
+// decides.
 func (c config) choices() (choices, error) {
 	chosen := choices{switches: configuredSwitches().Then(c.switches()), approve: c.approve}
-	if c.approve && !c.interactive() {
-		return chosen, errors.New("--approve needs a session: a single run has nobody to ask")
-	}
 	// The flag decides, so a bad environment value does not matter then.
 	budgetCap := c.budget
 	if budgetCap == 0 {
@@ -122,7 +148,8 @@ func (c config) switches() extension.Switches {
 
 func parseArgs() config {
 	var c config
-	flag.StringVar(&c.message, "m", "", "Message: runs nib once with this prompt instead of starting a session")
+	flag.StringVar(&c.message, "m", "", "Message: runs nib once with this prompt instead of starting a session; - reads it from stdin")
+	flag.StringVar(&c.output, "output", "", "With -m, what the run prints: text (the answer, the default) or json (success, summary, errors)")
 	flag.StringVar(&c.root, "root", "", "Working directory for bash and demarkus root (default: cwd)")
 	flag.BoolVar(&c.list, "list", false, "Print the session index and exit")
 	flag.StringVar(&c.show, "show", "", "Print a specific session's memory page and exit")
@@ -153,12 +180,28 @@ func run() error {
 		}
 	}
 	cfg := parseArgs()
+	if err := cfg.validate(); err != nil {
+		return setupErr("%v", err)
+	}
 
 	setupLogging(cfg.debug)
 
 	root, err := resolveRoot(cfg.root)
 	if err != nil {
 		return setupErr("resolve root: %v", err)
+	}
+	// Settled before the memory server starts, cheapest first: a bad
+	// setting or message then costs nothing.
+	var chosen choices
+	if !cfg.reads() {
+		if chosen, err = cfg.choices(); err != nil {
+			return setupErr("%v", err)
+		}
+		if !cfg.plugins {
+			if cfg.message, err = messageFrom(cfg.message, os.Stdin); err != nil {
+				return err
+			}
+		}
 	}
 
 	// An interactive session takes Ctrl-C itself: it stops a run
@@ -189,24 +232,17 @@ func run() error {
 		}
 	}()
 
-	// Reading past sessions runs no agent, so run settings cannot stop it.
 	switch {
 	case cfg.list:
 		return listSessions(ctx, mem.Store)
 	case cfg.show != "":
 		return showSession(ctx, mem.Store, cfg.show)
-	}
-	chosen, err := cfg.choices()
-	if err != nil {
-		return setupErr("%v", err)
-	}
-	switch {
 	case cfg.plugins:
 		return printPlugins(ctx, root, mem.Store, chosen)
 	case cfg.interactive():
 		return runInteractive(ctx, startCtx, started, root, mem.Store, chosen, interrupt)
 	default:
-		return runAgent(ctx, root, mem.Store, cfg.message, chosen)
+		return runAgent(ctx, root, mem.Store, cfg.message, chosen, cfg.output == outputJSON)
 	}
 }
 

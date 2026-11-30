@@ -1,9 +1,8 @@
 version: "2"
 
-# nib is the base agent and proves the kit boundary. It must build using only kit/, ai/,
-# and stdlib — never coding/ or engine/. If a kit consumer needs
-# anything from those packages, the kit boundary has a leak: extend kit
-# rather than reach across.
+# nib is the base agent and proves the kit boundary: it builds on kit/,
+# ai/ and stdlib only. If nib needs the loop itself, or a library kit
+# wraps, kit is missing something: extend kit rather than reach past it.
 linters:
   enable:
     - depguard
@@ -11,9 +10,21 @@ linters:
     depguard:
       rules:
         kit-boundary:
-          list-mode: lax
-          deny:
-            - pkg: github.com/latebit-io/nib/coding
-              desc: nib proves the kit boundary; it must not depend on coding/. If coding has something kit needs, promote it to kit.
-            - pkg: github.com/latebit-io/nib/engine
-              desc: nib must not depend on engine/. Engine is the editor module; its presence here means the kit boundary leaked.
+          list-mode: strict
+          files:
+            - "$all"
+            - "!$test"
+          allow:
+            - $gostd
+            - github.com/latebit-io/nib/kit
+            - github.com/latebit-io/nib/ai
+        # Tests also stand up a real MCP server to talk to.
+        kit-boundary-tests:
+          list-mode: strict
+          files:
+            - "$test"
+          allow:
+            - $gostd
+            - github.com/latebit-io/nib/kit
+            - github.com/latebit-io/nib/ai
+            - github.com/modelcontextprotocol/go-sdk/mcp

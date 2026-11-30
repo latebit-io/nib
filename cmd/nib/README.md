@@ -1,14 +1,13 @@
 # nib
 
-`nib` is the base agent: the default assembly of `kit/` blocks (memory, skills, `AGENTS.md`, MCP, A2A, extensions), put together by `kit/nib`. It is built entirely on `kit/`, `ai/`, and stdlib (MCP and A2A through their official Go SDKs inside `kit/mcp` and `kit/a2a`), with no `coding/` or `engine/`. The depguard rule in `.golangci.yml` enforces that boundary.
-
-If a kit consumer needs anything `coding/` provides, the kit boundary has a leak — fix kit, don't reach across.
+`nib` is the base agent: the default assembly of `kit/` blocks (memory, skills, `AGENTS.md`, MCP, A2A, extensions), put together by `kit/nib`. It is built entirely on `kit/`, `ai/`, and stdlib (MCP and A2A through their official Go SDKs inside `kit/mcp` and `kit/a2a`), and never on `agent/` directly. The depguard rule in `.golangci.yml` enforces that boundary: if nib needs the loop itself, kit is missing something.
 
 ## Usage
 
 ```sh
 nib                     # start a session in the terminal
-nib -m "<message>"      # run once on the given prompt
+nib -m "<message>"      # run once on the given prompt; -m - reads it from stdin
+nib -m "<message>" --output json   # print the run's result as JSON: success, summary, errors
 nib --list              # print the session index
 nib --show <id>         # print a specific session's memory page
 nib --plugins           # print the manifest (provider, store, context files, extensions, tools, MCP servers, A2A agents) and exit
@@ -25,7 +24,7 @@ In a session, a line goes to the agent and its answer streams back, with one lin
 
 Markdown slash commands are prompt templates: a file in `.project/commands`, `<user-config-dir>/nib/commands` or an enabled plugin becomes `/<name>`, its body sent as your message with `$1`, `$2` and `$@` (or `$ARGUMENTS`) replaced by the arguments. Frontmatter may set `name`, `description` and `aliases`. On a clash the project's wins, then yours, then a plugin's, then an MCP prompt, and the others are left out without a word. None replaces one of nib's own commands: the session warns about such a command, and about a file it cannot load or a clashing alias.
 
-nib acts without asking by default; the shell still refuses in-place edits and destructive commands. In approve mode (`--approve`, or `/approve on` in a session) it asks before every call that may change something: shell commands, file changes, memory writes, skills and MCP tools. Reads are not asked about. A file change is shown as a diff under the question. Answer `y`, `a` (always, for the rest of the session) or `n`. A risky shell command runs only when you approve that call. The commands a skill runs when it loads (its `` !`command` `` lines) go through the same shell, so they are refused, asked about and hooked like any other; without the `workspace` extension they do not run.
+nib acts without asking by default; the shell still refuses in-place edits and destructive commands. Those refusals read the command text: they catch the common forms and are not a sandbox. In approve mode (`--approve`, or `/approve on` in a session) it asks before every call that may change something: shell commands, file changes, memory writes, skills and MCP tools. Reads are not asked about. A file change is shown as a diff under the question. Answer `y`, `a` (always, for the rest of the session) or `n`. A risky shell command runs only when you approve that call. The commands a skill runs when it loads (its `` !`command` `` lines) go through the same shell, so they are refused, asked about and hooked like any other; without the `workspace` extension they do not run.
 
 Long sessions are kept in bounds automatically. Tool output is sent whole once, then cut to its head; when the conversation is long, older output is reduced to a line (`NIB_TOOL_OUTPUT_CAP_DISABLED=1` turns both off). A response cut off at the output limit is retried with a higher limit. `--budget <tokens>` (or `NIB_TASK_TOKEN_BUDGET`) ends the session's runs once that many tokens are used.
 
@@ -85,8 +84,6 @@ Resolved via `ai/llmconfig`:
 A profile with `oauth_provider` (the built-in `chatgpt` and `copilot`) signs in instead of taking a key: `nib login <profile>` runs the provider's sign-in (ChatGPT in the browser, Copilot with a code to enter on GitHub) and keeps the token in `<user-config-dir>/nib/auth.json` for later sessions, which refresh it. A key saved by an earlier nib-code in `keys.json` is used when the environment has none.
 
 A profile's `api` names the wire format: `chat` (OpenAI-compatible chat completions), `messages` (Anthropic) or `responses` (Open Responses, `<base_url>/responses`). Without it, an `anthropic.com` base URL speaks `messages` and anything else `chat`.
-
-Same `llm.json` as `nib-agent` — one global config across both binaries.
 
 ## Exit codes
 

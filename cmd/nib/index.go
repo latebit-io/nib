@@ -104,6 +104,16 @@ func formatEntry(sessionID, message string, status sessionStatus) string {
 // land inside a rune; strconv.Quote would then emit \xNN escapes for
 // the orphaned bytes — parseable, but garbled.)
 func quoteMessage(m string) string {
+	// Only the head can show, and a CRLF pair halves at most: cut
+	// first, so a long message is not copied whole three times.
+	runes := 0
+	for i := range m {
+		if runes == 2*messageMaxLen+1 {
+			m = m[:i]
+			break
+		}
+		runes++
+	}
 	m = strings.ReplaceAll(m, "\r\n", " ")
 	m = strings.ReplaceAll(m, "\n", " ")
 	m = strings.ReplaceAll(m, "\r", " ")

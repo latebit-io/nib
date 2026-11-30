@@ -3,16 +3,13 @@ package main
 import (
 	"crypto/rand"
 	"encoding/hex"
-	"regexp"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
 )
 
 // sessionIDTimeFormat is the YYYY-MM-DD-HHMMSS prefix on every session
-// ID. Sortable lexicographically, which is the format the index file's
-// "newest first via append" relies on.
+// ID, so IDs sort by when they started.
 const sessionIDTimeFormat = "2006-01-02-150405"
 
 // slugMaxLen caps the slug portion of a session ID. Long enough to read
@@ -21,15 +18,8 @@ const slugMaxLen = 30
 
 // entropyBytes is the size of the random suffix on a session ID, so
 // two prompts started in the same second with the same slug do not
-// collide on one session page.
+// collide.
 const entropyBytes = 4
-
-// sessionIDPattern is the strict shape of a session ID. Used by
-// [validSessionID] when parsing user-supplied IDs from --show so a
-// path-like value cannot escape sessionsDir.
-var sessionIDPattern = regexp.MustCompile(
-	`^[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{6}-[a-z0-9-]+-[0-9a-f]{` + strconv.Itoa(entropyBytes*2) + `}$`,
-)
 
 // newSessionID composes a session ID from a timestamp, the user's
 // message, and a random entropy suffix. Format:
@@ -51,13 +41,6 @@ func entropy() string {
 		return strings.Repeat("0", entropyBytes*2)
 	}
 	return hex.EncodeToString(b[:])
-}
-
-// validSessionID reports whether id matches the canonical session-ID
-// shape. Used by --show to reject path-like values (../foo, /etc, etc.)
-// before they are concatenated into a store path.
-func validSessionID(id string) bool {
-	return sessionIDPattern.MatchString(id)
 }
 
 // slugify produces a filesystem-safe lowercase-alphanumeric slug from a

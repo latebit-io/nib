@@ -69,7 +69,7 @@ func FromPlugins(store *pluginstore.Store, active []pluginstore.ActivePlugin) ([
 			errs = append(errs, fmt.Errorf("plugin %s: %s hook left out: %s", p.ID, u.Event, u.Reason))
 		}
 		sources = append(sources, Source{Plugin: p.ID, Config: cfg, Env: map[string]string{
-			"CLAUDE_PLUGIN_ROOT": store.ConvertedDir(p.ID),
+			"CLAUDE_PLUGIN_ROOT": store.SourceDir(p.ID),
 			"CLAUDE_PLUGIN_DATA": store.DataDir(p.ID),
 		}})
 	}
@@ -84,6 +84,28 @@ type Dispatcher struct {
 
 	mu     sync.Mutex
 	passed map[string]string // calls PreToolUse let through, with the context it added
+	ask    Asker
+	log    string // the transcript file, or "" for none
+}
+
+// Asker puts a hook's question about a call to the person. asked is
+// false when the session has nobody to ask.
+type Asker func(ctx context.Context, c kit.BeforeToolCallInput, reason string) (allowed, asked bool, err error)
+
+// nobody is the [Asker] of a session with nobody to ask.
+func nobody(context.Context, kit.BeforeToolCallInput, string) (allowed, asked bool, err error) {
+	return false, false, nil
+}
+
+// SetAsker sets who answers a hook that asks about a call. Without one
+// such a call is refused.
+func (d *Dispatcher) SetAsker(ask Asker) {
+	if d == nil || ask == nil {
+		return
+	}
+	d.mu.Lock()
+	d.ask = ask
+	d.mu.Unlock()
 }
 
 // New returns a dispatcher for sources, run in dir (CLAUDE_PROJECT_DIR)
@@ -96,7 +118,7 @@ func New(dir, sessionID string, sources []Source) *Dispatcher {
 		s.Env = env
 		withDir[i] = s
 	}
-	return &Dispatcher{dir: dir, session: sessionID, sources: withDir, passed: map[string]string{}}
+	return &Dispatcher{dir: dir, session: sessionID, sources: withDir, passed: map[string]string{}, ask: nobody}
 }
 
 // Has reports whether any hook listens for ev.
@@ -113,9 +135,10 @@ func (d *Dispatcher) Has(ev hookspec.Event) bool {
 }
 
 // Hooks returns the tool-call hooks: PreToolUse before each call, and
-// PostToolUse after one that ran. None when no hook is about tools.
+// PostToolUse after one that ran. None when no hook is about tools
+// and no transcript is kept.
 func (d *Dispatcher) Hooks() kit.Hooks {
-	if !d.Has(hookspec.PreToolUse) && !d.Has(hookspec.PostToolUse) {
+	if !d.Has(hookspec.PreToolUse) && !d.Has(hookspec.PostToolUse) && d.transcript() == "" {
 		return kit.Hooks{}
 	}
 	return kit.Hooks{BeforeToolCall: d.before, AfterToolCall: d.after}
@@ -166,7 +189,7 @@ func (d *Dispatcher) run(ctx context.Context, ev hookspec.Event, subject string,
 	if len(jobs) == 0 {
 		return nil
 	}
-	in := hookrun.Input{SessionID: d.session, Cwd: d.dir, HookEventName: string(ev)}
+	in := hookrun.Input{SessionID: d.session, TranscriptPath: d.transcript(), Cwd: d.dir, HookEventName: string(ev)}
 	if fill != nil {
 		fill(&in)
 	}
@@ -231,8 +254,21 @@ func (d *Dispatcher) before(ctx context.Context, c kit.BeforeToolCallInput) (kit
 	case hookrun.Deny:
 		return kit.BeforeToolCallResult{Block: true, Reason: "A hook blocked this call: " + cmp.Or(reason, "no reason given")}, nil
 	case hookrun.Ask:
-		// nib has no way to put a hook's question to the person mid-call; refusing is the safe side.
-		return kit.BeforeToolCallResult{Block: true, Reason: "A hook wants the person to approve this call, which this session cannot ask: " + cmp.Or(reason, "no reason given")}, nil
+		reason = cmp.Or(reason, "no reason given")
+		d.mu.Lock()
+		ask := d.ask
+		d.mu.Unlock()
+		allowed, asked, err := ask(ctx, c, reason)
+		if err != nil {
+			return kit.BeforeToolCallResult{}, err
+		}
+		switch {
+		case !asked:
+			// Nobody to ask: refusing is the safe side.
+			return kit.BeforeToolCallResult{Block: true, Reason: "A hook wants the person to approve this call, which this session cannot ask: " + reason}, nil
+		case !allowed:
+			return kit.BeforeToolCallResult{Block: true, Reason: "The person rejected this call, which a hook asked about: " + reason}, nil
+		}
 	}
 	d.mu.Lock()
 	d.passed[c.CallID] = contexts(results)
@@ -249,6 +285,7 @@ func (d *Dispatcher) after(ctx context.Context, c kit.AfterToolCallInput) (kit.A
 	if !ran {
 		return kit.AfterToolCallResult{}, nil
 	}
+	d.record(c)
 	results := d.run(ctx, hookspec.PostToolUse, c.Name, 0, func(in *hookrun.Input) {
 		in.ToolName, in.ToolInput, in.ToolUseID = ccName(c.Name), ccInput(c.Name, c.Args), c.CallID
 		in.ToolResponse = c.Result.Content
@@ -305,6 +342,7 @@ func (d *Dispatcher) SessionStart(ctx context.Context, source string) string {
 // SessionEnd runs the SessionEnd hooks for their side effects.
 func (d *Dispatcher) SessionEnd(ctx context.Context, reason string) {
 	d.run(ctx, hookspec.SessionEnd, reason, 0, func(in *hookrun.Input) { in.Reason = reason })
+	d.dropTranscript()
 }
 
 // Stop runs the Stop hooks when the agent has finished answering. A block

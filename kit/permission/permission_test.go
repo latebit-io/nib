@@ -176,3 +176,24 @@ func TestGate_Overlay(t *testing.T) {
 		t.Error("the session's approval of its call must be recorded")
 	}
 }
+
+// TestGate_Ask: a question from outside the gate reaches the person in
+// the autonomous mode too, and a session with nobody says so.
+func TestGate_Ask(t *testing.T) {
+	g := New()
+	if _, asked, err := g.Ask(context.Background(), Request{Tool: "bash"}); asked || err != nil {
+		t.Errorf("asked = %v, %v; want nobody to ask", asked, err)
+	}
+	var got Request
+	g.SetAsker(func(_ context.Context, r Request) (Decision, error) {
+		got = r
+		return Allow, nil
+	})
+	decision, asked, err := g.Ask(context.Background(), Request{Tool: "bash", Args: `{"command":"ls"}`, Reason: "a hook asks"})
+	if decision != Allow || !asked || err != nil {
+		t.Errorf("Ask = %v, %v, %v; want the person's allow", decision, asked, err)
+	}
+	if got.Detail != `{"command":"ls"}` || got.Reason != "a hook asks" {
+		t.Errorf("request = %+v; want the arguments as the detail and the reason kept", got)
+	}
+}

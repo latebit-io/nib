@@ -9,7 +9,7 @@ MODULES := ai agent kit cmd/nib conformance
 # release.yml tags exactly these, in lockstep.
 RELEASED_MODULES := ai agent kit
 
-.PHONY: all build clean install uninstall test fmt fmt-check mod-tidy-check vet lint consumer-smoke api-check run-nib
+.PHONY: all build clean install uninstall test fmt fmt-check mod-tidy-check vet lint consumer-smoke api-check sync-memory-plugin run-nib
 
 all: build
 
@@ -66,6 +66,17 @@ api-check:
 
 clean:
 	rm -f cmd/*/bin/*
+
+# Refresh the memory plugin nib embeds from a demarkus checkout's HEAD:
+#   make sync-memory-plugin DEMARKUS=../demarkus
+# Only tracked files are taken; the commit is recorded beside them.
+sync-memory-plugin:
+	@test -d "$(DEMARKUS)/plugins/claude-code" || { echo "set DEMARKUS to a demarkus checkout"; exit 1; }
+	rm -rf cmd/nib/memoryplugin
+	mkdir -p cmd/nib/memoryplugin
+	git -C "$(DEMARKUS)" archive HEAD plugins/claude-code | tar -x --strip-components=2 -C cmd/nib/memoryplugin
+	git -C "$(DEMARKUS)" show HEAD:plugins/LICENSE > cmd/nib/memoryplugin/LICENSE
+	git -C "$(DEMARKUS)" rev-parse HEAD > cmd/nib/memoryplugin.commit
 
 # Run nib from source. Pass extra flags via ARGS, e.g.:
 #   make run-nib ARGS="-m 'list files' -debug"

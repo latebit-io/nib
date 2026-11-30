@@ -136,7 +136,7 @@ func toolNames(tools []llm.ToolDef) string {
 func TestExtensionCommand_SwitchesTools(t *testing.T) {
 	isolate(t)
 	provider := llmtest.NewScripted(llmtest.Text("one"), llmtest.Text("two"))
-	s, err := newSession(context.Background(), t.TempDir(), "base", nil, &llmconfig.Resolved{}, provider, choices{})
+	s, err := newSession(context.Background(), t.TempDir(), "base", &llmconfig.Resolved{}, provider, choices{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -319,7 +319,7 @@ func TestSession_MarkdownCommands(t *testing.T) {
 		}
 	}
 	provider := llmtest.NewScripted(llmtest.Text("reviewed"))
-	s, err := newSession(context.Background(), root, "base", nil, &llmconfig.Resolved{}, provider, choices{})
+	s, err := newSession(context.Background(), root, "base", &llmconfig.Resolved{}, provider, choices{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -353,7 +353,7 @@ func TestSession_ApproveModeAsksBeforeAWrite(t *testing.T) {
 		write("c2", "yes.txt"), llmtest.Text("written"),
 		write("c3", "free.txt"), llmtest.Text("on my own"),
 	)
-	s, err := newSession(context.Background(), root, "base", nil, &llmconfig.Resolved{}, provider, choices{approve: true})
+	s, err := newSession(context.Background(), root, "base", &llmconfig.Resolved{}, provider, choices{approve: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -411,7 +411,7 @@ func TestSession_FollowsServerChanges(t *testing.T) {
 	t.Setenv(envMCP, "web="+srv.URL)
 
 	provider := llmtest.NewScripted(llmtest.Text("one"), llmtest.Text("two"))
-	s, err := newSession(context.Background(), t.TempDir(), "base", nil, &llmconfig.Resolved{}, provider, choices{})
+	s, err := newSession(context.Background(), t.TempDir(), "base", &llmconfig.Resolved{}, provider, choices{})
 	if err != nil {
 		t.Fatal(err)
 	}

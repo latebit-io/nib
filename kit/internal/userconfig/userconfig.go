@@ -27,3 +27,13 @@ func PathOr(env, name string) (string, error) {
 	}
 	return Path(name)
 }
+
+// CachePath is name in nib's directory under the user's cache directory:
+// what nib can make again, or keeps only while a session runs.
+func CachePath(name string) (string, error) {
+	dir, err := os.UserCacheDir()
+	if err != nil {
+		return "", fmt.Errorf("resolve user cache dir: %w", err)
+	}
+	return filepath.Join(dir, brand.ConfigDirName, name), nil
+}

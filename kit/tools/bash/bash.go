@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"os"
 	"os/exec"
 	"sync"
 	"syscall"
@@ -188,6 +189,9 @@ func (t *Tool) Execute(ctx context.Context, call llm.ToolCall) agent.ToolResult 
 
 	cmd := exec.CommandContext(cmdCtx, "sh", "-c", args.Command)
 	cmd.Dir = t.projectRoot
+	// Commands and skills written for Claude Code name the project by this
+	// variable in their shell lines, as plugin hooks are given it.
+	cmd.Env = append(os.Environ(), "CLAUDE_PROJECT_DIR="+t.projectRoot)
 
 	// Run in its own process group so we can kill all children (not just
 	// the shell) when the context deadline fires. Without this, commands

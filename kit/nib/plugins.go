@@ -50,7 +50,7 @@ func (p installed) mcpSources() []mcp.ConfigSource {
 	var out []mcp.ConfigSource
 	for _, a := range p.active {
 		if a.Trusted {
-			out = append(out, mcp.ConfigSource{Prefix: a.ID, Path: a.MCPConfigPath})
+			out = append(out, mcp.ConfigSource{Plugin: a.Name, ID: a.ID, Path: a.MCPConfigPath})
 		}
 	}
 	return out

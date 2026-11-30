@@ -26,6 +26,7 @@ const maxCommandFileBytes = 1 << 20 // 1 MiB
 type commandMeta struct {
 	Name            string                 `yaml:"name"`
 	Aliases         []string               `yaml:"aliases"`
+	OptionalAliases []string               `yaml:"optional-aliases"`
 	Description     string                 `yaml:"description"`
 	AllowedTools    frontmatter.StringList `yaml:"allowed-tools"`
 	DisallowedTools frontmatter.StringList `yaml:"disallowed-tools"`
@@ -127,6 +128,7 @@ func Parse(path string, kind kitcmd.SourceKind) (*MarkdownCommand, error) {
 		def: kitcmd.Definition{
 			Name:            name,
 			Aliases:         fm.Aliases,
+			OptionalAliases: fm.OptionalAliases,
 			Description:     strings.TrimSpace(fm.Description),
 			AllowedTools:    []string(fm.AllowedTools),
 			DisallowedTools: []string(fm.DisallowedTools),

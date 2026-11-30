@@ -1,0 +1,116 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"github.com/latebit-io/nib/kit"
+	"github.com/latebit-io/nib/kit/mcp"
+	"github.com/latebit-io/nib/kit/permission"
+	"github.com/latebit-io/nib/kit/pluginstore"
+)
+
+// TestBundledMemory: the embedded plugin installs whole from the binary:
+// its scripts executable, its MCP server, commands and hooks all there.
+func TestBundledMemory(t *testing.T) {
+	t.Parallel()
+	_, manifest, err := bundledMemory()
+	if err != nil || manifest.Name != "demarkus-memory" || manifest.Version == "" {
+		t.Fatalf("bundledMemory = %+v, %v; want demarkus-memory with a version", manifest, err)
+	}
+	store, err := pluginstore.New(t.TempDir(), pluginstore.WithFetcher(bundleFetcher{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.EnsureBundled(t.Context(), manifest.Name, manifest.Version); err != nil {
+		t.Fatal(err)
+	}
+	p, ok := store.Get(manifest.Name)
+	if !ok || p.Version != manifest.Version || !p.Trusted {
+		t.Fatalf("installed = %+v, %v; want version %s, trusted", p, ok, manifest.Version)
+	}
+	launcher := filepath.Join(store.SourceDir(p.ID), "scripts", "mcp-launch.sh")
+	if info, err := os.Stat(launcher); err != nil || info.Mode().Perm()&0o100 == 0 {
+		t.Errorf("MCP launcher: %v, %v; want it executable", info, err)
+	}
+	report, err := store.ImportReport(p.ID)
+	if err != nil || len(report.Commands) == 0 || len(report.MCPServers) != 1 {
+		t.Errorf("import report = %+v, %v; want its commands and one MCP server", report, err)
+	}
+	// Its guidance, write checks and nudges are all hooks.
+	for _, ev := range []string{"SessionStart", "PreToolUse", "PostToolUse", "UserPromptSubmit", "Stop"} {
+		if !slices.Contains(report.Hooks, ev) {
+			t.Errorf("hooks = %v; want %s among them", report.Hooks, ev)
+		}
+	}
+}
+
+// TestUnaskedMemoryReads: in the approve mode with nobody to ask, a
+// memory read runs and a memory write is refused. The names are the
+// ones the bundled plugin's server gets.
+func TestUnaskedMemoryReads(t *testing.T) {
+	t.Parallel()
+	_, manifest, err := bundledMemory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "plugin_" + manifest.Name + "_demarkus-memory"; memoryServer != want {
+		t.Fatalf("memoryServer = %q; want %q, from the bundled manifest and its .mcp.json", memoryServer, want)
+	}
+	gate := permission.New()
+	gate.SetMode(permission.Approve)
+	unaskedMemoryReads(gate)
+	for tool, wantBlock := range map[string]bool{"mark_fetch": false, "mark_lookup": false, "mark_publish": true, "mark_append": true} {
+		res, err := gate.Hooks().BeforeToolCall(t.Context(), kit.BeforeToolCallInput{CallID: tool, Name: mcp.ToolName(memoryServer, tool), Args: `{}`})
+		if err != nil || res.Block != wantBlock {
+			t.Errorf("%s = %+v, %v; want blocked %v", tool, res, err, wantBlock)
+		}
+	}
+}
+
+// TestSetUpMemory: the bootstrap and the helper's provision run on a
+// first start and after an update, and not on an ordinary start.
+func TestSetUpMemory(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	helper, ran := filepath.Join(dir, "bin", "helper"), filepath.Join(dir, "ran")
+	// The bootstrap installs a helper that records what it is asked.
+	script := "#!/bin/sh\nmkdir -p '" + filepath.Dir(helper) + "'\n" +
+		"printf '#!/bin/sh\\necho \"$1\" >> %s\\n' '" + ran + "' > '" + helper + "'\nchmod +x '" + helper + "'\n"
+	if err := os.MkdirAll(filepath.Join(dir, "scripts"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "scripts", "bootstrap.sh"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	steps := func() string {
+		data, err := os.ReadFile(ran)
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+
+	for _, tc := range []struct {
+		name    string
+		updated bool
+		want    string
+	}{
+		{"a first start", false, "provision\n"},
+		{"an ordinary start", false, "provision\n"},
+		{"after an update", true, "provision\nprovision\n"},
+	} {
+		if err := setUpMemory(t.Context(), dir, helper, tc.updated); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if got := steps(); got != tc.want {
+			t.Errorf("%s: the helper ran %q; want %q", tc.name, got, tc.want)
+		}
+	}
+	// A plugin with no bootstrap is left to set itself up.
+	if err := setUpMemory(t.Context(), t.TempDir(), filepath.Join(t.TempDir(), "none"), true); err != nil {
+		t.Errorf("a plugin laid out otherwise: %v; want nothing done", err)
+	}
+}

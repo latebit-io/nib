@@ -22,13 +22,11 @@ import (
 	"github.com/latebit-io/nib/ai/llmconfig"
 	"github.com/latebit-io/nib/kit/budget"
 	"github.com/latebit-io/nib/kit/extension"
-	"github.com/latebit-io/nib/kit/memory"
-	"github.com/latebit-io/nib/kit/memory/demarkus"
 	"github.com/latebit-io/nib/kit/nib"
 )
 
 //go:embed prompt.md
-var systemPromptTemplate string
+var systemPrompt string
 
 // debugLogName is the debug log's file name in the cache directory.
 const debugLogName = brand.Name + "-debug.log"
@@ -78,8 +76,6 @@ type config struct {
 	message string
 	output  string
 	root    string
-	list    bool
-	show    string
 	plugins bool
 	with    string
 	without string
@@ -91,12 +87,8 @@ type config struct {
 // interactive reports whether no flag asked for anything else: the
 // default is a session in the terminal.
 func (c config) interactive() bool {
-	return c.message == "" && !c.reads() && !c.plugins
+	return c.message == "" && !c.plugins
 }
-
-// reads reports whether the flags only print past sessions: no agent
-// runs, so run settings cannot stop it.
-func (c config) reads() bool { return c.list || c.show != "" }
 
 // validate refuses flags that cannot go together, before anything
 // starts.
@@ -110,7 +102,7 @@ func (c config) validate() error {
 	default:
 		return fmt.Errorf("--output %q: want %s or %s", c.output, outputText, outputJSON)
 	}
-	if c.approve && !c.interactive() && !c.reads() {
+	if c.approve && !c.interactive() {
 		return errors.New("--approve needs a session: a single run has nobody to ask")
 	}
 	return nil
@@ -153,10 +145,8 @@ func parseArgs() config {
 	var c config
 	flag.StringVar(&c.message, "m", "", "Message: runs nib once with this prompt instead of starting a session; - reads it from stdin")
 	flag.StringVar(&c.output, "output", "", "With -m, what the run prints: text (the answer, the default) or json (success, summary, errors)")
-	flag.StringVar(&c.root, "root", "", "Working directory for bash and demarkus root (default: cwd)")
-	flag.BoolVar(&c.list, "list", false, "Print the session index and exit")
-	flag.StringVar(&c.show, "show", "", "Print a specific session's memory page and exit")
-	flag.BoolVar(&c.plugins, "plugins", false, "Print the wired plug-in manifest (provider, store, tools, commands) and exit")
+	flag.StringVar(&c.root, "root", "", "The project directory (default: cwd)")
+	flag.BoolVar(&c.plugins, "plugins", false, "Print the wired plug-in manifest (provider, plugins, tools, commands) and exit")
 	flag.StringVar(&c.with, "with", "", "Extensions to switch on for this run, comma-separated")
 	flag.StringVar(&c.without, "without", "", "Extensions to switch off for this run, comma-separated")
 	flag.BoolVar(&c.approve, "approve", false, "Start the session in approve mode: ask before each command and file change")
@@ -193,23 +183,21 @@ func run() error {
 	if err != nil {
 		return setupErr("resolve root: %v", err)
 	}
-	// Settled before the memory server starts, cheapest first: a bad
-	// setting or message then costs nothing.
-	var chosen choices
-	if !cfg.reads() {
-		if chosen, err = cfg.choices(); err != nil {
-			return setupErr("%v", err)
-		}
-		if !cfg.plugins {
-			if cfg.message, err = messageFrom(cfg.message, os.Stdin); err != nil {
-				return err
-			}
+	// Settled before anything starts, cheapest first: a bad setting or
+	// message then costs nothing.
+	chosen, err := cfg.choices()
+	if err != nil {
+		return setupErr("%v", err)
+	}
+	if !cfg.plugins {
+		if cfg.message, err = messageFrom(cfg.message, os.Stdin); err != nil {
+			return err
 		}
 	}
 
 	// An interactive session takes Ctrl-C itself: it stops a run
 	// without ending the session.
-	signals := []os.Signal{syscall.SIGTERM}
+	signals := []os.Signal{syscall.SIGTERM, syscall.SIGHUP}
 	var interrupt chan os.Signal
 	if cfg.interactive() {
 		interrupt = make(chan os.Signal, 1)
@@ -225,27 +213,14 @@ func run() error {
 	startCtx, started := cancelOn(ctx, interrupt)
 	defer started()
 
-	mem, err := demarkus.Open(startCtx, root)
-	if err != nil {
-		return setupErr("memory: %v", err)
-	}
-	defer func() {
-		if cerr := mem.Close(); cerr != nil {
-			slog.Warn("memory close", "err", cerr)
-		}
-	}()
-
+	ensureMemory(startCtx)
 	switch {
-	case cfg.list:
-		return listSessions(ctx, mem.Store)
-	case cfg.show != "":
-		return showSession(ctx, mem.Store, cfg.show)
 	case cfg.plugins:
-		return printPlugins(ctx, root, mem.Store, chosen)
+		return printPlugins(ctx, root, chosen)
 	case cfg.interactive():
-		return runInteractive(ctx, startCtx, started, root, mem.Store, chosen, interrupt)
+		return runInteractive(ctx, startCtx, started, root, chosen, interrupt)
 	default:
-		return runAgent(ctx, root, mem.Store, cfg.message, chosen, cfg.output == outputJSON)
+		return runAgent(ctx, root, cfg.message, chosen, cfg.output == outputJSON)
 	}
 }
 
@@ -318,8 +293,8 @@ func openDebugLog(name string) (*os.File, error) {
 	return f, nil
 }
 
-// resolveRoot returns the working directory for bash and demarkus. The
-// override flag takes precedence when set; otherwise cwd.
+// resolveRoot returns the project directory: the override flag when
+// set, otherwise cwd.
 func resolveRoot(override string) (string, error) {
 	if override != "" {
 		abs, err := filepath.Abs(override)
@@ -390,54 +365,4 @@ func credentialHint(r *llmconfig.Resolved, root string) string {
 		return fmt.Sprintf("set %s or configure %s", r.APIKeyEnv, cfgPath)
 	}
 	return fmt.Sprintf("set LLM_API_KEY or configure %s", cfgPath)
-}
-
-// buildSystemPrompt expands the embedded prompt template with the
-// session ID, so the agent knows the exact path to write to.
-func buildSystemPrompt(sessionID string) string {
-	return strings.ReplaceAll(systemPromptTemplate, "{{SESSION_ID}}", sessionID)
-}
-
-// listSessions prints /nibster/index.md to stdout, or a placeholder if
-// the index does not exist yet.
-func listSessions(ctx context.Context, store memory.Store) error {
-	doc, err := store.Fetch(ctx, indexPath)
-	if errors.Is(err, memory.ErrNotFound) {
-		fmt.Println("(no sessions yet)")
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("read index: %w", err)
-	}
-	printDoc(doc.Body)
-	return nil
-}
-
-// showSession prints /nibster/sessions/<id>.md to stdout. Validates id
-// against the canonical session-ID shape so a path-like value (../foo,
-// absolute paths, embedded slashes) cannot escape sessionsDir and read
-// arbitrary documents from the store.
-func showSession(ctx context.Context, store memory.Store, id string) error {
-	if !validSessionID(id) {
-		return setupErr("invalid session id %q (expected <YYYY-MM-DD-HHMMSS>-<slug>-<hex>)", id)
-	}
-	path := sessionsDir + "/" + id + ".md"
-	doc, err := store.Fetch(ctx, path)
-	if errors.Is(err, memory.ErrNotFound) {
-		return fmt.Errorf("session %q not found", id)
-	}
-	if err != nil {
-		return fmt.Errorf("read session: %w", err)
-	}
-	printDoc(doc.Body)
-	return nil
-}
-
-// printDoc writes a memory document body to stdout, ensuring it ends
-// with a newline so the shell prompt never lands mid-line.
-func printDoc(body string) {
-	fmt.Print(body)
-	if !strings.HasSuffix(body, "\n") {
-		fmt.Println()
-	}
 }

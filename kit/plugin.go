@@ -50,8 +50,7 @@ const (
 	// metadata; the [llm.Provider] interface has no Describe method
 	// and cannot, since ai/llm cannot depend on kit).
 	KindProvider PluginKind = "provider"
-	// KindStore tags a memory.Store (binary supplies the metadata
-	// for the same layering reason as KindProvider).
+	// KindStore tags a memory store, when a host has one to list.
 	KindStore PluginKind = "store"
 	// KindContext tags text injected into the system prompt. Source
 	// names its origin, such as a repository's AGENTS.md.

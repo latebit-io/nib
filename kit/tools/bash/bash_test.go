@@ -262,3 +262,13 @@ func TestHeadTailWriter_TotalTracking(t *testing.T) {
 func TestTool_SatisfiesContract(t *testing.T) {
 	contracttest.Tool(t, func() kit.Tool { return New(t.TempDir()) })
 }
+
+// TestTool_ProjectDirInEnv: a shell line written for Claude Code finds
+// the project where it looks for it.
+func TestTool_ProjectDirInEnv(t *testing.T) {
+	dir := t.TempDir()
+	result := New(dir).Execute(context.Background(), bashCall(`echo "at:$CLAUDE_PROJECT_DIR"`))
+	if !strings.Contains(result.Content, "at:"+dir) {
+		t.Errorf("output = %q; want the project directory %s", result.Content, dir)
+	}
+}

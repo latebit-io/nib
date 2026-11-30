@@ -154,6 +154,21 @@ func (g *Gate) Mode() Mode {
 	return g.s.mode
 }
 
+// Ask puts a question that is not the gate's own, such as a plugin
+// hook's, to the person in either mode. asked is false when the session
+// has nobody to ask.
+func (g *Gate) Ask(ctx context.Context, r Request) (decision Decision, asked bool, err error) {
+	asker := g.asker()
+	if asker == nil {
+		return Deny, false, nil
+	}
+	if r.Detail == "" {
+		r.Detail = preview(r.Args)
+	}
+	decision, err = asker(ctx, r)
+	return decision, true, err
+}
+
 // grant is what one approval covers: the tool and its exact arguments.
 type grant struct {
 	tool, args string

@@ -31,7 +31,6 @@ linters:
         # of provider/brand knowledge.
         ports-stay-pure:
           files:
-            - "**/kit/memory/*.go"
             - "**/kit/event/*.go"
             - "**/kit/toolperm/*.go"
             - "**/kit/hookspec/*.go"
@@ -86,18 +85,16 @@ linters:
             - "!**/kit/hookrun/*.go"
             - "!**/kit/mcp/*.go"
             - "!**/kit/pluginstore/*.go"
-            - "!**/kit/memory/demarkus/server/*.go"
             - "!**/kit/lsp/*.go"
           deny:
             - pkg: "os/exec"
-              desc: "process execution only in proc, tools/bash, dyncontext, hookrun, mcp, pluginstore, memory/demarkus/server, lsp"
+              desc: "process execution only in proc, tools/bash, dyncontext, hookrun, mcp, pluginstore, lsp"
 
-        # Network access is confined to the demarkus binary installer, the
-        # MCP client's HTTP transport and sign-in, A2A, and the origin rules.
+        # Network access is confined to the MCP client's HTTP transport and
+        # sign-in, A2A, and the origin rules.
         http-allowlist:
           files:
             - "$all"
-            - "!**/kit/memory/demarkus/server/*.go"
             - "!$test"
             - "!**/kit/mcp/http.go"
             - "!**/kit/mcp/oauth.go"
@@ -106,7 +103,7 @@ linters:
             - "!**/kit/internal/httporigin/httporigin.go"
           deny:
             - pkg: "net/http"
-              desc: "kit is offline except the demarkus binary installer, the MCP client's HTTP transport and A2A"
+              desc: "kit is offline except the MCP client's HTTP transport and A2A"
 
         # The MCP SDK reaches the network: only kit/mcp may use it.
         mcp-sdk-confined:
@@ -145,5 +142,3 @@ linters:
               desc: "tools must not import pluginstore"
             - pkg: "github.com/latebit-io/nib/kit/headless"
               desc: "tools must not import headless"
-            - pkg: "github.com/latebit-io/nib/kit/memory/demarkus"
-              desc: "tools depend on the memory port, not a concrete adapter"

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -121,6 +122,7 @@ type Registry struct {
 	mu       sync.RWMutex
 	commands map[string]*registryEntry // canonical name -> entry
 	aliases  map[string]string         // alias -> canonical name
+	optional map[string]string         // optional alias -> canonical name; consulted last
 }
 
 // NewRegistry returns an empty Registry ready for [Register] calls.
@@ -128,12 +130,13 @@ func NewRegistry() *Registry {
 	return &Registry{
 		commands: make(map[string]*registryEntry),
 		aliases:  make(map[string]string),
+		optional: make(map[string]string),
 	}
 }
 
 // Register adds c. A higher-ranked kind replaces a lower one and a
 // lower one is ignored, except over a builtin ([ErrReserved]); the same
-// kind, an invalid name or a clashing alias is an error. Nothing is removed.
+// kind, an invalid name or a clashing alias is an error. No command is removed.
 func (r *Registry) Register(c Command) error {
 	if c == nil {
 		return errors.New("command: nil registration")
@@ -207,6 +210,7 @@ func (r *Registry) Register(c Command) error {
 			delete(r.aliases, a)
 		}
 		delete(r.commands, canon)
+		maps.DeleteFunc(r.optional, func(_, owner string) bool { return owner == canon })
 	}
 
 	entry := &registryEntry{
@@ -218,6 +222,14 @@ func (r *Registry) Register(c Command) error {
 	r.commands[canon] = entry
 	for _, a := range canonAliases {
 		r.aliases[a] = canon
+	}
+	// Kept apart and looked up last, so any command or alias, earlier or
+	// later, has the name first; among optional ones the first keeps it.
+	for _, a := range def.OptionalAliases {
+		oa := strings.ToLower(a)
+		if _, taken := r.optional[oa]; !taken && ValidName(oa) {
+			r.optional[oa] = canon
+		}
 	}
 	return nil
 }
@@ -258,6 +270,9 @@ func (r *Registry) lookup(name string) (Command, bool) {
 		if entry, ok := r.commands[canon]; ok {
 			return entry.cmd, true
 		}
+	}
+	if entry, ok := r.commands[r.optional[key]]; ok {
+		return entry.cmd, true
 	}
 	return nil, false
 }

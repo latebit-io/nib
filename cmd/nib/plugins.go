@@ -18,7 +18,6 @@ import (
 	"github.com/latebit-io/nib/kit/extension/patch"
 	"github.com/latebit-io/nib/kit/extension/workspace"
 	"github.com/latebit-io/nib/kit/mcp"
-	"github.com/latebit-io/nib/kit/memory"
 	"github.com/latebit-io/nib/kit/nib"
 )
 
@@ -29,6 +28,8 @@ type choices struct {
 	approve  bool
 	limits   nib.Limits
 	session  string // the session's id, for hooks
+	// transcript keeps the hooks a log of the session's tool calls.
+	transcript bool
 	// providerFor builds a subagent's model on the profile in use.
 	providerFor func(model, effort string) (llm.Provider, error)
 	// editor and servers come from an editor hosting the session: its
@@ -65,7 +66,7 @@ func providerFor(current func() *llmconfig.Resolved) func(model, effort string) 
 // assemble builds the session's blocks for root: the one assembly a
 // run, a session and `--plugins` all use, so the manifest cannot drift
 // from the run. Warnings go to stderr. The caller closes the result.
-func assemble(ctx context.Context, root, prompt string, store memory.Store, chosen choices) (*nib.Assembly, error) {
+func assemble(ctx context.Context, root, prompt string, chosen choices) (*nib.Assembly, error) {
 	registry, err := extension.NewRegistry(workspace.Spec(), code.Spec(), patch.Spec())
 	if err != nil {
 		return nil, err
@@ -86,7 +87,6 @@ func assemble(ctx context.Context, root, prompt string, store memory.Store, chos
 	a, err := nib.Assemble(ctx, nib.Options{
 		Dir:          root,
 		SystemPrompt: prompt,
-		Store:        store,
 		Editor:       chosen.editor,
 		MCP:          discovery,
 		MCPTokens:    tokens,
@@ -96,11 +96,13 @@ func assemble(ctx context.Context, root, prompt string, store memory.Store, chos
 		Limits:       chosen.limits,
 		Plugins:      plugins,
 		SessionID:    chosen.session,
+		Transcript:   chosen.transcript,
 		ProviderFor:  chosen.providerFor,
 	})
 	if err != nil {
 		return nil, err
 	}
+	unaskedMemoryReads(a.Permission)
 	printWarnings(a.Warnings, root)
 	return a, nil
 }
@@ -149,10 +151,10 @@ func closeAssembly(a *nib.Assembly) {
 	}
 }
 
-// printPlugins prints the manifest: the provider, the store, and every
+// printPlugins prints the manifest: the provider and every
 // block the session would run with. A broken sign-in store degrades to
 // "(none)": the manifest is a diagnostic and must still print.
-func printPlugins(ctx context.Context, root string, store memory.Store, chosen choices) error {
+func printPlugins(ctx context.Context, root string, chosen choices) error {
 	resolved, err := nib.ResolveProvider(root)
 	if err != nil {
 		slog.Debug("plugins: oauth store unavailable", "err", err)
@@ -161,16 +163,13 @@ func printPlugins(ctx context.Context, root string, store memory.Store, chosen c
 	if resolved.HasProvider() {
 		provider = kit.Plugin{Kind: kit.KindProvider, Name: resolved.Profile, Description: resolved.DisplayModel()}
 	}
-	a, err := assemble(ctx, root, "", store, chosen)
+	a, err := assemble(ctx, root, "", chosen)
 	if err != nil {
 		return setupErr("%v", err)
 	}
 	defer closeAssembly(a)
 
-	plugins := append([]kit.Plugin{
-		provider,
-		{Kind: kit.KindStore, Name: "demarkus", Description: "Mark Protocol versioned memory"},
-	}, a.Plugins...)
+	plugins := append([]kit.Plugin{provider}, a.Plugins...)
 	fmt.Print(kit.RenderPlugins(plugins))
 	return nil
 }

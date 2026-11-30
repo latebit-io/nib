@@ -17,7 +17,6 @@ import (
 	"github.com/latebit-io/nib/ai/llmconfig"
 	"github.com/latebit-io/nib/ai/llmtest"
 	"github.com/latebit-io/nib/kit/acp"
-	"github.com/latebit-io/nib/kit/memory"
 	"github.com/latebit-io/nib/kit/permission"
 )
 
@@ -176,7 +175,7 @@ func TestACP_Session(t *testing.T) {
 	cfg := acp.Config{Open: func(ctx context.Context, req acp.OpenRequest) (*acp.Session, error) {
 		servers, skipped := editorServers(req.Servers)
 		var err error
-		s, err = newSession(ctx, req.Dir, "base", nil, &llmconfig.Resolved{}, provider, choices{editor: req.Client.Files(), servers: servers})
+		s, err = newSession(ctx, req.Dir, "base", &llmconfig.Resolved{}, provider, choices{editor: req.Client.Files(), servers: servers})
 		if err != nil {
 			return nil, err
 		}
@@ -264,7 +263,7 @@ func TestACP_Setup(t *testing.T) {
 	if err := runACP([]string{"extra"}); err == nil || !strings.Contains(err.Error(), "usage: nib acp") {
 		t.Errorf("nib acp extra: %v; want the usage", err)
 	}
-	if _, err := openACP(t.Context(), acp.OpenRequest{Dir: t.TempDir()}, choices{}, nil); !errors.Is(err, acp.ErrAuthRequired) || !strings.Contains(err.Error(), "no LLM credentials") {
+	if _, err := openACP(t.Context(), acp.OpenRequest{Dir: t.TempDir()}, choices{}); !errors.Is(err, acp.ErrAuthRequired) || !strings.Contains(err.Error(), "no LLM credentials") {
 		t.Errorf("a session without credentials: %v; want a sign-in asked for", err)
 	}
 	// A project's own sign-in profile: the answer names the project,
@@ -277,36 +276,8 @@ func TestACP_Setup(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(project, ".project", "llm.json"), []byte(profile), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := openACP(t.Context(), acp.OpenRequest{Dir: project}, choices{}, nil); !errors.Is(err, acp.ErrAuthRequired) || !strings.Contains(err.Error(), "run nib login --root "+project+" work") {
+	if _, err := openACP(t.Context(), acp.OpenRequest{Dir: project}, choices{}); !errors.Is(err, acp.ErrAuthRequired) || !strings.Contains(err.Error(), "run nib login --root "+project+" work") {
 		t.Errorf("a project profile without a sign-in: %v; want the sign-in for that project named", err)
-	}
-
-	// One project under two spellings shares one store.
-	opens, closes, opened := 0, 0, ""
-	mem := &stores{dial: func(_ context.Context, root string) (memory.Store, func() error, error) {
-		opens, opened = opens+1, root
-		return nil, func() error { closes++; return nil }, nil
-	}}
-	link := filepath.Join(t.TempDir(), "link")
-	if err := os.Symlink(project, link); err != nil {
-		t.Fatal(err)
-	}
-	real, err := filepath.EvalSymlinks(project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, first, err1 := mem.acquire(t.Context(), link)
-	_, second, err2 := mem.acquire(t.Context(), project)
-	if err1 != nil || err2 != nil || opens != 1 || opened != real {
-		t.Fatalf("a link and its project: %d opens of %q (%v, %v); want one store, opened at %s", opens, opened, err1, err2, real)
-	}
-	first()
-	first() // releasing twice gives it back once
-	if closes != 0 {
-		t.Error("the store was closed while a session still held it")
-	}
-	if second(); closes != 1 || len(mem.open) != 0 {
-		t.Errorf("after the last release: %d closes, %d stores open; want it closed", closes, len(mem.open))
 	}
 
 	methods := signInMethods([]string{"chatgpt"})

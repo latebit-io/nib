@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/latebit-io/nib/ai/brand"
+	"github.com/latebit-io/nib/kit/internal/userconfig"
 	"github.com/latebit-io/nib/kit/proc"
 )
 
@@ -37,11 +37,10 @@ func Add(ctx context.Context, repo, name string) (*Tree, error) {
 	if err != nil {
 		return nil, err
 	}
-	cache, err := os.UserCacheDir()
+	parent, err := userconfig.CachePath("worktrees")
 	if err != nil {
 		return nil, fmt.Errorf("worktree: %w", err)
 	}
-	parent := filepath.Join(cache, brand.ConfigDirName, "worktrees")
 	if err := os.MkdirAll(parent, 0o700); err != nil {
 		return nil, fmt.Errorf("worktree: %w", err)
 	}

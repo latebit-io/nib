@@ -17,7 +17,6 @@ import (
 	"github.com/latebit-io/nib/kit/command"
 	"github.com/latebit-io/nib/kit/extension"
 	"github.com/latebit-io/nib/kit/hookspec"
-	"github.com/latebit-io/nib/kit/memory"
 	"github.com/latebit-io/nib/kit/nib"
 	"github.com/latebit-io/nib/kit/permission"
 	"github.com/latebit-io/nib/kit/repl"
@@ -52,11 +51,11 @@ type frontend interface {
 }
 
 // newSession assembles the blocks for root and an agent on them.
-func newSession(ctx context.Context, root, prompt string, store memory.Store, resolved *llmconfig.Resolved, provider llm.Provider, chosen choices) (*session, error) {
+func newSession(ctx context.Context, root, prompt string, resolved *llmconfig.Resolved, provider llm.Provider, chosen choices) (*session, error) {
 	s := &session{root: root, resolved: resolved, provider: provider, switches: chosen.switches}
 	// A subagent's model follows /model: the profile is read when it starts.
 	chosen.providerFor = providerFor(func() *llmconfig.Resolved { return s.resolved })
-	assembly, err := assemble(ctx, root, prompt, store, chosen)
+	assembly, err := assemble(ctx, root, prompt, chosen)
 	if err != nil {
 		return nil, err
 	}
@@ -110,14 +109,14 @@ const endedByPerson = "prompt_input_exit"
 // runInteractive is the line-based session: the default when nib is
 // started without a message. Ctrl-C cancels startCtx until started is
 // called; from then on interrupt delivers it to the session.
-func runInteractive(ctx, startCtx context.Context, started func(), root string, store memory.Store, chosen choices, interrupt <-chan os.Signal) error {
+func runInteractive(ctx, startCtx context.Context, started func(), root string, chosen choices, interrupt <-chan os.Signal) error {
 	resolved, provider, err := newProvider(root)
 	if err != nil {
 		return err
 	}
-	sessionID := newSessionID(time.Now(), "interactive")
-	chosen.session = sessionID
-	s, err := newSession(startCtx, root, buildSystemPrompt(sessionID), store, resolved, provider, chosen)
+	chosen.session = newSessionID(time.Now(), "interactive")
+	chosen.transcript = true
+	s, err := newSession(startCtx, root, systemPrompt, resolved, provider, chosen)
 	if err != nil {
 		return setupErr("%v", err)
 	}
@@ -149,9 +148,7 @@ func runInteractive(ctx, startCtx context.Context, started func(), root string, 
 		return setupErr("%v", err)
 	}
 	fmt.Fprintln(os.Stderr, "nib: /help lists commands; Ctrl-C stops a run, or leaves when nothing is running.")
-	err = r.Run(ctx)
-	recordSession(store, sessionID, "(interactive session)", statusSuccess)
-	return err
+	return r.Run(ctx)
 }
 
 // extensionCommand is /extension: it lists the extensions, or switches

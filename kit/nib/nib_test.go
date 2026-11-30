@@ -24,6 +24,8 @@ import (
 	"github.com/latebit-io/nib/kit/permission"
 	"github.com/latebit-io/nib/kit/pluginstore"
 	"github.com/latebit-io/nib/kit/proc"
+	"github.com/latebit-io/nib/kit/skill"
+	"github.com/latebit-io/nib/kit/subagent"
 )
 
 type noArgs struct{}
@@ -79,7 +81,7 @@ func installPlugin(t *testing.T, src string) (*pluginstore.Store, pluginstore.In
 func project(t *testing.T) (root, sub string) {
 	t.Helper()
 	isolateHome(t)
-	t.Setenv("NIB_GLOBAL_SKILLS_DIR", t.TempDir())
+	t.Setenv(skill.EnvGlobalDir, t.TempDir())
 
 	root = t.TempDir()
 	sub = filepath.Join(root, "pkg")
@@ -308,7 +310,7 @@ func TestAgent_BudgetEndsTheRun(t *testing.T) {
 // but not the delegation tools, and its answer reaches the parent.
 func TestAgent_Delegates(t *testing.T) {
 	root, sub := project(t)
-	t.Setenv("NIB_GLOBAL_AGENTS_DIR", t.TempDir())
+	t.Setenv(subagent.EnvGlobalDir, t.TempDir())
 	write(t, filepath.Join(root, ".project", "agents", "helper.md"), "---\nname: helper\ndescription: Helps.\n---\nYou help.\n")
 	a, err := Assemble(context.Background(), Options{Dir: sub, Toolset: kit.Toolset{Tools: []kit.Tool{named("host_tool")}}})
 	if err != nil {
@@ -411,7 +413,7 @@ func TestAgent_SkillDirectivesGoThroughTheGate(t *testing.T) {
 
 	// A subagent not granted the shell gets none for a skill's directives.
 	a.Permission.SetMode(permission.Autonomous)
-	t.Setenv("NIB_GLOBAL_AGENTS_DIR", t.TempDir())
+	t.Setenv(subagent.EnvGlobalDir, t.TempDir())
 	write(t, filepath.Join(root, ".project", "agents", "reader.md"), "---\nname: reader\ndescription: Reads.\ntools: skill_probe\n---\nYou read.\n")
 	b, err := Assemble(context.Background(), Options{Dir: sub, Extensions: registry})
 	if err != nil {
@@ -448,7 +450,7 @@ func TestAgent_WorktreeSubagent(t *testing.T) {
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
-	t.Setenv("NIB_GLOBAL_AGENTS_DIR", t.TempDir())
+	t.Setenv(subagent.EnvGlobalDir, t.TempDir())
 	write(t, filepath.Join(root, ".project", "agents", "iso.md"), "---\nname: iso\ndescription: Works apart.\nisolation: worktree\n---\nYou work apart.\n")
 	if res := proc.Run(ctx, proc.Request{Dir: root, Shell: "git init -q && git add -A && git -c user.name=test -c user.email=test@example.invalid commit -qm first"}); res.ExitCode != 0 || res.StartErr != nil {
 		t.Fatalf("git: %s %v", res.Output, res.StartErr)
@@ -537,7 +539,7 @@ func TestAssemble_ToolNotes(t *testing.T) {
 // hooks and agents only once it is trusted.
 func TestAssemble_Plugins(t *testing.T) {
 	_, sub := project(t)
-	t.Setenv("NIB_GLOBAL_AGENTS_DIR", t.TempDir())
+	t.Setenv(subagent.EnvGlobalDir, t.TempDir())
 	src := t.TempDir()
 	write(t, filepath.Join(src, ".claude-plugin", "plugin.json"), `{"name":"kit"}`)
 	write(t, filepath.Join(src, "skills", "tidy", "SKILL.md"), "---\nname: tidy\ndescription: Tidy up.\n---\nTidy.\n")

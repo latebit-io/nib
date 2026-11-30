@@ -20,22 +20,6 @@ type Event interface {
 	Event()
 }
 
-// --- Agent mode ---
-
-// Mode controls the agent's behavior — which tools are available and
-// which prompts are used. Specializations interpret the mode (e.g. a
-// coding agent restricts edit tools in planning mode) but the modes
-// themselves are generic.
-type Mode int
-
-const (
-	// ModeExecution is the default mode: all tools available, execution prompt.
-	ModeExecution Mode = iota
-	// ModePlanning restricts the agent to read-only and memory tools,
-	// using a planning-focused prompt for conversational design.
-	ModePlanning
-)
-
 // --- Streaming + lifecycle events ---
 
 // AgentToken delivers streaming text from the LLM.
@@ -138,10 +122,8 @@ type AgentToolResult struct {
 // The frontend should enable the input prompt so the developer can continue
 // the conversation. The agent goroutine is blocked until Reply() is called.
 type AgentWaiting struct {
-	// Finished is true when the agent yielded after declaring its tracked
-	// task tree empty (sanctioned stop condition #1 — all tasks complete).
-	// Frontends can use this to distinguish "your turn to reply" from
-	// "I'm done with the planned work" without changing the input flow.
+	// Finished is true when a BeforePark hook said the work is all done,
+	// so a frontend can tell that from "your turn to reply".
 	Finished bool
 }
 
@@ -152,46 +134,9 @@ type AgentMaxTurns struct {
 	Turns int
 }
 
-// --- Status ---
+// --- Token usage ---
 
-// StatusKind is a typed enum for agent status values. Specializations may
-// declare additional values of this type for status states unique to
-// their domain (a coding agent adds StatusReviewing, StatusLinting,
-// etc.). Frontends rendering an unknown StatusKind should fall back to
-// the raw string.
-type StatusKind string
-
-const (
-	// StatusIdle means the agent is not active.
-	StatusIdle StatusKind = "idle"
-	// StatusThinking means the agent is processing / waiting on the LLM.
-	StatusThinking StatusKind = "thinking"
-	// StatusPlanning means the agent is in planning mode.
-	StatusPlanning StatusKind = "planning"
-	// StatusPlanningWaiting means planning is done and the agent awaits user action.
-	StatusPlanningWaiting StatusKind = "planning-waiting"
-	// StatusWaiting means the agent is waiting for user input.
-	StatusWaiting StatusKind = "waiting"
-	// StatusFinished is a turn-end idle state like StatusWaiting, but the
-	// agent yielded after declaring its tracked task tree empty (sanctioned
-	// stop condition #1). Distinct surface so the developer can tell at a
-	// glance whether the pause is "your turn to reply" or "I think all work
-	// is done — type a new goal or close the session." Both states accept
-	// the same input flow; the difference is purely diagnostic.
-	StatusFinished StatusKind = "finished"
-)
-
-// AgentStatus updates the agent status display.
-type AgentStatus struct {
-	// Status is the current agent status kind.
-	Status StatusKind
-}
-
-// --- Token usage / compaction ---
-
-// AgentTurnUsage reports token consumption for a single agent turn
-// (one or more LLM Stream calls). Combines provider-reported exact
-// counts with client-side composition estimates.
+// AgentTurnUsage reports the provider-reported token use of one turn.
 type AgentTurnUsage struct {
 	// Turn is the 1-indexed turn number within this agent run.
 	Turn int
@@ -203,41 +148,6 @@ type AgentTurnUsage struct {
 	CachedTokens int
 	// ToolCalls is the number of tool calls dispatched in this turn.
 	ToolCalls int
-
-	// Client-side estimates (always available).
-	// SystemEst is the estimated system prompt tokens.
-	SystemEst int
-	// ToolsEst is the estimated tool definition tokens.
-	ToolsEst int
-	// HistoryEst is the estimated conversation history tokens.
-	HistoryEst int
-	// NewEst is the estimated new input tokens.
-	NewEst int
-	// CompletionEst is the estimated output tokens (from streamed content length).
-	CompletionEst int
-}
-
-// AgentInputEstimate signals the estimated input token composition before
-// an LLM call starts. Sent right before Stream() so the frontend can show
-// real-time input cost while the response is streaming.
-type AgentInputEstimate struct {
-	// System is the estimated system prompt tokens.
-	System int
-	// Tools is the estimated tool definition tokens.
-	Tools int
-	// History is the estimated conversation history tokens.
-	History int
-	// New is the estimated new input tokens.
-	New int
-}
-
-// AgentCompacted signals that conversation history was compacted to reduce
-// token usage. Emitted once per compaction pass, before the next LLM call.
-type AgentCompacted struct {
-	// BeforeTokens is the estimated history tokens before compaction.
-	BeforeTokens int
-	// AfterTokens is the estimated history tokens after compaction.
-	AfterTokens int
 }
 
 // --- Marker method implementations ---
@@ -263,14 +173,5 @@ func (AgentWaiting) Event() {}
 // Event marks AgentMaxTurns as a kit agent event.
 func (AgentMaxTurns) Event() {}
 
-// Event marks AgentStatus as a kit agent event.
-func (AgentStatus) Event() {}
-
 // Event marks AgentTurnUsage as a kit agent event.
 func (AgentTurnUsage) Event() {}
-
-// Event marks AgentInputEstimate as a kit agent event.
-func (AgentInputEstimate) Event() {}
-
-// Event marks AgentCompacted as a kit agent event.
-func (AgentCompacted) Event() {}

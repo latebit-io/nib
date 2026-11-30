@@ -10,10 +10,16 @@ happens when that part changes, and when v1 will be considered.
 | ------- | -------------------------------------- |
 | `ai`    | every package outside `internal/`      |
 | `agent` | every package outside `internal/`      |
-| `kit`   | package `kit` and package `kit/event`  |
+| `kit`   | packages `kit`, `kit/event`, `kit/command`, `kit/dyncontext` and `kit/toolperm` |
+
+The last three are covered because package `kit` names their types: a
+change inside them could otherwise break a consumer of `kit` unmarked.
 
 Every other `kit` package is plumbing for the `nib` binary. It is exported
-so that binary can use it, and it can change in any release.
+so that binary can use it, and it can change in any release. That includes
+what an extension is written against (`kit/extension`, `kit/nib`,
+`kit/permission`, `kit/editor`): those join the promise when a second
+program builds an extension.
 
 `cmd/*` and `conformance` are not released and carry no promise.
 

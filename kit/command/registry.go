@@ -114,11 +114,9 @@ type registryEntry struct {
 	aliases []string // canonical aliases owned by this entry
 }
 
-// Registry is the dispatch table for slash commands. Safe for
-// concurrent Lookup, List, and Dispatch; Register serializes
-// against itself.
-//
-// The zero value is unusable — construct via [NewRegistry].
+// Registry is the dispatch table for slash commands. Safe for concurrent
+// List and Dispatch; Register serializes against itself. The zero value
+// is unusable: construct with [NewRegistry].
 type Registry struct {
 	mu       sync.RWMutex
 	commands map[string]*registryEntry // canonical name -> entry
@@ -179,7 +177,7 @@ func (r *Registry) Register(c Command) error {
 	}
 	// Symmetric with the alias checks below: a canonical name that is
 	// already some other command's alias would silently shadow that
-	// alias in Lookup (canonical names win), so reject it.
+	// alias in lookup (canonical names win), so reject it.
 	if owner, exists := r.aliases[canon]; exists && owner != canon {
 		return fmt.Errorf("command %q: name collides with alias on %q", canon, owner)
 	}
@@ -246,10 +244,10 @@ func (r *Registry) RegisterAll(cmds ...Command) (skipped []error, err error) {
 	return skipped, nil
 }
 
-// Lookup resolves a name (or alias) to its registered command.
+// lookup resolves a name (or alias) to its registered command.
 // Match is case-insensitive on the lookup key; the returned
 // command's canonical name is whatever it registered under.
-func (r *Registry) Lookup(name string) (Command, bool) {
+func (r *Registry) lookup(name string) (Command, bool) {
 	key := strings.ToLower(name)
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -315,7 +313,7 @@ func (r *Registry) Dispatch(
 		opt(o)
 	}
 
-	cmd, found := r.Lookup(name)
+	cmd, found := r.lookup(name)
 	if !found {
 		// Per CommandError doc: for unknown commands, Name is the name
 		// the user typed (which is what we have — there is no canonical

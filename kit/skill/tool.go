@@ -122,16 +122,15 @@ func SharedGlobalDir() (string, bool) {
 	return filepath.Join(home, sharedDir), true
 }
 
+// EnvGlobalDir overrides the user-global skills directory when set
+// non-empty; project skills are unaffected.
+const EnvGlobalDir = brand.EnvPrefix + "GLOBAL_SKILLS_DIR"
+
 // GlobalDir returns the user-global skills directory and true, or
-// ("", false) when it cannot be resolved (no UserConfigDir on this
-// platform). The default is <UserConfigDir>/<brand.ConfigDirName>/skills,
-// mirroring the global-commands convention; [brand.EnvKeyGlobalSkillsDir]
-// overrides it when set non-empty.
+// ("", false) when the user config directory cannot be resolved. The
+// default is "skills" in nib's config directory; [EnvGlobalDir] overrides.
 func GlobalDir() (string, bool) {
-	if dir := os.Getenv(brand.EnvKeyGlobalSkillsDir); dir != "" {
-		return dir, true
-	}
-	dir, err := userconfig.Path("skills")
+	dir, err := userconfig.PathOr(EnvGlobalDir, "skills")
 	if err != nil {
 		slog.Warn("skill: skipping the global skills layer", "err", err)
 		return "", false

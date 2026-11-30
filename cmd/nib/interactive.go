@@ -396,7 +396,7 @@ func (s *session) usage(sess command.Session, _ string) error {
 // compact frees context: older tool output goes as a line from the next request.
 func (s *session) compact(sess command.Session, _ string) error {
 	if !s.assembly.Compact() {
-		return errors.New("tool output trimming is off (NIB_TOOL_OUTPUT_CAP_DISABLED)")
+		return errors.New("tool output trimming is off (" + envToolOutputCapDisabled + ")")
 	}
 	sess.Display("Older tool output goes as one line each from the next request.")
 	return nil

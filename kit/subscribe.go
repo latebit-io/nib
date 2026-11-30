@@ -5,14 +5,9 @@ import (
 	"github.com/latebit-io/nib/kit/eventbus"
 )
 
-// DropPolicy names how the bus reacts when a subscriber's inbox is full for
-// an event of a given class. [Block] preserves delivery by applying
-// backpressure; [Drop] preserves publisher progress and increments
-// [Subscription.Drops].
-//
-// The zero value resolves to [Drop] for [event.AgentToken],
-// [event.AgentTurnUsage], and [event.AgentInputEstimate]. It resolves to
-// [Block] for every other event.
+// DropPolicy says what the bus does when a subscriber's inbox is full:
+// [Block] applies backpressure, [Drop] discards and counts the loss in
+// [Subscription.Drops]. Zero is Drop for tokens and usage, else Block.
 type DropPolicy int
 
 const (
@@ -37,8 +32,8 @@ type SubscribeOptions struct {
 	// BufferSize is the subscriber inbox capacity. Values below one use 64.
 	BufferSize int
 
-	// OnStreamingFull controls delivery when AgentToken, AgentTurnUsage, or
-	// AgentInputEstimate would block. Zero resolves to Drop.
+	// OnStreamingFull controls delivery when AgentToken or AgentTurnUsage
+	// would block. Zero resolves to Drop.
 	OnStreamingFull DropPolicy
 
 	// OnControlFull controls delivery for every other event. Zero resolves
@@ -83,7 +78,7 @@ func toEventBusOptions(opts SubscribeOptions) eventbus.SubscribeOptions {
 
 func isStreamingEvent(ev event.Event) bool {
 	switch ev.(type) {
-	case event.AgentToken, event.AgentTurnUsage, event.AgentInputEstimate:
+	case event.AgentToken, event.AgentTurnUsage:
 		return true
 	default:
 		return false

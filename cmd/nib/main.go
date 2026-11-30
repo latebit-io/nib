@@ -30,8 +30,11 @@ import (
 //go:embed prompt.md
 var systemPromptTemplate string
 
+// debugLogName is the debug log's file name in the cache directory.
+const debugLogName = brand.Name + "-debug.log"
+
 // debugUsage is the --debug flag's help, for nib and nib serve alike.
-const debugUsage = "Debug logging to <user-cache-dir>/" + brand.ConfigDirName + "/nib-debug.log"
+const debugUsage = "Debug logging to <user-cache-dir>/" + brand.ConfigDirName + "/" + debugLogName
 
 // setupError is a configuration or environment failure: main exits
 // with code 2 for it (vs code 1 for agent runtime errors).
@@ -121,13 +124,13 @@ func (c config) choices() (choices, error) {
 	budgetCap := c.budget
 	if budgetCap == 0 {
 		var err error
-		if budgetCap, err = budget.ParseEnvCap(os.Getenv(brand.EnvKeyTaskTokenBudget)); err != nil {
-			return chosen, fmt.Errorf("%s: %w", brand.EnvKeyTaskTokenBudget, err)
+		if budgetCap, err = budget.ParseEnvCap(os.Getenv(envTaskTokenBudget)); err != nil {
+			return chosen, fmt.Errorf("%s: %w", envTaskTokenBudget, err)
 		}
 	}
 	chosen.limits = nib.Limits{
 		TokenBudget: budgetCap,
-		NoTrimming:  os.Getenv(brand.EnvKeyToolOutputCapDisabled) != "",
+		NoTrimming:  os.Getenv(envToolOutputCapDisabled) != "",
 	}
 	return chosen, nil
 }
@@ -157,7 +160,7 @@ func parseArgs() config {
 	flag.StringVar(&c.with, "with", "", "Extensions to switch on for this run, comma-separated")
 	flag.StringVar(&c.without, "without", "", "Extensions to switch off for this run, comma-separated")
 	flag.BoolVar(&c.approve, "approve", false, "Start the session in approve mode: ask before each command and file change")
-	flag.IntVar(&c.budget, "budget", 0, "End the session's runs once this many tokens are used (default: "+brand.EnvKeyTaskTokenBudget+", else none)")
+	flag.IntVar(&c.budget, "budget", 0, "End the session's runs once this many tokens are used (default: "+envTaskTokenBudget+", else none)")
 	flag.BoolVar(&c.debug, "debug", false, debugUsage)
 	flag.Parse()
 	return c
@@ -287,7 +290,7 @@ func setupLogging(debug bool) {
 	if !debug {
 		return
 	}
-	f, err := openDebugLog("nib-debug.log")
+	f, err := openDebugLog(debugLogName)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "warning: %v — proceeding without debug log\n", err)
 		return
@@ -295,13 +298,19 @@ func setupLogging(debug bool) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(f, &slog.HandlerOptions{Level: slog.LevelDebug})))
 }
 
-// openDebugLog opens (truncating) the brand debug-log file named name
-// under the per-user cache dir. The caller owns the returned file.
+// openDebugLog opens (truncating) name in nib's directory under the
+// person's cache directory, which is theirs alone: a fixed name is safe
+// to truncate. The caller owns the returned file.
 func openDebugLog(name string) (*os.File, error) {
-	logPath, err := brand.DebugLogPath(name)
+	cacheDir, err := os.UserCacheDir()
 	if err != nil {
-		return nil, fmt.Errorf("debug log path: %w", err)
+		return nil, fmt.Errorf("resolve user cache dir: %w", err)
 	}
+	logDir := filepath.Join(cacheDir, brand.ConfigDirName)
+	if err := os.MkdirAll(logDir, 0o700); err != nil {
+		return nil, fmt.Errorf("create log dir %s: %w", logDir, err)
+	}
+	logPath := filepath.Join(logDir, name)
 	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
 	if err != nil {
 		return nil, fmt.Errorf("open debug log %s: %w", logPath, err)

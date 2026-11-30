@@ -163,14 +163,3 @@ type PromptCommand interface {
 type Poster interface {
 	Post(fn func())
 }
-
-// Completer is implemented by commands that offer argument
-// autocomplete. Optional — frontends type-assert and skip if
-// absent. Phase 1 ships zero implementations; the interface exists
-// so frontends can build autocomplete without touching kit later.
-type Completer interface {
-	// Complete returns candidate completions for the given argument
-	// prefix. Returning an empty slice means "no suggestions"; the
-	// frontend renders that as silence.
-	Complete(ctx context.Context, prefix string) []string
-}

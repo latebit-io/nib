@@ -43,6 +43,29 @@ linters:
             - pkg: "github.com/latebit-io/nib/ai"
               desc: "port packages must not import providers or brand"
 
+        # The promised packages (STABILITY.md, covered in api-check.sh) may
+        # import only each other, or an unmarked change elsewhere breaks a
+        # consumer. eventbus and proc are used inside, never in signatures.
+        stable-surface-closed:
+          list-mode: strict
+          files:
+            - "**/kit/*.go"
+            - "**/kit/event/*.go"
+            - "**/kit/command/*.go"
+            - "**/kit/dyncontext/*.go"
+            - "**/kit/toolperm/*.go"
+            - "!$test"
+          allow:
+            - $gostd
+            - "github.com/latebit-io/nib/agent"
+            - "github.com/latebit-io/nib/ai"
+            - "github.com/latebit-io/nib/kit/event$"
+            - "github.com/latebit-io/nib/kit/command$"
+            - "github.com/latebit-io/nib/kit/dyncontext$"
+            - "github.com/latebit-io/nib/kit/toolperm$"
+            - "github.com/latebit-io/nib/kit/eventbus$"
+            - "github.com/latebit-io/nib/kit/proc$"
+
         # Shared event fan-out is a pure leaf over the event vocabulary.
         eventbus-isolation:
           list-mode: strict
@@ -59,7 +82,6 @@ linters:
             - "$all"
             - "!**/kit/proc/*.go"
             - "!**/kit/tools/bash/*.go"
-            - "!**/kit/tools/git/*.go"
             - "!**/kit/dyncontext/*.go"
             - "!**/kit/hookrun/*.go"
             - "!**/kit/mcp/*.go"
@@ -68,7 +90,7 @@ linters:
             - "!**/kit/lsp/*.go"
           deny:
             - pkg: "os/exec"
-              desc: "process execution only in proc, tools/bash, tools/git, dyncontext, hookrun, mcp, pluginstore, memory/demarkus/server, lsp"
+              desc: "process execution only in proc, tools/bash, dyncontext, hookrun, mcp, pluginstore, memory/demarkus/server, lsp"
 
         # Network access is confined to the demarkus binary installer, the
         # MCP client's HTTP transport and sign-in, A2A, and the origin rules.

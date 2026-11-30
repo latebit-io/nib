@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"path"
 	"path/filepath"
 	"slices"
@@ -308,6 +307,13 @@ func (s *scoped) BindShell(r dyncontext.Runner) kit.Tool {
 	return &bound
 }
 
+// PromptGuidelines implements [kit.PromptContributor] with the wrapped
+// tool's, which the embedded interface alone would drop.
+func (s *scoped) PromptGuidelines() []string { return kit.ToolPromptGuidelines(s.Tool) }
+
+// Describe implements [kit.Described] with the wrapped tool's.
+func (s *scoped) Describe() kit.Plugin { return kit.DescribeTool(s.Tool) }
+
 // Execute implements [agent.Tool].
 func (s *scoped) Execute(ctx context.Context, call llm.ToolCall) agent.ToolResult {
 	name := call.Function.Name
@@ -421,12 +427,13 @@ func Discover(root string, plugins []PluginDir) ([]agentdef.Definition, []error)
 	return all, errs
 }
 
+// EnvGlobalDir overrides the person's agents directory when set
+// non-empty; a project's own agents are unaffected.
+const EnvGlobalDir = brand.EnvPrefix + "GLOBAL_AGENTS_DIR"
+
 // globalDir is the person's agents directory.
 func globalDir() (string, bool) {
-	if dir := os.Getenv(brand.EnvKeyGlobalAgentsDir); dir != "" {
-		return dir, true
-	}
-	dir, err := userconfig.Path("agents")
+	dir, err := userconfig.PathOr(EnvGlobalDir, "agents")
 	if err != nil {
 		slog.Warn("subagent: no personal agents", "err", err)
 		return "", false

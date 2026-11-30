@@ -1,105 +1,22 @@
-// Package brand centralises the product's brand strings so the codebase
-// can be rebranded by editing a single file. All user-facing strings —
-// binary name suggestions, env-var prefix, config dir, OAuth originator,
-// MCP server name, process label — derive from constants here. No other
-// package may hardcode "nib" (or any successor brand) in its place; do
-// the lookup via these constants instead.
+// Package brand holds the product's brand strings, so a rebrand edits
+// one file. No other package may hardcode "nib" in their place. A knob
+// only one package reads is declared there, built on [EnvPrefix].
 package brand
 
-import (
-	"fmt"
-	"os"
-	"path/filepath"
-)
-
 const (
-	// Name is the product's user-facing name. To rebrand, change this
-	// and EnvPrefix below; everything else derives from Name.
+	// Name is the product's user-facing name, and what it calls itself
+	// to other programs. To rebrand, change this and EnvPrefix.
 	Name = "nib"
 
-	// EnvPrefix is the namespace prefix for brand-owned environment
+	// EnvPrefix is the namespace prefix for the product's environment
 	// variables. Must equal strings.ToUpper(Name) + "_".
 	EnvPrefix = "NIB_"
 
-	// EnvKeyMCP carries an inline MCP server config when no .mcp.json
-	// file is present. Format: "name=command arg1 arg2;name2=...".
-	EnvKeyMCP = EnvPrefix + "MCP"
-
-	// EnvKeyToolOutputCapDisabled disables the per-tool-output cap when
-	// set non-empty — older oversize tool results are not replaced with
-	// the truncation marker, restoring uncapped baseline behaviour.
-	// Kill switch for the cap; remove once smoke testing confirms the
-	// cap is a net win on cache rate and billable tokens.
-	EnvKeyToolOutputCapDisabled = EnvPrefix + "TOOL_OUTPUT_CAP_DISABLED"
-
-	// EnvKeyTaskTokenBudget caps the tokens a session's runs may use.
-	// Unset, zero or negative means no cap; a value that is not an
-	// integer is refused at startup ([kit/budget.ParseEnvCap]).
-	EnvKeyTaskTokenBudget = EnvPrefix + "TASK_TOKEN_BUDGET"
-
-	// EnvKeyPluginsDir overrides the managed plugin store root (default
-	// <UserConfigDir>/<ConfigDirName>/plugins). Lets power users
-	// relocate it and lets tests point it at a temp dir for hermetic
-	// plugin-store coverage.
-	EnvKeyPluginsDir = EnvPrefix + "PLUGINS_DIR"
-
-	// EnvKeyGlobalSkillsDir overrides the user-global skills directory
-	// (default <UserConfigDir>/<ConfigDirName>/skills). Lets power users
-	// relocate it and lets tests point it at a temp dir for hermetic
-	// global-layer coverage. Project-local skills (.project/skills) are
-	// unaffected.
-	EnvKeyGlobalSkillsDir = EnvPrefix + "GLOBAL_SKILLS_DIR"
-
-	// EnvKeyGlobalAgentsDir overrides the user-global subagent-definitions
-	// directory (default <UserConfigDir>/<ConfigDirName>/agents). Mirrors
-	// EnvKeyGlobalSkillsDir; project-local agents (.project/agents) are
-	// unaffected.
-	EnvKeyGlobalAgentsDir = EnvPrefix + "GLOBAL_AGENTS_DIR"
-
 	// ConfigDirName is the subdirectory under [os.UserConfigDir] where
-	// persisted product config lives (style.json, llm.json, OAuth tokens).
+	// persisted product config lives (llm.json, OAuth tokens).
 	ConfigDirName = Name
-
-	// ProcessLabel is the value used for process tagging (e.g. ps -ww
-	// labelling) so external tooling can identify our processes.
-	ProcessLabel = Name
 
 	// OAuthOriginator is the originator app name sent to OpenAI during
 	// the browser auth flow.
 	OAuthOriginator = Name
-
-	// MCPServerName is the server name this process advertises to MCP
-	// clients during the initialise handshake.
-	MCPServerName = Name
 )
-
-// PluginsDir resolves the managed plugin store root:
-// <UserConfigDir>/<ConfigDirName>/plugins (e.g.
-// ~/.config/<brand>/plugins on Linux). [EnvKeyPluginsDir] overrides it
-// verbatim when set non-empty. Returns an error only when the override
-// is unset and the user config directory cannot be resolved.
-func PluginsDir() (string, error) {
-	if override := os.Getenv(EnvKeyPluginsDir); override != "" {
-		return override, nil
-	}
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		return "", fmt.Errorf("brand: resolve user config dir: %w", err)
-	}
-	return filepath.Join(dir, ConfigDirName, "plugins"), nil
-}
-
-// DebugLogPath returns <user-cache-dir>/<ConfigDirName>/<name>, making
-// the directory with mode 0700. The cache directory is the user's own,
-// so a fixed name is safe to truncate. name has no path separators.
-func DebugLogPath(name string) (string, error) {
-	cacheDir, err := os.UserCacheDir()
-	if err != nil {
-		return "", fmt.Errorf("brand: resolve user cache dir: %w", err)
-	}
-	logDir := filepath.Join(cacheDir, ConfigDirName)
-	if err := os.MkdirAll(logDir, 0o700); err != nil {
-		return "", fmt.Errorf("brand: create log dir %s: %w", logDir, err)
-	}
-	return filepath.Join(logDir, name), nil
-}

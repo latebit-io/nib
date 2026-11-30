@@ -190,7 +190,7 @@ func TestMatcher_HasArgRules(t *testing.T) {
 func TestMatcher_EmptyAllowDeniesAll(t *testing.T) {
 	t.Parallel()
 	m := New(nil, nil)
-	if m.HasAllowList() {
+	if m.hasAllowList() {
 		t.Errorf("empty matcher should report no allow list")
 	}
 	if m.Allows("Read", "") {
@@ -204,17 +204,17 @@ func TestGrantsAndDeniesTool(t *testing.T) {
 	deny := mustParse(t, "Write Bash(rm *)")
 	m := New(allow, deny)
 
-	if !m.GrantsTool("Read") || !m.GrantsTool("bash") {
+	if !m.grantsTool("Read") || !m.grantsTool("bash") {
 		t.Errorf("Read and Bash should be granted (tool-level)")
 	}
-	if m.GrantsTool("Edit") {
+	if m.grantsTool("Edit") {
 		t.Errorf("Edit is not granted")
 	}
-	if !m.DeniesTool("Write") {
+	if !m.deniesTool("Write") {
 		t.Errorf("bare Write deny should deny the tool")
 	}
 	// An argument-scoped deny does not remove the tool itself.
-	if m.DeniesTool("Bash") {
+	if m.deniesTool("Bash") {
 		t.Errorf("Bash(rm *) must not deny the Bash tool outright")
 	}
 }

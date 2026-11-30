@@ -1,0 +1,18 @@
+version: "2"
+
+linters:
+  enable:
+    - depguard
+
+  settings:
+    depguard:
+      rules:
+        # conformance holds nib up against the specifications' own
+        # documents. It checks the released modules from outside, as a
+        # consumer would, and is never built into one.
+        conformance-outside:
+          deny:
+            - pkg: "github.com/latebit-io/nib/cmd"
+              desc: "conformance checks the released library, not the binary"
+            - pkg: "github.com/stretchr/testify"
+              desc: "stdlib testing only — no testify"

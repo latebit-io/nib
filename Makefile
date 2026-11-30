@@ -1,8 +1,9 @@
 BIN_DIR := $(HOME)/.local/bin
 
-# Every Go module in the repo (each has its own go.mod). Library modules
-# first, binaries last. Per-module targets below loop over this list.
-MODULES := ai agent kit cmd/nib
+# Every Go module in the repo (each has its own go.mod): the library
+# modules, the binary, then the checks against the specifications.
+# Per-module targets below loop over this list.
+MODULES := ai agent kit cmd/nib conformance
 
 # Modules published for external consumers, in dependency order.
 # release.yml tags exactly these, in lockstep.

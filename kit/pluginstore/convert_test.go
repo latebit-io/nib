@@ -169,7 +169,7 @@ func TestConvert_CarriesCommandGrants(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := string(out)
-	for _, want := range []string{"allowed-tools:", "Bash(git *)", "Read", "disallowed-tools:", "Bash(rm *)"} {
+	for _, want := range []string{"allowed-tools:", "Bash(git *)", "Read", "disallowed-tools:", "Bash(rm *)", "optional-aliases:", "- deploy"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("converted command missing %q:\n%s", want, s)
 		}
@@ -426,5 +426,96 @@ func TestStore_FailedReplaceLeavesNoTrust(t *testing.T) {
 	}
 	if got, ok := reloaded.Get(p.ID); !ok || got.Trusted {
 		t.Errorf("after a failed replacement the registry has %+v; want the plugin untrusted", got)
+	}
+}
+
+// TestConvert_ManifestHooks: Claude Code reads a plugin's hooks from its
+// manifest too, as the events themselves or as paths; all of it is
+// merged with hooks/hooks.json, and nothing is dropped without a word.
+func TestConvert_ManifestHooks(t *testing.T) {
+	t.Parallel()
+	const stop = `{"Stop":[{"hooks":[{"type":"command","command":"${CLAUDE_PLUGIN_ROOT}/stop.sh"}]}]}`
+	const start = `{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"start.sh"}]}]}}`
+	tests := []struct {
+		name     string
+		manifest string // the manifest's "hooks" value
+		files    map[string]string
+		want     []string // events with a hook that runs
+		report   string   // part of what is reported unused, or ""
+	}{
+		{name: "the events themselves", manifest: stop, want: []string{"Stop"}},
+		{name: "the events under hooks, as in a file", manifest: `{"hooks":` + stop + `}`, want: []string{"Stop"}},
+		{
+			name: "merged with hooks/hooks.json", manifest: stop,
+			files: map[string]string{"hooks/hooks.json": start}, want: []string{"SessionStart", "Stop"},
+		},
+		{
+			name: "a path", manifest: `"./config/extra.json"`,
+			files: map[string]string{"config/extra.json": start}, want: []string{"SessionStart"},
+		},
+		{
+			name: "paths, one of them the default file", manifest: `["hooks/hooks.json","more.json"]`,
+			files: map[string]string{"hooks/hooks.json": start, "more.json": `{"hooks":` + stop + `}`},
+			want:  []string{"SessionStart", "Stop"},
+		},
+		{name: "a path out of the plugin", manifest: `"../other/hooks.json"`, report: "inside the plugin"},
+		{name: "a path to nothing", manifest: `"gone.json"`, report: "missing"},
+		{name: "a path to a directory", manifest: `"hooks"`, files: map[string]string{"hooks/readme.txt": "x"}, report: "a directory"},
+		{name: "neither events nor paths", manifest: `7`, report: "neither events nor paths"},
+		{name: "null", manifest: `null`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			src := t.TempDir()
+			writeFile(t, filepath.Join(src, ".claude-plugin", "plugin.json"), `{"name":"demo","hooks":`+tc.manifest+`}`)
+			for rel, body := range tc.files {
+				writeFile(t, filepath.Join(src, filepath.FromSlash(rel)), body)
+			}
+			dst := t.TempDir()
+			report, err := Convert(src, dst, Manifest{Name: "demo"}, Vars{PluginRoot: "/ROOT"})
+			if err != nil {
+				t.Fatalf("Convert: %v", err)
+			}
+			slices.Sort(report.Hooks)
+			if !slices.Equal(report.Hooks, tc.want) {
+				t.Errorf("hooks = %v; want %v", report.Hooks, tc.want)
+			}
+			reported := slices.ContainsFunc(report.Unsupported, func(u Unsupported) bool {
+				return u.Kind == "hooks" && tc.report != "" && strings.Contains(u.Reason, tc.report)
+			})
+			if reported != (tc.report != "") {
+				t.Errorf("unsupported = %+v; want a report with %q (none for \"\")", report.Unsupported, tc.report)
+			}
+			out, err := os.ReadFile(filepath.Join(dst, "hooks", "hooks.json"))
+			if (err == nil) != (len(tc.want) > 0) {
+				t.Fatalf("converted hooks file: %v; want one only when a hook runs", err)
+			}
+			if slices.Contains(tc.want, "Stop") && !strings.Contains(string(out), "/ROOT/stop.sh") {
+				t.Errorf("the manifest's hook lost its frozen variable:\n%s", out)
+			}
+		})
+	}
+}
+
+// TestConvert_ManifestComponentsReported: a component the manifest
+// places itself is not read from there, and the report says so.
+func TestConvert_ManifestComponentsReported(t *testing.T) {
+	t.Parallel()
+	src := t.TempDir()
+	writeFile(t, filepath.Join(src, ".claude-plugin", "plugin.json"),
+		`{"name":"demo","mcpServers":{"db":{"command":"db"}},"commands":"./cmds","agents":null}`)
+	report, err := Convert(src, t.TempDir(), Manifest{Name: "demo"}, Vars{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keys []string
+	for _, u := range report.Unsupported {
+		if u.Kind == "manifest" {
+			keys = append(keys, u.Name)
+		}
+	}
+	if !slices.Equal(keys, []string{"mcpServers", "commands"}) {
+		t.Errorf("reported manifest keys = %v; want mcpServers and commands, and not the null agents", keys)
 	}
 }

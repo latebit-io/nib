@@ -683,3 +683,66 @@ func TestCommandError_FormatAndUnwrap(t *testing.T) {
 		t.Errorf("Unwrap() = %v, want %v", got, cause)
 	}
 }
+
+// TestRegistry_OptionalAliases: an optional alias answers while nothing
+// else has the name, and gives way without an error to whatever claims
+// it, earlier or later.
+func TestRegistry_OptionalAliases(t *testing.T) {
+	t.Parallel()
+	plugin := func(name string, optional ...string) Command {
+		return &fakeBare{def: Definition{Name: name, OptionalAliases: optional, Source: Source{Kind: SourcePlugin}}}
+	}
+	owner := func(r *Registry, name string) string {
+		c, ok := r.lookup(name)
+		if !ok {
+			return ""
+		}
+		return c.Definition().Name
+	}
+
+	r := NewRegistry()
+	for _, c := range []Command{
+		&fakeBare{def: Definition{Name: "help", Source: Source{Kind: SourceBuiltin}}},
+		&fakeBare{def: Definition{Name: "review", Aliases: []string{"rev"}, Source: Source{Kind: SourceProject}}},
+		plugin("acme-soul", "soul"),
+		plugin("acme-help", "help"),  // a builtin has it
+		plugin("acme-rev", "rev"),    // another command's alias has it
+		plugin("other-soul", "soul"), // the first plugin has it
+		plugin("acme-bad", "not ok", "acme-bad"),
+	} {
+		if err := r.Register(c); err != nil {
+			t.Fatalf("Register(%s): %v", c.Definition().Name, err)
+		}
+	}
+	for name, want := range map[string]string{
+		"soul": "acme-soul", "help": "help", "rev": "review",
+		"acme-help": "acme-help", "acme-rev": "acme-rev", "other-soul": "other-soul", "not ok": "",
+	} {
+		if got := owner(r, name); got != want {
+			t.Errorf("%q answers as %q; want %q", name, got, want)
+		}
+	}
+
+	// A command, and then an alias, claim names held optionally.
+	if err := r.Register(&fakeBare{def: Definition{Name: "soul", Source: Source{Kind: SourceProject}}}); err != nil {
+		t.Fatalf("a command named as an optional alias: %v", err)
+	}
+	if got := owner(r, "soul"); got != "soul" {
+		t.Errorf("soul answers as %q; want the command of that name", got)
+	}
+	r2 := NewRegistry()
+	for _, c := range []Command{
+		plugin("acme-ship", "ship"),
+		&fakeBare{def: Definition{Name: "deploy", Aliases: []string{"ship"}, Source: Source{Kind: SourceGlobal}}},
+	} {
+		if err := r2.Register(c); err != nil {
+			t.Fatalf("Register(%s): %v", c.Definition().Name, err)
+		}
+	}
+	if got := owner(r2, "ship"); got != "deploy" {
+		t.Errorf("ship answers as %q; want the command whose alias it is", got)
+	}
+	if got := owner(r2, "acme-ship"); got != "acme-ship" {
+		t.Errorf("the plugin's command lost its own name: %q", got)
+	}
+}

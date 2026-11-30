@@ -12,4 +12,7 @@ const (
 	// envTaskTokenBudget caps the tokens a session's runs may use; unset,
 	// zero or negative is no cap, and a non-integer is refused at startup.
 	envTaskTokenBudget = brand.EnvPrefix + "TASK_TOKEN_BUDGET"
+	// envMemory set to "off" keeps nib from installing or updating its
+	// bundled memory plugin; one already installed still runs.
+	envMemory = brand.EnvPrefix + "MEMORY"
 )

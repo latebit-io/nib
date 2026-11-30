@@ -13,35 +13,19 @@ import (
 	"github.com/latebit-io/nib/kit/event"
 	"github.com/latebit-io/nib/kit/headless"
 	"github.com/latebit-io/nib/kit/tools/bash"
-	memorytools "github.com/latebit-io/nib/kit/tools/memory"
 )
 
-// TestKitWiring_ToolCallAndPark exercises the kit primitives nib
-// relies on: bash + memory tools registered through [kit.New], driven
-// by [headless.Runner] in single-shot mode against a mock provider that
-// issues a memory_publish tool call then a final text response. The
-// run should park naturally (foundation emits AgentParked → kit emits
-// AgentWaiting → Runner cancels and exits Success=true), the session
-// page should land in the store, and the summary should contain the
-// final assistant text.
-//
-// This is the kit-boundary smoke nib was designed to surface — if
-// any tool-plumbing or event-ordering invariant breaks, the test fails
-// before nib ever boots a real LLM.
+// TestKitWiring_ToolCallAndPark: a tool registered through [kit.New] is
+// called by a scripted provider that then answers; the run parks and
+// the summary is the final text.
 func TestKitWiring_ToolCallAndPark(t *testing.T) {
 	t.Parallel()
 
-	store := newFakeStore()
 	root := t.TempDir()
-	sessionID := newSessionID(time.Date(2026, 5, 4, 14, 30, 45, 0, time.UTC), "kit-wiring-smoke")
-	sessionPath := sessionsDir + "/" + sessionID + ".md"
-	body := "# Findings\n\nRoot exists.\n"
-
-	publishArgs := `{"path":"` + sessionPath + `","body":"` + strings.ReplaceAll(body, "\n", `\n`) + `","expected_version":0}`
 
 	provider := llmtest.NewScripted(
-		// Turn 1: tool call to write the session page.
-		llmtest.ToolCalls(llmtest.Call("tc-1", "memory_publish", publishArgs)),
+		// Turn 1: a tool call.
+		llmtest.ToolCalls(llmtest.Call("tc-1", "bash", `{"command":"echo findings"}`)),
 		// Turn 2: final text. With no tool calls the agent waits, and the
 		// Runner cancels and exits with Success=true.
 		llmtest.Text("wrote findings"),
@@ -49,15 +33,9 @@ func TestKitWiring_ToolCallAndPark(t *testing.T) {
 
 	ag, err := kit.New(kit.Config{
 		Provider:     provider,
-		SystemPrompt: buildSystemPrompt(sessionID),
+		SystemPrompt: systemPrompt,
 		Toolset: kit.Toolset{
-			Tools: []kit.Tool{
-				bash.New(root),
-				memorytools.NewFetchTool(store),
-				memorytools.NewPublishTool(store),
-				memorytools.NewAppendTool(store),
-				memorytools.NewListTool(store),
-			},
+			Tools: []kit.Tool{bash.New(root)},
 		},
 	})
 	if err != nil {
@@ -75,7 +53,7 @@ func TestKitWiring_ToolCallAndPark(t *testing.T) {
 	defer cancel()
 
 	runner := headless.New(ag, events)
-	result := runner.Run(ctx, "write findings to memory")
+	result := runner.Run(ctx, "say what you found")
 
 	if !result.Success {
 		t.Fatalf("Success=false; runner did not park cleanly. errors=%v", result.Errors)
@@ -85,14 +63,6 @@ func TestKitWiring_ToolCallAndPark(t *testing.T) {
 	}
 	if !strings.Contains(result.Summary, "wrote findings") {
 		t.Errorf("summary missing final answer: %q", result.Summary)
-	}
-
-	doc, ferr := store.Fetch(t.Context(), sessionPath)
-	if ferr != nil {
-		t.Fatalf("session page not written: %v", ferr)
-	}
-	if !strings.Contains(doc.Body, "Findings") {
-		t.Errorf("session body missing 'Findings': %q", doc.Body)
 	}
 }
 
@@ -151,35 +121,6 @@ drain:
 	}
 }
 
-func TestClassifyStatus(t *testing.T) {
-	t.Parallel()
-
-	cancelled, cancel := context.WithCancel(context.Background())
-	cancel()
-	live := context.Background()
-
-	cases := []struct {
-		name string
-		ctx  context.Context
-		res  *headless.Result
-		want sessionStatus
-	}{
-		{"success", live, &headless.Result{Success: true}, statusSuccess},
-		{"failed-no-cancel", live, &headless.Result{Success: false}, statusFailed},
-		{"cancelled", cancelled, &headless.Result{Success: false}, statusCancelled},
-		{"success-trumps-cancel", cancelled, &headless.Result{Success: true}, statusSuccess},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			got := classifyStatus(tc.ctx, tc.res)
-			if got != tc.want {
-				t.Errorf("classifyStatus = %q, want %q", got, tc.want)
-			}
-		})
-	}
-}
-
 // TestMessageFrom: "-" takes the message from stdin, within the cap,
 // and anything else is the message itself.
 func TestMessageFrom(t *testing.T) {
@@ -222,7 +163,6 @@ func TestValidate(t *testing.T) {
 		{config{approve: true}, true},
 		{config{approve: true, message: "do it"}, false},
 		{config{approve: true, plugins: true}, false},
-		{config{approve: true, list: true}, true},
 	}
 	for _, tc := range cases {
 		if err := tc.cfg.validate(); (err == nil) != tc.ok {

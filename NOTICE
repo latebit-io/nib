@@ -9,3 +9,8 @@ You may obtain a copy of the License at
 
 This product includes software developed at Latebit
 (https://github.com/latebit-io).
+
+The nib binary bundles the demarkus-memory plugin
+(https://github.com/latebit-io/demarkus, plugins/claude-code), under the
+MIT License. Its text is in cmd/nib/memoryplugin/LICENSE; the commit it
+was taken from is in cmd/nib/memoryplugin.commit.

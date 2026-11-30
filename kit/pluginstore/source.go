@@ -25,6 +25,9 @@ const (
 	// SourceNPM is an npm package. Not implemented in M0 — recorded so a
 	// marketplace listing one round-trips, and resolved in M5.
 	SourceNPM SourceType = "npm"
+	// SourceBundled is a plugin the host program carries in itself. No
+	// field locates it: the host's [Fetcher] supplies it.
+	SourceBundled SourceType = "bundled"
 )
 
 // Source locates a plugin or marketplace. Only the fields relevant to
@@ -91,6 +94,7 @@ func (s Source) Validate() error {
 		if s.Package == "" {
 			return fmt.Errorf("pluginstore: npm source missing package")
 		}
+	case SourceBundled:
 	case "":
 		return fmt.Errorf("pluginstore: source missing type")
 	default:

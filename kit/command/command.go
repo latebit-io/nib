@@ -22,6 +22,11 @@ type Definition struct {
 	// to the canonical Name on lookup.
 	Aliases []string
 
+	// OptionalAliases are names the command also answers to while no
+	// other command or alias has them: one that is taken, or claimed
+	// later, is left out without an error.
+	OptionalAliases []string
+
 	// Description is the one-line text shown by /help.
 	Description string
 

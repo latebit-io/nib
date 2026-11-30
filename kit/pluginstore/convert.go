@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -81,8 +82,18 @@ func Convert(src, dst string, m Manifest, vars Vars) (ConvertReport, error) {
 	if err := convertAgents(src, dst, m.Name, vars, &report); err != nil {
 		return report, err
 	}
-	if err := convertHooks(src, dst, vars, &report); err != nil {
+	declared, err := manifestComponents(src)
+	if err != nil {
 		return report, err
+	}
+	if err := convertHooks(src, dst, declared["hooks"], vars, &report); err != nil {
+		return report, err
+	}
+	// Only hooks are read from the manifest: the rest is said, not dropped.
+	for _, key := range []string{"mcpServers", "commands", "skills", "agents", "outputStyles", "lspServers"} {
+		if _, ok := declared[key]; ok {
+			report.add("manifest", key, "declared in the manifest; only its default location is read")
+		}
 	}
 	slices.Sort(report.Commands)
 	slices.Sort(report.Skills)
@@ -182,7 +193,10 @@ func convertMCP(src, dst string, vars Vars, report *ConvertReport) error {
 // --- commands ---
 
 type nibCommandMeta struct {
-	Name            string   `yaml:"name"`
+	Name string `yaml:"name"`
+	// OptionalAliases holds the name the plugin gave the command, which
+	// its own prompts use: it answers to that while nothing else does.
+	OptionalAliases []string `yaml:"optional-aliases,omitempty"`
 	Description     string   `yaml:"description,omitempty"`
 	AllowedTools    []string `yaml:"allowed-tools,omitempty"`
 	DisallowedTools []string `yaml:"disallowed-tools,omitempty"`
@@ -245,6 +259,7 @@ func convertCommands(src, dst, pluginName string, vars Vars, report *ConvertRepo
 
 		meta := nibCommandMeta{
 			Name:            name,
+			OptionalAliases: bareName(base, name),
 			Description:     stringField(fm, "description"),
 			AllowedTools:    toolperm.Strings(allow),
 			DisallowedTools: toolperm.Strings(deny),
@@ -436,24 +451,26 @@ func convertAgents(src, dst, pluginName string, vars Vars, report *ConvertReport
 	return nil
 }
 
-// convertHooks parses <src>/hooks/hooks.json, freezes import-time vars in
-// each command/env, and writes the managed copy to <dst>/hooks/hooks.json.
-// Unknown events and non-command hook types are reported (not silently
-// dropped); a malformed file is reported and skipped rather than failing
-// the whole import. Events that retain a runnable command hook are listed
-// in report.Hooks.
-func convertHooks(src, dst string, vars Vars, report *ConvertReport) error {
-	path := filepath.Join(src, "hooks", "hooks.json")
-	data, err := os.ReadFile(path)
+// convertHooks merges the plugin's hook configs ([hookSources]), freezes
+// import-time vars and writes the managed copy to <dst>/hooks/hooks.json.
+// What cannot be used is reported, never dropped without a word.
+func convertHooks(src, dst string, declared json.RawMessage, vars Vars, report *ConvertReport) error {
+	sources, err := hookSources(src, declared, report)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return fmt.Errorf("pluginstore: read hooks: %w", err)
+		return err
 	}
-	cfg, perr := hookspec.Parse(data)
-	if perr != nil {
-		report.add("hooks", "hooks.json", "malformed; skipped: "+perr.Error())
+	cfg := hookspec.Config{Hooks: map[hookspec.Event][]hookspec.Group{}}
+	for _, s := range sources {
+		one, perr := hookspec.Parse(s.data)
+		if perr != nil {
+			report.add("hooks", s.name, "malformed; skipped: "+perr.Error())
+			continue
+		}
+		for ev, groups := range one.Hooks {
+			cfg.Hooks[ev] = append(cfg.Hooks[ev], groups...)
+		}
+	}
+	if len(cfg.Hooks) == 0 {
 		return nil
 	}
 
@@ -501,6 +518,86 @@ func convertHooks(src, dst string, vars Vars, report *ConvertReport) error {
 	return nil
 }
 
+// hookSource is one hook config of a plugin, as hooks-file JSON.
+type hookSource struct {
+	name string
+	data []byte
+}
+
+// hookSources returns the configs Claude Code reads for a plugin: its
+// hooks/hooks.json, and declared, the manifest's "hooks": the events
+// themselves, or the path (or paths) of further files inside the plugin.
+func hookSources(src string, declared json.RawMessage, report *ConvertReport) ([]hookSource, error) {
+	paths := []string{"hooks/hooks.json"} // read when it is there
+	var out []hookSource
+	var one string
+	var more []string
+	var inline map[string]json.RawMessage
+	switch {
+	case len(declared) == 0:
+	case json.Unmarshal(declared, &one) == nil:
+		paths = append(paths, one)
+	case json.Unmarshal(declared, &more) == nil:
+		paths = append(paths, more...)
+	case json.Unmarshal(declared, &inline) == nil:
+		data := []byte(declared)
+		// The events themselves, unless already under "hooks" as in a file.
+		if _, wrapped := inline["hooks"]; !wrapped {
+			data = append(append([]byte(`{"hooks":`), declared...), '}')
+		}
+		out = append(out, hookSource{name: manifestRelPath, data: data})
+	default:
+		report.add("hooks", manifestRelPath, "the manifest's hooks are neither events nor paths; skipped")
+	}
+	for i, p := range paths {
+		rel := filepath.Clean(filepath.FromSlash(p))
+		paths[i] = rel
+		if slices.Contains(paths[:i], rel) {
+			continue
+		}
+		full := filepath.Join(src, rel)
+		if rel == "." || !filepath.IsLocal(rel) || !withinDir(src, full) {
+			report.add("hooks", filepath.ToSlash(rel), "not a file inside the plugin; skipped")
+			continue
+		}
+		if info, err := os.Stat(full); err == nil && info.IsDir() {
+			report.add("hooks", filepath.ToSlash(rel), "a directory, not a hooks file; skipped")
+			continue
+		}
+		data, err := os.ReadFile(full)
+		switch {
+		case errors.Is(err, os.ErrNotExist) && i > 0:
+			report.add("hooks", filepath.ToSlash(rel), "named by the manifest but missing; skipped")
+		case errors.Is(err, os.ErrNotExist):
+		case err != nil:
+			return nil, fmt.Errorf("pluginstore: read hooks: %w", err)
+		default:
+			out = append(out, hookSource{name: filepath.ToSlash(rel), data: data})
+		}
+	}
+	return out, nil
+}
+
+// manifestComponents returns what the plugin's manifest declares, by
+// key. None for a plugin without a manifest, or with one that does not
+// parse: the installer reports that.
+func manifestComponents(src string) (map[string]json.RawMessage, error) {
+	data, err := os.ReadFile(filepath.Join(src, filepath.FromSlash(manifestRelPath)))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("pluginstore: read manifest: %w", err)
+	}
+	var declared map[string]json.RawMessage
+	if json.Unmarshal(data, &declared) != nil {
+		return nil, nil
+	}
+	// A null is a key left out.
+	maps.DeleteFunc(declared, func(_ string, v json.RawMessage) bool { return string(v) == "null" })
+	return declared, nil
+}
+
 // eventHasRunnable reports whether any group under an event has a runnable
 // (command) hook.
 func eventHasRunnable(groups []hookspec.Group) bool {
@@ -540,9 +637,23 @@ func namespaceRefs(pluginName string, refs []string) []string {
 // name: "<plugin>-<base>", lowercased and sanitized. Returns "" when
 // nothing valid survives.
 func namespacedName(pluginName, base string) string {
-	raw := strings.ToLower(pluginName + "-" + base)
-	n := nameSanitizer.ReplaceAllString(raw, "-")
-	return strings.Trim(n, "-_")
+	return sanitizeName(pluginName + "-" + base)
+}
+
+// sanitizeName lowers raw and keeps what a command or skill name may
+// hold; "" when nothing valid is left.
+func sanitizeName(raw string) string {
+	return strings.Trim(nameSanitizer.ReplaceAllString(strings.ToLower(raw), "-"), "-_")
+}
+
+// bareName is a command's own name, sanitized, as the one optional alias
+// of its namespaced form; none when nothing valid is left of it.
+func bareName(base, namespaced string) []string {
+	bare := sanitizeName(base)
+	if bare == "" || bare == namespaced {
+		return nil
+	}
+	return []string{bare}
 }
 
 // parseGrants extracts the allowed-tools and disallowed-tools grants from

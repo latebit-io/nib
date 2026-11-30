@@ -1,6 +1,6 @@
 # nib
 
-`nib` is the base agent: the default assembly of `kit/` blocks (memory, skills, `AGENTS.md`, MCP, A2A, extensions), put together by `kit/nib`. It is built entirely on `kit/`, `ai/`, and stdlib (MCP and A2A through their official Go SDKs inside `kit/mcp` and `kit/a2a`), and never on `agent/` directly. The depguard rule in `.golangci.yml` enforces that boundary: if nib needs the loop itself, kit is missing something.
+`nib` is the base agent: the default assembly of `kit/` blocks (skills, `AGENTS.md`, MCP, A2A, plugins, extensions), put together by `kit/nib`. It is built entirely on `kit/`, `ai/`, and stdlib (MCP and A2A through their official Go SDKs inside `kit/mcp` and `kit/a2a`), and never on `agent/` directly. The depguard rule in `.golangci.yml` enforces that boundary: if nib needs the loop itself, kit is missing something.
 
 ## Usage
 
@@ -8,9 +8,7 @@
 nib                     # start a session in the terminal
 nib -m "<message>"      # run once on the given prompt; -m - reads it from stdin
 nib -m "<message>" --output json   # print the run's result as JSON: success, summary, errors
-nib --list              # print the session index
-nib --show <id>         # print a specific session's memory page
-nib --plugins           # print the manifest (provider, store, context files, extensions, tools, MCP servers, A2A agents) and exit
+nib --plugins           # print the manifest (provider, context files, plugins, extensions, tools, MCP servers, A2A agents) and exit
 nib --approve           # start a session that asks before each command and file change
 nib plugin list         # installed plugins; also install <source>, remove, enable, disable, trust, untrust <id>
 nib serve               # serve this project's nib as an A2A agent on 127.0.0.1:8765 (--addr to change)
@@ -30,13 +28,15 @@ Long sessions are kept in bounds automatically. Tool output is sent whole once, 
 
 `AGENTS.md` (or `CLAUDE.md`) files from the repository root down to the working directory are added to the system prompt as reference data, nearest last.
 
+Skills are [Agent Skills](https://agentskills.io): a directory with a `SKILL.md`, in `.project/skills` or `.agents/skills` of the project, in `<user-config-dir>/nib/skills` or `~/.agents/skills`, or in an installed plugin. Each is offered to the model as a tool, and its instructions load when the model calls it. On a name clash the project's wins, then yours, then a plugin's; within one of those, nib's own directory wins over `.agents/skills`. A project skill that is a link to somewhere outside the project is refused. Frontmatter may narrow the tools a skill uses with `allowed-tools` and `disallowed-tools`.
+
 MCP servers come from `NIB_MCP` (`name=command args` or `name=https://endpoint`, separated by `;`) and from the project's `.mcp.json`. In `.mcp.json`, `command` is the program, taken whole, and `args` are its arguments; an HTTP server has `url` (and optionally `"type": "http"`, `headers`, and `oauth.clientId` for a client registered ahead of time). Use https for an HTTP endpoint; plain http is allowed, since a service mesh or a TLS proxy may secure it, and a session warns at start when headers would go over it to another network, whether or not the server then starts. An OAuth sign-in needs https unless the server is on this machine: its token is never sent over plain http to another machine. The deprecated HTTP+SSE transport (`"type": "sse"`) is refused. Header values may use `${NAME}` from the environment, except in a project's file. A project's servers start only after `nib mcp trust`, and again after the file changes.
 
 nib speaks MCP revision 2026-07-28 and falls back to 2024-11-05 through 2025-11-25 for older servers. A server's tools are named `mcp__<server>__<tool>`; its prompts are slash commands of the same form (`/mcp__<server>__<prompt> args`, the last argument taking the rest of the line); its resources are reached through `list_mcp_resources` and `read_mcp_resource`; its instructions join the system prompt. When a server's tools or prompts change, the session picks them up after the current step. A server that asks you something mid-call (elicitation) is answered in the session: a form field by field with a review before it is sent, or a page to open in the browser after a yes; without a session (`-m`) the question is dismissed.
 
-Plugins are Claude Code plugins, installed with `nib plugin install <path|owner/repo|git-url>` into `<user-config-dir>/nib/plugins`. An installed plugin's skills load at once. Its hooks, MCP servers and agents run code, so they start only after `nib plugin trust <id>`; the session names the plugins that are not trusted.
+Plugins are Claude Code plugins, installed with `nib plugin install <path|owner/repo|git-url>` into `<user-config-dir>/nib/plugins`. An installed plugin's skills load at once. Its MCP servers are named `plugin_<plugin>_<server>`, as Claude Code names them. Its hooks, MCP servers and agents run code, so they start only after `nib plugin trust <id>`; the session names the plugins that are not trusted.
 
-Hooks follow Claude Code's protocol: `PreToolUse` and `PostToolUse` around each tool call (matched by Claude Code's tool names, such as `Bash` or `Write`, or by nib's), `UserPromptSubmit` before a prompt is sent, `Stop` when the agent has answered (in a session, a hook that blocks sends it back to work, at most three times before you type again), `SubagentStop`, `SessionStart` (its output joins the system prompt) and `SessionEnd`. A hook gets Claude Code's JSON on stdin and runs in the project with `CLAUDE_PROJECT_DIR`, `CLAUDE_PLUGIN_ROOT` and `CLAUDE_PLUGIN_DATA` set; exit 2 blocks, `timeout` is in seconds. A hook that asks for approval (`"permissionDecision": "ask"`) refuses the call: a session cannot ask from inside a hook yet.
+Hooks follow Claude Code's protocol: a plugin declares them in `hooks/hooks.json` or in its manifest. `PreToolUse` and `PostToolUse` around each tool call (matched by Claude Code's tool names, such as `Bash` or `Write`, or by nib's), `UserPromptSubmit` before a prompt is sent, `Stop` when the agent has answered (in a session, a hook that blocks sends it back to work, at most three times before you type again), `SubagentStop`, `SessionStart` (its output joins the system prompt) and `SessionEnd`. A hook gets Claude Code's JSON on stdin and runs in the project with `CLAUDE_PROJECT_DIR`, `CLAUDE_PLUGIN_ROOT` and `CLAUDE_PLUGIN_DATA` set; the shell tool sets `CLAUDE_PROJECT_DIR` too, for the shell lines in a plugin's commands and skills; exit 2 blocks, `timeout` is in seconds. A hook that asks for approval (`"permissionDecision": "ask"`) puts its question to you in a session, and refuses the call where nobody can answer. Each hook is given `transcript_path`: a log of the session's tool calls so far, in Claude Code's shape.
 
 Subagents are agent definitions (Markdown with `name`, `description`, `tools`, `model`, `maxTurns` frontmatter) in `.project/agents`, `<user-config-dir>/nib/agents`, or a trusted plugin. Each becomes a tool `agent_<name>`; the model gives it a task, and a separate agent does it with the session's tools (narrowed by `tools`, which may scope the shell, like `Bash(git *)`) and the session's approvals, budget and hooks, and returns its answer. A skill marked `context: fork` runs the same way, as `skill_<name>`. A definition with `isolation: worktree` runs in a git worktree of its own, on a new branch, made from the last commit in `<user-cache-dir>/nib/worktrees`: when it changed nothing there the worktree and branch are removed, and otherwise the answer says where they are, for you to review and merge.
 
@@ -48,7 +48,7 @@ Other agents are reached over A2A (Agent2Agent v1.0). List them in `<user-config
 
 `nib acp` lets an editor host nib over the Agent Client Protocol (version 1), as JSON-RPC on stdin and stdout: set the editor's agent command to `nib acp`. The editor opens a session for each conversation and names its project; the session is the one `nib` runs in a terminal, with the same blocks, hooks and slash commands (`/quit` aside: the editor ends a session). The answer streams into the editor; each tool call is shown with its kind, the files it touches and its output. A file change shows its diff in the question, in approve mode. The permission modes are the editor's to switch: sessions start autonomous, or in approve mode with `nib acp --approve`, where the editor shows each question with allow, always allow and reject. Stopping a turn in the editor stops the run and keeps the conversation.
 
-When the editor offers its file system, `read_file`, `write_file`, `edit_file` and `apply_patch` read and write through it, so changes not yet saved are seen and a write lands in the open buffer. nib still decides which files may be reached; finding files (`glob`, `list_dir`, `search_project`), the shell, and a subagent in its own worktree use the disk. The MCP servers the editor passes with a session start as your own, beside those of `NIB_MCP`, which keep their names; an HTTP+SSE one is refused with a note. A project with no credentials tells the editor a sign-in is needed, and each profile that signs in is offered as a terminal sign-in (`nib acp login <profile>`, which is `nib login`). What a session started without (a server waiting for `nib mcp trust`, a file that did not load) is shown before the first answer, since an editor does not show stderr. Sessions of one project share its memory store; a project that a `nib` in a terminal already has open cannot be opened by the editor until that one ends. Not offered: reloading an earlier session, images and audio, the editor's terminals, and token usage.
+When the editor offers its file system, `read_file`, `write_file`, `edit_file` and `apply_patch` read and write through it, so changes not yet saved are seen and a write lands in the open buffer. nib still decides which files may be reached; finding files (`glob`, `list_dir`, `search_project`), the shell, and a subagent in its own worktree use the disk. The MCP servers the editor passes with a session start as your own, beside those of `NIB_MCP`, which keep their names; an HTTP+SSE one is refused with a note. A project with no credentials tells the editor a sign-in is needed, and each profile that signs in is offered as a terminal sign-in (`nib acp login <profile>`, which is `nib login`). What a session started without (a server waiting for `nib mcp trust`, a file that did not load) is shown before the first answer, since an editor does not show stderr. Not offered: reloading an earlier session, images and audio, the editor's terminals, and token usage.
 
 Extensions add tools. `workspace` (a shell, plus file and search tools confined to the project) is on by default. Its glob and search skip what `.gitignore` leaves out; an edit whose text was copied with `read_file`'s line numbers, or with other indentation, still applies when it can only mean one place. Switch them in `<user-config-dir>/nib/extensions.json` (`{"enable": [], "disable": []}`), per run with `--with` and `--without`, or in a session with `/extension on|off <name>`. The later level decides.
 
@@ -58,26 +58,36 @@ Extensions add tools. `workspace` (a shell, plus file and search tools confined 
 
 Optional flags:
 
-- `--root <path>` — working directory for bash and demarkus root (default: cwd)
-- `--debug` — write debug log to `<user-cache-dir>/<brand>/nib-debug.log`
+- `--root <path>` — the project directory (default: cwd)
+- `--debug` — write debug log to `<user-cache-dir>/nib/nib-debug.log`
 
-## Memory layout
+## Memory
 
-Sessions persist to demarkus under:
+nib's memory is your demarkus soul: the same versioned store the demarkus plugins for Claude Code, Cursor, OpenCode and pi use, kept under `~/.demarkus`. What one agent records, the others recall. Each project has its own root in it, `/<slug>/`, with its index, journal, decisions and plans.
 
-- `/nibster/index.md` — running index of all sessions, one line per run
-- `/nibster/sessions/<session-id>.md` — per-session memory page authored by the agent
+nib does this by running the `demarkus-memory` plugin for Claude Code, unchanged. A copy is built into the binary: the first start installs and trusts it, and a later nib updates its own copy. The first start also sets the memory up, which downloads the demarkus programs into `~/.demarkus/bin` when another agent has not already; that start takes longer and says so.
 
-Session ID format: `YYYY-MM-DD-HHMMSS-<slug>-<8hex>` (UTC; slug derived from the message, lowercase alphanumeric, ~30 chars max; 8 hex chars of random entropy so same-second runs never collide).
+What the plugin brings, as in the other agents:
 
-The binary owns the index write (reliability — agents can run out of budget); the agent owns the session content (autonomy — that's the work product).
+- **Tools:** `mark_fetch`, `mark_lookup`, `mark_publish`, `mark_append` and the rest, named `mcp__plugin_demarkus-memory_demarkus-memory__<tool>` as Claude Code names them.
+- **Guidance** at the start of every session: the project's slug and root, and when to recall and what to record.
+- **Checks on writes** (tags, the right soul for the project, secrets, near-duplicates) and a reminder to check memory when a question reads like recall.
+- **Commands:** `/soul`, `/soul-context`, `/soul-journal`, `/soul-status`, `/soul-init` and the others. Each also has its full name, `/demarkus-memory-<command>`; the short one answers while no command of yours has that name.
+
+To switch it: `nib plugin disable demarkus-memory` turns memory off and `enable` turns it on again. Removing nib's copy only brings it back at the next start, unless `NIB_MEMORY=off` is set, which keeps nib from installing or updating it. A `demarkus-memory` you installed yourself is left alone, whatever its version.
+
+For the plugin's hooks, nib keeps a log of the session's tool calls in the shape of Claude Code's transcript, in `<user-cache-dir>/nib/transcripts`, readable only by you and removed when the session ends (one left by a session that was killed goes after a week). It holds which tool ran on what (a path, a shell command, an address) and whether it failed; no other argument and no result. A shell command is kept as typed, so text written inside one, as in a here-document, is in the log. The plugin reads it to remind the agent to journal after file changes, and to mark a write made after untrusted reading (a web page, a download). Changes made with `apply_patch` are not counted as file changes. `nib serve` keeps no such log, since its callers' runs are unrelated. A check set to ask is put to you in a session; a single run and `nib serve`, with nobody to ask, refuse the write. In approve mode, reading memory is not asked about and writing it is.
+
+Joining a remote soul with `/soul-join` does not work from nib yet: the command registers the soul's server with Claude Code, not with nib.
+
+Earlier versions of nib kept a private store per project in `.project/memory`, with their own server and programs in `.project/bin`. nib no longer reads either and deletes nothing: the documents are markdown files there, to copy into the soul by hand if you want them.
 
 ## Provider config
 
 Resolved via `ai/llmconfig`:
 
 1. Hardcoded defaults
-2. `<UserConfigDir>/<brand>/llm.json` (global)
+2. `<user-config-dir>/nib/llm.json` (global)
 3. `<root>/.project/llm.json` (project-local)
 4. Env vars (`LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL`, or profile-specific keys)
 

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/latebit-io/nib/agent"
 	"github.com/latebit-io/nib/kit"
@@ -142,8 +143,8 @@ func TestFromPlugins(t *testing.T) {
 		t.Fatalf("trusted: %d sources, %v", len(sources), errs)
 	}
 	res, _ := New(t.TempDir(), "s", sources).Hooks().BeforeToolCall(context.Background(), kit.BeforeToolCallInput{CallID: "1", Name: "bash"})
-	if !res.Block || !strings.Contains(res.Reason, store.ConvertedDir(p.ID)) {
-		t.Errorf("result = %+v; want the plugin's hook to block, seeing its root", res)
+	if !res.Block || !strings.Contains(res.Reason, store.SourceDir(p.ID)) {
+		t.Errorf("result = %+v; want the plugin's hook to block, seeing the root its scripts are in", res)
 	}
 }
 
@@ -194,4 +195,174 @@ func TestCCInput(t *testing.T) {
 	if got := string(ccInput("mcp__x__y", `{"path":"a"}`)); got != `{"path":"a"}` {
 		t.Errorf("mcp input = %s; want it untouched", got)
 	}
+}
+
+// TestToolHooks_Ask: a hook that asks is answered by the person where
+// the session can ask, and refuses the call where it cannot.
+func TestToolHooks_Ask(t *testing.T) {
+	const hooks = `{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command",
+		"command":"echo '{\"hookSpecificOutput\":{\"permissionDecision\":\"ask\",\"permissionDecisionReason\":\"risky\"}}'"}]}]}}`
+	call := kit.BeforeToolCallInput{CallID: "1", Name: "bash", Args: `{"command":"ls"}`}
+	tests := []struct {
+		name string
+		// answer is who is asked; nil is a session with nobody.
+		answer    Asker
+		wantBlock string // part of the refusal, or "" for a call that runs
+	}{
+		{name: "nobody to ask", wantBlock: "cannot ask"},
+		{
+			name:      "no way to ask right now",
+			answer:    func(context.Context, kit.BeforeToolCallInput, string) (bool, bool, error) { return false, false, nil },
+			wantBlock: "cannot ask",
+		},
+		{
+			name:      "the person says no",
+			answer:    func(context.Context, kit.BeforeToolCallInput, string) (bool, bool, error) { return false, true, nil },
+			wantBlock: "rejected",
+		},
+		{
+			name: "the person says yes",
+			answer: func(_ context.Context, c kit.BeforeToolCallInput, reason string) (bool, bool, error) {
+				return c.Name == "bash" && reason == "risky", true, nil
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			d := dispatcher(t, hooks)
+			d.SetAsker(tc.answer)
+			res, err := d.Hooks().BeforeToolCall(context.Background(), call)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Block != (tc.wantBlock != "") || !strings.Contains(res.Reason, tc.wantBlock) {
+				t.Errorf("result = %+v; want a refusal with %q (none for \"\")", res, tc.wantBlock)
+			}
+		})
+	}
+}
+
+// TestTranscript: calls that ran are logged in Claude Code's shape, with
+// its tool names and without a written file's content; hooks are given
+// the path; a refused call is not logged; the log goes with the session.
+func TestTranscript(t *testing.T) {
+	seen := filepath.Join(t.TempDir(), "seen.json")
+	d := dispatcher(t, `{"hooks":{"PreToolUse":[
+		{"matcher":"Write","hooks":[{"type":"command","command":"cat > '`+seen+`'"}]},
+		{"matcher":"Bash","hooks":[{"type":"command","command":"exit 2"}]}
+	]}}`)
+	log := filepath.Join(t.TempDir(), "transcripts", "s1.jsonl")
+	d.SetTranscript(log)
+	h, ctx := d.Hooks(), context.Background()
+	// There before any call: a hook given the path must be able to open it.
+	if info, err := os.Stat(log); err != nil || info.Size() != 0 {
+		t.Fatalf("transcript at the start: %v, %v; want an empty file", info, err)
+	}
+
+	content := strings.Repeat("x", 3*maxLoggedValue)
+	args := `{"path":"a.go","content":"` + content + `"}`
+	if res, err := h.BeforeToolCall(ctx, kit.BeforeToolCallInput{CallID: "1", Name: "write_file", Args: args}); err != nil || res.Block {
+		t.Fatalf("write = %+v, %v; want it to run", res, err)
+	}
+	if _, err := h.AfterToolCall(ctx, kit.AfterToolCallInput{CallID: "1", Name: "write_file", Args: args, Result: agent.ToolResult{Content: "wrote a.go"}}); err != nil {
+		t.Fatal(err)
+	}
+	// Refused before it ran: it must leave no trace.
+	if res, _ := h.BeforeToolCall(ctx, kit.BeforeToolCallInput{CallID: "2", Name: "bash", Args: `{"command":"curl x"}`}); !res.Block {
+		t.Fatal("bash was not refused")
+	}
+	if _, err := h.AfterToolCall(ctx, kit.AfterToolCallInput{CallID: "2", Name: "bash", Result: agent.ToolResult{Content: "refused", IsError: true}}); err != nil {
+		t.Fatal(err)
+	}
+
+	data, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(data)
+	for _, want := range []string{
+		`"type":"assistant"`, `"type":"tool_use","id":"1","name":"Write"`, `"file_path":"a.go"`,
+		`"type":"user"`, `"type":"tool_result","tool_use_id":"1"}`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("transcript lacks %s:\n%.400s", want, got)
+		}
+	}
+	if strings.Count(got, "\n") != 2 || strings.Contains(got, "curl") || strings.Contains(got, "xxx") || strings.Contains(got, "wrote") {
+		t.Errorf("transcript: %d lines, %d bytes; want the one call that ran, no written content and no result text", strings.Count(got, "\n"), len(got))
+	}
+	if info, err := os.Stat(log); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("transcript mode: %v, %v; want it readable by its owner alone", info, err)
+	}
+	if input, err := os.ReadFile(seen); err != nil || !strings.Contains(string(input), `"transcript_path":"`+log+`"`) {
+		t.Errorf("the hook's input = %.300s, %v; want the transcript's path in it", input, err)
+	}
+
+	d.SessionEnd(ctx, "other")
+	if _, err := os.Stat(log); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("after the session: %v; want the transcript removed", err)
+	}
+}
+
+// TestTranscript_OnlyWithHooks: a session with no plugin hooks keeps no
+// log, and one with hooks about something else still does.
+func TestTranscript_OnlyWithHooks(t *testing.T) {
+	none := New(t.TempDir(), "s1", nil)
+	none.SetTranscript(filepath.Join(t.TempDir(), "s1.jsonl"))
+	if none.transcript() != "" || none.Hooks().AfterToolCall != nil {
+		t.Error("a session without hooks keeps a transcript")
+	}
+
+	d := dispatcher(t, `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"true"}]}]}}`)
+	log := filepath.Join(t.TempDir(), "s1.jsonl")
+	d.SetTranscript(log)
+	h, ctx := d.Hooks(), context.Background()
+	if h.BeforeToolCall == nil {
+		t.Fatal("no tool hooks: the calls would go unlogged")
+	}
+	if _, err := h.BeforeToolCall(ctx, kit.BeforeToolCallInput{CallID: "1", Name: "glob", Args: `["not an object"]`}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.AfterToolCall(ctx, kit.AfterToolCallInput{CallID: "1", Name: "glob", Args: `["not an object"]`, Result: agent.ToolResult{Content: "a.go"}}); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(log); err != nil || !strings.Contains(string(data), `"name":"Glob","input":null`) {
+		t.Errorf("transcript = %s, %v; want the call, its odd arguments as null", data, err)
+	}
+}
+
+// TestTranscript_SweepAndClose: a log nobody wrote to for long is
+// removed by the next session, a recent one is another session's, and
+// Close removes the session's own.
+func TestTranscript_SweepAndClose(t *testing.T) {
+	dir := t.TempDir()
+	stale, recent := filepath.Join(dir, "old.jsonl"), filepath.Join(dir, "other.jsonl")
+	for _, path := range []string{stale, recent} {
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	long := time.Now().Add(-staleAfter - time.Hour)
+	if err := os.Chtimes(stale, long, long); err != nil {
+		t.Fatal(err)
+	}
+
+	d := dispatcher(t, `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"true"}]}]}}`)
+	own := filepath.Join(dir, "s1.jsonl")
+	d.SetTranscript(own)
+	if _, err := os.Stat(stale); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("stale transcript: %v; want it swept", err)
+	}
+	for _, path := range []string{recent, own} {
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("%s: %v; want it kept", filepath.Base(path), err)
+		}
+	}
+	d.Close()
+	d.Close()
+	if _, err := os.Stat(own); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("after Close: %v; want the session's transcript removed", err)
+	}
+	var none *Dispatcher
+	none.Close() // a session without hooks has nothing to release
 }

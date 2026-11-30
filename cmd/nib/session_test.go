@@ -50,8 +50,8 @@ func TestNewSessionID_Format(t *testing.T) {
 	if !strings.HasPrefix(got, wantPrefix) {
 		t.Errorf("newSessionID = %q, want prefix %q", got, wantPrefix)
 	}
-	if !validSessionID(got) {
-		t.Errorf("newSessionID = %q does not match canonical pattern", got)
+	if tail := strings.TrimPrefix(got, wantPrefix); len(tail) != entropyBytes*2 {
+		t.Errorf("newSessionID = %q; want %d hex digits after the slug", got, entropyBytes*2)
 	}
 }
 
@@ -95,36 +95,5 @@ func TestNewSessionID_EntropyCollisionResistance(t *testing.T) {
 	b := newSessionID(now, "same prompt")
 	if a == b {
 		t.Errorf("entropy did not produce distinct IDs: %q == %q", a, b)
-	}
-}
-
-func TestValidSessionID(t *testing.T) {
-	t.Parallel()
-
-	cases := []struct {
-		name string
-		id   string
-		want bool
-	}{
-		{"canonical", "2026-05-04-143045-hello-world-deadbeef", true},
-		{"slug-with-numbers", "2026-05-04-143045-build123-emower-cafef00d", true},
-		{"path-traversal", "../../etc/passwd", false},
-		{"absolute-path", "/etc/passwd", false},
-		{"embedded-slash", "2026-05-04-143045-foo/bar-deadbeef", false},
-		{"empty", "", false},
-		{"missing-entropy", "2026-05-04-143045-hello", false},
-		{"short-entropy", "2026-05-04-143045-hello-dead", false},
-		{"non-hex-entropy", "2026-05-04-143045-hello-deadXXXX", false},
-		{"uppercase-slug", "2026-05-04-143045-Hello-deadbeef", false},
-		{"space-in-slug", "2026-05-04-143045-hello world-deadbeef", false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			got := validSessionID(tc.id)
-			if got != tc.want {
-				t.Errorf("validSessionID(%q) = %v, want %v", tc.id, got, tc.want)
-			}
-		})
 	}
 }

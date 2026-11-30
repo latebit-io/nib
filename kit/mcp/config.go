@@ -75,10 +75,12 @@ type Config struct {
 	Refused []Refusal
 }
 
-// ConfigSource is one plugin's config file. Prefix (the plugin id) is
-// joined to each server name, so two plugins cannot collide.
+// ConfigSource is one plugin's config file. Its servers are named
+// plugin_<Plugin>_<server>, as Claude Code names them, so a plugin's
+// hooks match its own tools. Plugins that share a name each use ID.
 type ConfigSource struct {
-	Prefix string
+	Plugin string // the plugin's manifest name
+	ID     string // its store key, unique where the name is not
 	Path   string
 }
 
@@ -107,6 +109,11 @@ func Discover(opts DiscoverOptions) (Config, error) {
 	found := slices.Clone(opts.User)
 	var refused []Refusal
 	var errs []error
+	// Counted first, so the names do not depend on the order.
+	sharing := map[string]int{}
+	for _, src := range opts.Plugins {
+		sharing[src.Plugin]++
+	}
 	for _, src := range opts.Plugins {
 		data, err := filecap.Read(src.Path, maxConfigBytes, "MCP config")
 		if errors.Is(err, fs.ErrNotExist) {
@@ -116,7 +123,11 @@ func Discover(opts DiscoverOptions) (Config, error) {
 			errs = append(errs, fmt.Errorf("mcp: %w", err))
 			continue
 		}
-		servers, bad, err := parseConfig(data, src.Path, OriginPlugin, src.Prefix+"__")
+		name := src.Plugin
+		if sharing[name] > 1 && src.ID != "" {
+			name = src.ID
+		}
+		servers, bad, err := parseConfig(data, src.Path, OriginPlugin, "plugin_"+name+"_")
 		errs = append(errs, err)
 		found, refused = append(found, servers...), append(refused, bad...)
 	}

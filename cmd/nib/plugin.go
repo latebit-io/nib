@@ -15,7 +15,7 @@ func pluginStore() (*pluginstore.Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	return pluginstore.New(dir)
+	return pluginstore.New(dir, pluginstore.WithFetcher(bundleFetcher{}))
 }
 
 // pluginUsage lists what `nib plugin` does.

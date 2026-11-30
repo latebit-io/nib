@@ -1,5 +1,5 @@
 // Package nib assembles the base agent: the default set of kit blocks
-// (memory, skills, AGENTS.md, MCP, extensions) behind explicit options.
+// (skills, AGENTS.md, MCP, plugins, extensions) behind explicit options.
 // [kit.New] stays the minimal constructor underneath.
 package nib
 
@@ -25,15 +25,14 @@ import (
 	"github.com/latebit-io/nib/kit/elicit"
 	"github.com/latebit-io/nib/kit/extension"
 	"github.com/latebit-io/nib/kit/internal/toolshell"
+	"github.com/latebit-io/nib/kit/internal/userconfig"
 	"github.com/latebit-io/nib/kit/mcp"
-	"github.com/latebit-io/nib/kit/memory"
 	"github.com/latebit-io/nib/kit/meter"
 	"github.com/latebit-io/nib/kit/permission"
 	"github.com/latebit-io/nib/kit/pluginhooks"
 	"github.com/latebit-io/nib/kit/pluginstore"
 	"github.com/latebit-io/nib/kit/skill"
 	"github.com/latebit-io/nib/kit/subagent"
-	memorytools "github.com/latebit-io/nib/kit/tools/memory"
 	"github.com/latebit-io/nib/kit/truncation"
 )
 
@@ -47,8 +46,6 @@ type Options struct {
 	SystemPrompt string
 	// Toolset is what the host wires in itself. Its tools come first.
 	Toolset kit.Toolset
-	// Store, when set, adds the memory tools.
-	Store memory.Store
 	// MCP says where server definitions come from. An empty ProjectDir
 	// means the project root; its servers still need the person's approval.
 	MCP mcp.DiscoverOptions
@@ -63,6 +60,10 @@ type Options struct {
 	Plugins *pluginstore.Store
 	// SessionID names the session to hooks.
 	SessionID string
+	// Transcript keeps a log of the session's tool calls for the hooks
+	// ([pluginhooks.Dispatcher.SetTranscript]), in a file named by
+	// SessionID. Leave it off where one assembly serves unrelated runs.
+	Transcript bool
 	// ProviderFor builds a provider for a subagent that names its own
 	// model or effort. Nil means such a subagent cannot start.
 	ProviderFor func(model, effort string) (llm.Provider, error)
@@ -116,7 +117,7 @@ type Assembly struct {
 	meter     *meter.Provider  // between the agent and its model
 	machinery kit.Toolset      // the run machinery's hooks; they run first
 	trimmer   *compact.Trimmer // the session's, in machinery; nil when trimming is off
-	base      kit.Toolset      // the host's tools and the memory tools
+	base      kit.Toolset      // the host's tools
 	prompt    string           // the host's prompt
 	skills    skill.Result
 	commands  []command.Command // the markdown slash commands
@@ -166,14 +167,6 @@ func Assemble(ctx context.Context, opts Options) (*Assembly, error) {
 		base:       opts.Toolset,
 		prompt:     opts.SystemPrompt,
 	}
-	if opts.Store != nil {
-		gate.Register("memory_fetch", permission.Unasked)
-		gate.Register("memory_list", permission.Unasked)
-		a.base = kit.Merge(a.base, kit.Toolset{Tools: []kit.Tool{
-			memorytools.NewFetchTool(opts.Store), memorytools.NewPublishTool(opts.Store),
-			memorytools.NewAppendTool(opts.Store), memorytools.NewListTool(opts.Store),
-		}})
-	}
 
 	a.limits = opts.Limits
 	a.trimmer = a.newTrimmer()
@@ -191,6 +184,18 @@ func Assemble(ctx context.Context, opts Options) (*Assembly, error) {
 	sources, hookErrs := pluginhooks.FromPlugins(opts.Plugins, a.plugins.active)
 	a.Warnings = append(a.Warnings, hookErrs...)
 	a.Hooks = pluginhooks.New(root, opts.SessionID, sources)
+	a.Hooks.SetAsker(func(ctx context.Context, c kit.BeforeToolCallInput, reason string) (bool, bool, error) {
+		decision, asked, err := gate.Ask(ctx, permission.Request{Tool: c.Name, CallID: c.CallID, Args: c.Args, Reason: "a plugin's hook asks: " + reason})
+		return decision != permission.Deny, asked, err
+	})
+	// The file is named by the session ID, which must be one file name.
+	if id := opts.SessionID; opts.Transcript && id != "" && id != "." && id != ".." && filepath.Base(id) == id {
+		dir, err := userconfig.CachePath("transcripts")
+		a.warn(err)
+		if err == nil {
+			a.Hooks.SetTranscript(filepath.Join(dir, id+".jsonl"))
+		}
+	}
 	a.files, err = contextfile.LoadChain(root, dir)
 	a.warn(err)
 
@@ -498,6 +503,7 @@ func (a *Assembly) StartSession(ctx context.Context, source string) {
 
 // Close releases every block. A second call does nothing.
 func (a *Assembly) Close() error {
+	a.Hooks.Close()
 	errs := []error{closeExtensions(slices.Collect(maps.Values(a.running)))}
 	clear(a.running)
 	errs = append(errs, a.session.Close())

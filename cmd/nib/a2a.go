@@ -19,7 +19,6 @@ import (
 	"github.com/latebit-io/nib/ai/llm"
 	"github.com/latebit-io/nib/ai/llmconfig"
 	"github.com/latebit-io/nib/kit/a2a"
-	"github.com/latebit-io/nib/kit/memory/demarkus"
 	"github.com/latebit-io/nib/kit/nib"
 )
 
@@ -89,17 +88,9 @@ func runServe(args []string) error {
 	if err != nil {
 		return err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
-	mem, err := demarkus.Open(ctx, s.root)
-	if err != nil {
-		return setupErr("memory: %v", err)
-	}
-	defer func() {
-		if cerr := mem.Close(); cerr != nil {
-			slog.Warn("memory close", "err", cerr)
-		}
-	}()
+	ensureMemory(ctx)
 	resolved, provider, err := newProvider(s.root)
 	if err != nil {
 		return err
@@ -109,8 +100,10 @@ func runServe(args []string) error {
 		return setupErr("%v", err)
 	}
 	chosen.providerFor = providerFor(func() *llmconfig.Resolved { return resolved })
+	// No transcript: the callers' runs are unrelated, and one's reading
+	// must not count against another's writes.
 	chosen.session = newSessionID(time.Now(), "serve")
-	assembly, err := assemble(ctx, s.root, buildSystemPrompt(chosen.session), mem.Store, chosen)
+	assembly, err := assemble(ctx, s.root, systemPrompt, chosen)
 	if err != nil {
 		return setupErr("%v", err)
 	}

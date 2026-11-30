@@ -18,7 +18,7 @@ const mcpUsage = `usage: nib mcp trust [--root <path>]          allow the MCP se
        nib mcp login [--root <path>] <server>  sign in to an HTTP MCP server in the browser and keep the sign-in`
 
 // runMCP is `nib mcp`: trust approves the project's server list, login
-// signs in to one HTTP server. Neither needs the memory store or a model.
+// signs in to one HTTP server. Neither needs a model.
 func runMCP(args []string) error {
 	if len(args) == 0 {
 		return setupErr("%s", mcpUsage)

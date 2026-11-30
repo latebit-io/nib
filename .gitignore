@@ -34,16 +34,18 @@ bin/
 cmd/nib/nib
 
 .mcp.json
+# The bundled memory plugin's own server list is part of it.
+!cmd/nib/memoryplugin/.mcp.json
 log.txt
-# Top-level .project/ holds runtime state (memory binaries, tokens,
-# runtime configs). The .project/commands/ subdir is carved out: it
+# Top-level .project/ holds a person's own settings, and what earlier
+# nib versions kept there. The .project/commands/ subdir is carved out: it
 # holds team-shared markdown slash-command templates and IS tracked.
 # New top-level subdirs default to ignored; add another `!` line if
 # you want them tracked.
 /.project/*
 !/.project/commands/
-# nib carries its own runtime .project/ when run from its source
-# directory. Wholly ignored, no commands surface there.
+# Left by earlier nib versions run from the source directory. Wholly
+# ignored, no commands surface there.
 cmd/nib/.project/
 .claude
 

@@ -388,10 +388,15 @@ func updated(tool string, results []hookrun.Result) *string {
 			obj["path"] = path
 			delete(obj, "file_path")
 		}
-		// A patch is its text: what its hooks were shown beside it is not sent back.
+		// A patch is its text: what its hooks were shown beside it is not sent
+		// back, and a rewrite of only that leaves the patch as it was.
 		if tool == files.PatchName {
 			delete(obj, "file_path")
 			delete(obj, "edits")
+			if _, ok := obj["input"]; !ok {
+				slog.Warn("pluginhooks: a hook rewrote a patch's edits, which nib cannot apply; ignored")
+				continue
+			}
 		}
 		data, err := json.Marshal(obj)
 		if err != nil {

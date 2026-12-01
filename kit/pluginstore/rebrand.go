@@ -54,8 +54,8 @@ const (
 	renameCode renameMode = iota
 	// renameComment also changes the agent's name.
 	renameComment
-	// renameExample changes those two and the claude command, not the
-	// name: in an example it may be a class or a string.
+	// renameExample changes those two and a claude that starts a command.
+	// Anywhere else in an example it may be a class or a string.
 	renameExample
 	// renameProse also changes a lowercase claude: there it is the command.
 	renameProse
@@ -171,6 +171,8 @@ func rebrandText(s string, mode renameMode) (string, int) {
 			continue
 		case word == "claude" && mode == renameComment, word != "claude" && mode == renameExample:
 			continue
+		case mode == renameExample && !startsCommand(s[:start]):
+			continue
 		case otherProducts.MatchString(after):
 			continue
 		default:
@@ -187,6 +189,15 @@ func rebrandText(s string, mode renameMode) (string, int) {
 	}
 	out.WriteString(s[last:])
 	return out.String(), n
+}
+
+// startsCommand reports whether a word after before is where a shell
+// reads a command: first on its line, or after a prompt, a pipe, a
+// list operator or the start of a substitution.
+func startsCommand(before string) bool {
+	line := before[strings.LastIndexByte(before, '\n')+1:]
+	line = strings.TrimRight(line, " \t")
+	return line == "" || strings.IndexByte("$|&;(`", line[len(line)-1]) >= 0
 }
 
 // pluginVar reports whether after, which follows CLAUDE, completes one

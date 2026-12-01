@@ -50,7 +50,7 @@ func TestRebrandFile(t *testing.T) {
 		".py":   {"# Ask Claude.\nc = Claude()\n  // Claude again\nx --format Claude\n", "# Ask nib.\nc = Claude()\n  // nib again\nx --format Claude\n"},
 		".sh":   {"case $1 in\n  *Claude*) echo yes ;;\nesac\n", "case $1 in\n  *Claude*) echo yes ;;\nesac\n"},
 		".json": {`{"description": "For \"Claude\" Code", "agent": "Claude", "command": "claude -p"}`, `{"description": "For \"nib\" Code", "agent": "Claude", "command": "claude -p"}`},
-		".md":   {"Claude runs `claude`.\n```py\nfrom sdk import Claude\n```\n  ~~~\n  claude mcp add x\n  ~~~\nAsk Claude.\n", "nib runs `nib`.\n```py\nfrom sdk import Claude\n```\n  ~~~\n  nib mcp add x\n  ~~~\nAsk nib.\n"},
+		".md":   {"Claude runs `claude`.\n```py\nfrom sdk import Claude\n```\n  ~~~\n  claude mcp add x\n  $ ls | claude -p\n  assert provider == \"claude\"\n  ~~~\nAsk Claude.\n", "nib runs `nib`.\n```py\nfrom sdk import Claude\n```\n  ~~~\n  nib mcp add x\n  $ ls | nib -p\n  assert provider == \"claude\"\n  ~~~\nAsk nib.\n"},
 	} {
 		if got, _ := rebrandFile(tc.in, ext); got != tc.want {
 			t.Errorf("rebrandFile(%s) = %q; want %q", ext, got, tc.want)

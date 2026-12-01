@@ -196,4 +196,17 @@ func TestGate_Ask(t *testing.T) {
 	if got.Detail != `{"command":"ls"}` || got.Reason != "a hook asks" {
 		t.Errorf("request = %+v; want the arguments as the detail and the reason kept", got)
 	}
+	// A yes is a grant for the call as it was asked about, and no other.
+	call := llm.ToolCall{ID: "7", Function: llm.FunctionCall{Name: "bash", Arguments: `{"command":"rm x"}`}}
+	if _, _, err := g.Ask(context.Background(), Request{Tool: "bash", CallID: "7", Args: `{"command":"rm x"}`}); err != nil {
+		t.Fatal(err)
+	}
+	other := call
+	other.Function.Arguments = `{"command":"rm y"}`
+	if g.Approved(other) {
+		t.Error("a yes to one command approved another")
+	}
+	if _, _, err := g.Ask(context.Background(), Request{Tool: "bash", CallID: "7", Args: `{"command":"rm x"}`}); err != nil || !g.Approved(call) {
+		t.Errorf("the call the person said yes to is not approved (%v)", err)
+	}
 }

@@ -331,10 +331,14 @@ func (a *Assembly) SwitchPlugin(ctx context.Context, id string, on bool) (known 
 	if !slices.Equal(lists, a.env.ServerLists) {
 		a.restartExtensions(ctx)
 	}
-	// Servers are restarted only when the lists changed: a restart costs
-	// every server its state. An error reading them was said at the start.
-	if servers, err := a.discoverServers(); !sameServers(servers, a.servers) {
+	servers, err := a.discoverServers()
+	// Said once: a file that stays broken is not a new problem at each switch.
+	if err != nil && !slices.ContainsFunc(a.Warnings, func(w error) bool { return w.Error() == err.Error() }) {
 		a.warn(err)
+	}
+	// Servers are restarted only when the lists changed: a restart costs
+	// every server its state.
+	if !sameServers(servers, a.servers) {
 		// Closed first: a server kept on would otherwise run twice at once.
 		a.warn(a.session.Close())
 		a.connectServers(ctx, servers)
@@ -463,9 +467,10 @@ func (a *Assembly) compose() {
 		}
 	}
 	// A server's own word on a tool decides whether the approve mode asks:
-	// every server here is one the person chose to run. Set at each
-	// compose, since a server may change its tools mid-session.
-	for _, t := range a.session.Tools() {
+	// each is one the person chose to run. Set at every compose, from the
+	// tools the toolset is built with: a server may change them mid-session.
+	serverTools := a.session.Tools()
+	for _, t := range serverTools {
 		if hinted, ok := t.(mcp.ReadOnlyTool); ok {
 			policy := permission.Asked
 			if hinted.ReadOnly() {
@@ -475,7 +480,7 @@ func (a *Assembly) compose() {
 		}
 	}
 	sets = append(sets, kit.Toolset{Tools: a.skills.Tools, Commands: a.commands},
-		kit.Toolset{Tools: a.session.Tools(), Commands: a.session.Commands()}, kit.Toolset{Tools: a.remote.Tools()})
+		kit.Toolset{Tools: serverTools, Commands: a.session.Commands()}, kit.Toolset{Tools: a.remote.Tools()})
 	rows = append(rows, describe(kit.Toolset{Commands: a.commands}, "")...)
 	rest := []string{contextfile.Prompt(a.files), a.session.Prompt()}
 

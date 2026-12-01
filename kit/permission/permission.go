@@ -170,6 +170,10 @@ func (g *Gate) Ask(ctx context.Context, r Request) (decision Decision, asked boo
 		r.Detail = preview(r.Args)
 	}
 	decision, err = asker(ctx, r)
+	// A yes covers this call as asked about, for [Gate.Approved].
+	if err == nil && decision != Deny && r.CallID != "" {
+		g.allow(kit.BeforeToolCallInput{CallID: r.CallID, Name: r.Tool, Args: r.Args})
+	}
 	return decision, true, err
 }
 

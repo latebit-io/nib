@@ -520,6 +520,11 @@ func TestToolHooks_PatchFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A rewrite of the edits alone cannot be applied: the patch runs as written.
+	echo := dispatcher(t, `{"hooks":{"PreToolUse":[{"matcher":"MultiEdit","hooks":[{"type":"command","command":"echo '{\"hookSpecificOutput\":{\"updatedInput\":{\"file_path\":\"a.go\",\"edits\":[]}}}'"}]}]}}`)
+	if res, err := echo.Hooks().BeforeToolCall(context.Background(), kit.BeforeToolCallInput{CallID: "2", Name: "apply_patch", Args: string(args)}); err != nil || res.Block || res.Args != nil {
+		t.Errorf("a rewrite without the patch's text = %+v, %v; want the call left as it was", res, err)
+	}
 	for _, want := range []string{`"file_path":"a.go"`, `"edits":[{"new_string":"new","old_string":"old"}]`, `"file_path":"secret.env"`, `"edits":[{"new_string":"KEY=1","old_string":""}]`} {
 		if !strings.Contains(string(data), want) {
 			t.Errorf("the hooks' input lacks %s:\n%s", want, data)

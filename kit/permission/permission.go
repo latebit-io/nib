@@ -60,6 +60,10 @@ type Policy func(args string) Check
 // Unasked is the policy for a tool that only reads.
 func Unasked(string) Check { return Check{Skip: true} }
 
+// Asked is the policy for a tool nothing is known about: the person is
+// shown its arguments. A tool with no policy gets it.
+func Asked(args string) Check { return Check{Detail: preview(args)} }
+
 // Request is one call the person is asked about.
 type Request struct {
 	// Tool is the name of the tool that wants to run.
@@ -207,10 +211,10 @@ func (g *Gate) before(ctx context.Context, c kit.BeforeToolCallInput) (kit.Befor
 	policy := g.policies[c.Name]
 	g.mu.Unlock()
 	// A tool nobody described may do anything, so it is asked about.
-	check := Check{Detail: preview(c.Args)}
-	if policy != nil {
-		check = policy(c.Args)
+	if policy == nil {
+		policy = Asked
 	}
+	check := policy(c.Args)
 	key := c.Name + "\x00" + check.Scope
 	g.s.mu.Lock()
 	known := g.s.always[key]

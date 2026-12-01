@@ -73,16 +73,9 @@ var builtinFallbackOrder = []string{"anthropic", "fugu", "gemini", "minimax", "o
 // ptrBool returns a pointer to a bool value.
 func ptrBool(b bool) *bool { return &b }
 
-// Resolve loads and merges LLM configuration from all sources.
-// The merge order (each layer overrides the previous):
-//
-//  1. Hardcoded defaults
-//  2. Global config file (<UserConfigDir>/<brand.ConfigDirName>/llm.json)
-//  3. Project config file (<projectRoot>/.project/llm.json)
-//  4. Environment variables (LLM_BASE_URL, LLM_MODEL, LLM_API_KEY)
-//
-// Missing files are silently skipped. Parse errors are logged and skipped.
-// The projectRoot parameter may be empty to skip project-level config.
+// Resolve loads and merges the LLM configuration, each layer over the one
+// before: defaults, ~/.nib/llm.json ([brand.ConfigDir]), the project's
+// .project/llm.json (skipped when projectRoot is ""), then LLM_* variables.
 func Resolve(projectRoot string) (*Config, *Resolved) {
 	return resolveWithPaths(GlobalConfigPath(), projectRoot)
 }
@@ -343,15 +336,15 @@ func saveSelectionToPath(path, profile, modelID string) error {
 	return nil
 }
 
-// GlobalConfigPath returns <UserConfigDir>/<brand.ConfigDirName>/llm.json.
-// Returns empty string if the user config directory cannot be resolved.
+// GlobalConfigPath returns llm.json in the product's directory
+// ([brand.ConfigDir], ~/.nib), or "" when that cannot be resolved.
 func GlobalConfigPath() string {
-	dir, err := os.UserConfigDir()
+	dir, err := brand.ConfigDir()
 	if err != nil {
-		slog.Warn("llmconfig: cannot resolve user config dir", "err", err)
+		slog.Warn("llmconfig: cannot resolve the config dir", "err", err)
 		return ""
 	}
-	return filepath.Join(dir, brand.ConfigDirName, "llm.json")
+	return filepath.Join(dir, "llm.json")
 }
 
 // projectConfigPath returns <projectRoot>/.project/llm.json.

@@ -12,8 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/latebit-io/nib/kit/mcp"
-	"github.com/latebit-io/nib/kit/permission"
 	"github.com/latebit-io/nib/kit/pluginstore"
 )
 
@@ -151,21 +149,4 @@ func writeTree(files fs.FS, dir string) error {
 		}
 		return os.WriteFile(target, data, mode)
 	})
-}
-
-// memoryServer is how the session names the bundled plugin's MCP server.
-const memoryServer = "plugin_demarkus-memory_demarkus-memory"
-
-// memoryReads are the memory tools that change nothing.
-var memoryReads = []string{
-	"mark_fetch", "mark_list", "mark_lookup", "mark_versions",
-	"mark_graph", "mark_backlinks", "mark_explore", "mark_doctor",
-}
-
-// unaskedMemoryReads lets the approve mode pass the memory tools that
-// only read: recalling is not asked about, recording is.
-func unaskedMemoryReads(gate *permission.Gate) {
-	for _, tool := range memoryReads {
-		gate.Register(mcp.ToolName(memoryServer, tool), permission.Unasked)
-	}
 }

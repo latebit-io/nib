@@ -56,6 +56,9 @@ type Server struct {
 	Origin Origin
 	// Source is the file or environment variable it came from.
 	Source string
+	// Scope is the list it is kept in, for one read from a file a person
+	// can change with [Lists].
+	Scope Scope
 }
 
 // ErrUntrusted is in the chain of [Refusal.Err] for a project server
@@ -98,6 +101,9 @@ type DiscoverOptions struct {
 	// User are the person's own servers, for example from [ParseSpec]
 	// on an environment variable. They win a name over the others.
 	User []Server
+	// UserFile is the file of the person's own lists ([Lists]), read after
+	// User. Empty skips it.
+	UserFile string
 	// Plugins are config files contributed by installed plugins.
 	Plugins []ConfigSource
 }
@@ -109,6 +115,11 @@ func Discover(opts DiscoverOptions) (Config, error) {
 	found := slices.Clone(opts.User)
 	var refused []Refusal
 	var errs []error
+	if opts.UserFile != "" {
+		servers, bad, err := readUser(opts.UserFile, opts.ProjectDir)
+		errs = append(errs, err)
+		found, refused = append(found, servers...), append(refused, bad...)
+	}
 	// Counted first, so the names do not depend on the order.
 	sharing := map[string]int{}
 	for _, src := range opts.Plugins {
@@ -127,7 +138,7 @@ func Discover(opts DiscoverOptions) (Config, error) {
 		if sharing[name] > 1 && src.ID != "" {
 			name = src.ID
 		}
-		servers, bad, err := parseConfig(data, src.Path, OriginPlugin, "plugin_"+name+"_")
+		servers, bad, err := parseConfig(data, src.Path, OriginPlugin, "", "plugin_"+name+"_")
 		errs = append(errs, err)
 		found, refused = append(found, servers...), append(refused, bad...)
 	}
@@ -142,7 +153,7 @@ func Discover(opts DiscoverOptions) (Config, error) {
 				trusted, err = opts.Trust.approved(project)
 				errs = append(errs, err)
 			}
-			servers, bad, err := parseConfig(project.data, project.path, OriginProject, "")
+			servers, bad, err := parseConfig(project.data, project.path, OriginProject, ScopeProject, "")
 			errs = append(errs, err)
 			found, refused = append(found, servers...), append(refused, bad...)
 		}
@@ -203,20 +214,20 @@ func refusal(s Server, taken map[string]Origin, trustProject bool) error {
 // definition is one entry of a config file, in the format other
 // agents read.
 type definition struct {
-	Type    string            `json:"type"`
-	Command string            `json:"command"`
-	Args    []string          `json:"args"`
-	Env     map[string]string `json:"env"`
-	URL     string            `json:"url"`
-	Headers map[string]string `json:"headers"`
+	Type    string            `json:"type,omitempty"`
+	Command string            `json:"command,omitempty"`
+	Args    []string          `json:"args,omitempty"`
+	Env     map[string]string `json:"env,omitempty"`
+	URL     string            `json:"url,omitempty"`
+	Headers map[string]string `json:"headers,omitempty"`
 	OAuth   struct {
 		ClientID string `json:"clientId"`
-	} `json:"oauth"`
+	} `json:"oauth,omitzero"`
 }
 
 // parseConfig parses a config file's bytes; path labels the result. A
 // definition that cannot be used becomes a refusal with its reason.
-func parseConfig(data []byte, path string, origin Origin, prefix string) ([]Server, []Refusal, error) {
+func parseConfig(data []byte, path string, origin Origin, scope Scope, prefix string) ([]Server, []Refusal, error) {
 	var file struct {
 		Servers map[string]definition `json:"mcpServers"`
 	}
@@ -230,7 +241,7 @@ func parseConfig(data []byte, path string, origin Origin, prefix string) ([]Serv
 		def := file.Servers[name]
 		s := Server{
 			Name: prefix + name, Command: def.Command, Args: def.Args, Env: def.Env,
-			URL: def.URL, ClientID: def.OAuth.ClientID, Origin: origin, Source: path,
+			URL: def.URL, ClientID: def.OAuth.ClientID, Origin: origin, Source: path, Scope: scope,
 		}
 		var err error
 		if s.Headers, err = expandHeaders(def.Headers, origin); err == nil {
@@ -243,6 +254,25 @@ func parseConfig(data []byte, path string, origin Origin, prefix string) ([]Serv
 		servers = append(servers, s)
 	}
 	return servers, refused, nil
+}
+
+// NewServer makes the server a command line names: target is a URL or a
+// program, args the program's. kind is its transport, or "" to take it
+// from target.
+func NewServer(name, kind, target string, args []string) (Server, error) {
+	isURL := strings.HasPrefix(target, "https://") || strings.HasPrefix(target, "http://")
+	if kind == "" && isURL {
+		kind = "http"
+	}
+	switch err := transport(definition{Type: kind}); {
+	case err != nil:
+		return Server{}, fmt.Errorf("mcp: server %s: %w", name, err)
+	case kind == "" || kind == "stdio":
+		return Server{Name: name, Command: target, Args: args}, nil
+	case !isURL || len(args) > 0:
+		return Server{}, fmt.Errorf("mcp: server %s: an http server is one URL", name)
+	}
+	return Server{Name: name, URL: target}, nil
 }
 
 // transport checks that the definition names a transport this client has.

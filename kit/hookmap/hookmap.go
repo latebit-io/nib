@@ -7,12 +7,14 @@ import (
 )
 
 // pairs maps nib builtin tool names to their Claude Code equivalents. A
-// nib tool with no entry (e.g. apply_patch) matches a hook group only by
-// its nib name. Lookups either way are case-insensitive.
+// nib tool with no entry matches a hook group only by its nib name.
+// Lookups either way are case-insensitive.
 var pairs = []struct{ nib, cc string }{
 	{"write_file", "Write"}, {"edit_file", "Edit"}, {"read_file", "Read"}, {"bash", "Bash"},
 	{"glob", "Glob"}, {"search_project", "Grep"},
 	{"list_dir", "LS"},
+	// The nearest Claude Code has to several edits in one call.
+	{"apply_patch", "MultiEdit"},
 }
 
 // nibToCC and ccToNib are derived from pairs, so the two directions

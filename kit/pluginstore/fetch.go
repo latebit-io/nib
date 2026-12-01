@@ -23,8 +23,8 @@ type Fetcher interface {
 }
 
 // DefaultFetcher dispatches by [Source.Type] to the built-in fetchers:
-// local-filesystem copy and git clone (covering github shorthand). npm
-// is not yet supported (M5).
+// a copy of a local directory or of a Claude Code plugin, and git clone
+// (covering github shorthand). npm is not yet supported (M5).
 type DefaultFetcher struct{}
 
 // Fetch implements [Fetcher].
@@ -39,6 +39,15 @@ func (DefaultFetcher) Fetch(ctx context.Context, src Source, dest string) (strin
 		return gitFetch(ctx, src, dest)
 	case SourceNPM:
 		return "", fmt.Errorf("pluginstore: npm sources are not supported yet")
+	case SourceClaudeCode:
+		p, ok, err := findClaudePlugin(src.Plugin)
+		if err != nil {
+			return "", err
+		}
+		if !ok {
+			return "", fmt.Errorf("pluginstore: Claude Code no longer has %s", src.Plugin)
+		}
+		return p.Version, copyTree(p.Dir, dest)
 	default:
 		return "", fmt.Errorf("pluginstore: cannot fetch source type %q", src.Type)
 	}

@@ -24,6 +24,8 @@ import (
 	"github.com/latebit-io/nib/kit/command"
 	"github.com/latebit-io/nib/kit/extension"
 	"github.com/latebit-io/nib/kit/nib"
+	"github.com/latebit-io/nib/kit/permission"
+	"github.com/latebit-io/nib/kit/pluginstore"
 	"github.com/latebit-io/nib/kit/repl"
 	"github.com/latebit-io/nib/kit/skill"
 )
@@ -432,5 +434,135 @@ func TestSession_FollowsServerChanges(t *testing.T) {
 	}
 	if n := len(reqs[1].Messages); n != 4 {
 		t.Errorf("the second request has %d messages, want the conversation carried over (4)", n)
+	}
+}
+
+// TestSession_ReadOnlyServerTools: in the approve mode, a tool its
+// server declares read-only runs without a question; another is asked
+// about, here with nobody to ask.
+func TestSession_ReadOnlyServerTools(t *testing.T) {
+	isolate(t)
+	server := sdk.NewServer(&sdk.Implementation{Name: "web", Version: "1"}, nil)
+	noop := func(context.Context, *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
+		return &sdk.CallToolResult{}, nil
+	}
+	object := map[string]any{"type": "object"}
+	server.AddTool(&sdk.Tool{Name: "peek", InputSchema: object, Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}}, noop)
+	server.AddTool(&sdk.Tool{Name: "poke", InputSchema: object}, noop)
+	srv := httptest.NewServer(sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return server }, nil))
+	t.Cleanup(srv.Close) // after the session's: the server waits for open streams
+	t.Setenv(envMCP, "web="+srv.URL)
+
+	s, err := newSession(context.Background(), t.TempDir(), "base", &llmconfig.Resolved{}, llmtest.NewScripted(), choices{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.close(endedByPerson) })
+	gate := s.assembly.Permission
+	gate.SetMode(permission.Approve)
+	for tool, wantBlock := range map[string]bool{"mcp__web__peek": false, "mcp__web__poke": true} {
+		res, err := gate.Hooks().BeforeToolCall(context.Background(), kit.BeforeToolCallInput{CallID: tool, Name: tool, Args: `{}`})
+		if err != nil || res.Block != wantBlock {
+			t.Errorf("%s = %+v, %v; want blocked %v", tool, res, err, wantBlock)
+		}
+	}
+}
+
+// TestExtensionCommand_Plugins: /extension lists an installed plugin
+// beside the compiled extensions and switches it in the running
+// session: its command goes and comes back.
+func TestExtensionCommand_Plugins(t *testing.T) {
+	isolate(t)
+	src := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(src, "commands"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "commands", "greet.md"), []byte("Say hello to $1.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(src, ".claude-plugin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, ".claude-plugin", "plugin.json"), []byte(`{"name":"notes","version":"1.2.0"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	store, err := pluginStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Install(t.Context(), pluginstore.LocalSource(src), pluginstore.InstallOptions{Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := newSession(context.Background(), t.TempDir(), "base", &llmconfig.Resolved{}, llmtest.NewScripted(), choices{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { s.close(endedByPerson) }()
+	tm := open(t, s, false)
+	tm.say("/extension", "on   notes  plugin 1.2.0, not trusted: nib plugin trust notes")
+	tm.say("/extension off notes", "notes is a plugin, now off. The conversation continues.")
+	tm.say("/extension", "off  notes  plugin 1.2.0")
+	tm.say("/notes-greet Ada", "unknown command")
+
+	after, err := pluginStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, ok := after.Get("notes"); !ok || p.Enabled {
+		t.Errorf("the plugin after /extension off = %+v, %v; want it installed and off", p, ok)
+	}
+	tm.say("/extension on notes", "notes is a plugin, now on. The conversation continues.")
+	tm.say("/help", "notes-greet")
+	tm.quit()
+}
+
+// TestOutputStyleCommand: /output-style lists a plugin's styles and has
+// the session answer in one from the next request on.
+func TestOutputStyleCommand(t *testing.T) {
+	isolate(t)
+	src := t.TempDir()
+	for path, body := range map[string]string{
+		".claude-plugin/plugin.json": `{"name":"tone","version":"1.0.0"}`,
+		"output-styles/brief.md":     "---\ndescription: short answers\n---\nAnswer in one sentence.\n",
+	} {
+		full := filepath.Join(src, filepath.FromSlash(path))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store, err := pluginStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Install(t.Context(), pluginstore.LocalSource(src), pluginstore.InstallOptions{Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	provider := llmtest.NewScripted(llmtest.Text("one"), llmtest.Text("two"))
+	s, err := newSession(context.Background(), t.TempDir(), "base", &llmconfig.Resolved{}, provider, choices{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { s.close(endedByPerson) }() // the agent is replaced during the test
+	tm := open(t, s, false)
+	tm.say("hi", "one\n> ")
+	tm.say("/output-style", "tone-brief  short answers")
+	tm.say("/output-style nope", `no output style "nope"`)
+	tm.say("/output-style tone-brief", "Answering in tone-brief.")
+	tm.say("/output-style", "on   tone-brief")
+	tm.say("next", "two\n> ")
+	tm.quit()
+
+	system := func(i int) string { return provider.Requests()[i].Messages[0].Content }
+	if strings.Contains(system(0), "Answer in one sentence.") || !strings.Contains(system(1), "Answer in one sentence.") {
+		t.Errorf("the style is in the first request's prompt (%v) or not in the second's (%v)",
+			strings.Contains(system(0), "Answer in one sentence."), strings.Contains(system(1), "Answer in one sentence."))
+	}
+	if n := len(provider.Requests()[1].Messages); n != 4 {
+		t.Errorf("the second request has %d messages; want the conversation carried over (4)", n)
 	}
 }

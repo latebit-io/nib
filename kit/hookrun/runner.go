@@ -21,9 +21,12 @@ const (
 	// defaultTimeout bounds a hook command when neither the hook nor the
 	// runner specifies one.
 	defaultTimeout = 60 * time.Second
-	// maxHookOutput caps captured stdout/stderr. A hook's reason is fed
-	// back into the agent, so it needs an explicit upper bound.
+	// maxHookOutput caps the text of a hook that reaches the agent or a
+	// log: its stderr, and stdout that is not a JSON answer.
 	maxHookOutput = 32 << 10 // 32 KiB
+	// maxHookJSON caps stdout: a JSON answer may carry a tool's whole
+	// input or output back.
+	maxHookJSON = 4 << 20
 )
 
 // Decision is the outcome a hook reports for the action that triggered it.
@@ -54,6 +57,14 @@ type Result struct {
 	// ("continue": false), with StopReason to show.
 	Stop       bool
 	StopReason string
+	// UpdatedInput is the tool input a PreToolUse hook gives in place of
+	// the call's own, whole (updatedInput); nil when it gives none.
+	UpdatedInput json.RawMessage
+	// Message is the hook's note for the person (systemMessage).
+	Message string
+	// UpdatedOutput is what a PostToolUse hook gives the model in place of
+	// the tool's output (updatedToolOutput); nil when it gives none.
+	UpdatedOutput json.RawMessage
 	// Output is the captured combined stdout+stderr (capped).
 	Output string
 	// ExitCode is the process exit code (-1 if it never ran).
@@ -118,7 +129,7 @@ func (r Runner) Run(ctx context.Context, h hookspec.Hook, in Input) Result {
 		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
 	cmd.WaitDelay = time.Second
-	stdout := &capBuffer{limit: maxHookOutput}
+	stdout := &capBuffer{limit: maxHookJSON}
 	stderr := &capBuffer{limit: maxHookOutput}
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
@@ -126,7 +137,7 @@ func (r Runner) Run(ctx context.Context, h hookspec.Hook, in Input) Result {
 	runErr := cmd.Run()
 	reapGroup(cmd)
 	out, errOut := stdout.String(), stderr.String()
-	combined := joinStreams(out, errOut)
+	combined := joinStreams(out[:min(len(out), maxHookOutput)], errOut)
 
 	if runErr != nil {
 		if ctx.Err() != nil {
@@ -139,6 +150,11 @@ func (r Runner) Run(ctx context.Context, h hookspec.Hook, in Input) Result {
 	exit := cmd.ProcessState.ExitCode()
 	switch exit {
 	case 0:
+		// A cut answer is not read as text: what it decided is unknown.
+		if stdout.truncated && strings.HasPrefix(strings.TrimSpace(out), "{") {
+			return Result{Decision: Proceed, Output: combined, ExitCode: exit,
+				Err: fmt.Errorf("hookrun: hook answered with more than %d bytes; its answer is not used", maxHookJSON)}
+		}
 		res := parseOutput(out)
 		res.Output, res.ExitCode = combined, exit
 		return res
@@ -209,10 +225,14 @@ type hookOutput struct {
 	StopReason         string `json:"stopReason"`
 	Decision           string `json:"decision"`
 	Reason             string `json:"reason"`
+	SystemMessage      string `json:"systemMessage"`
 	HookSpecificOutput struct {
-		PermissionDecision       string `json:"permissionDecision"`
-		PermissionDecisionReason string `json:"permissionDecisionReason"`
-		AdditionalContext        string `json:"additionalContext"`
+		PermissionDecision       string          `json:"permissionDecision"`
+		PermissionDecisionReason string          `json:"permissionDecisionReason"`
+		AdditionalContext        string          `json:"additionalContext"`
+		UpdatedInput             json.RawMessage `json:"updatedInput"`
+		UpdatedToolOutput        json.RawMessage `json:"updatedToolOutput"`
+		UpdatedMCPToolOutput     json.RawMessage `json:"updatedMCPToolOutput"`
 	} `json:"hookSpecificOutput"`
 }
 
@@ -222,9 +242,13 @@ func parseOutput(out string) Result {
 	trimmed := strings.TrimSpace(out)
 	var ho hookOutput
 	if !strings.HasPrefix(trimmed, "{") || json.Unmarshal([]byte(trimmed), &ho) != nil {
-		return Result{Decision: Proceed, Context: trimmed}
+		return Result{Decision: Proceed, Context: trimmed[:min(len(trimmed), maxHookOutput)]}
 	}
-	res := Result{Decision: Proceed, Reason: ho.Reason, Context: ho.HookSpecificOutput.AdditionalContext}
+	res := Result{
+		Decision: Proceed, Reason: ho.Reason, Context: ho.HookSpecificOutput.AdditionalContext,
+		UpdatedInput: ho.HookSpecificOutput.UpdatedInput, Message: ho.SystemMessage,
+		UpdatedOutput: ho.HookSpecificOutput.UpdatedToolOutput,
+	}
 	if ho.Continue != nil && !*ho.Continue {
 		res.Stop, res.StopReason = true, ho.StopReason
 	}
@@ -234,16 +258,23 @@ func parseOutput(out string) Result {
 	case "approve", "allow":
 		res.Decision = Allow
 	}
+	if r := ho.HookSpecificOutput.PermissionDecisionReason; r != "" {
+		res.Reason = r
+	}
 	switch strings.ToLower(ho.HookSpecificOutput.PermissionDecision) {
 	case "deny":
 		res.Decision = Deny
+	case "defer":
+		// Deferring ends the turn for a later resume, which nib has not: the
+		// call must not run meanwhile, and the reason given is nib's own.
+		res.Decision, res.Reason = Deny, "the hook deferred this call, and nib cannot resume a deferred call"
 	case "ask":
 		res.Decision = Ask
 	case "allow":
 		res.Decision = Allow
 	}
-	if r := ho.HookSpecificOutput.PermissionDecisionReason; r != "" {
-		res.Reason = r
+	if len(res.UpdatedOutput) == 0 {
+		res.UpdatedOutput = ho.HookSpecificOutput.UpdatedMCPToolOutput
 	}
 	return res
 }

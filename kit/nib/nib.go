@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -110,6 +111,11 @@ type Assembly struct {
 	Hooks *pluginhooks.Dispatcher
 
 	env      extension.Env
+	opts     Options       // as given: a plugin switched later is loaded from them
+	ask      elicit.Asker  // who answers the servers, kept for a reconnect
+	onChange func()        // the host's server watch, kept likewise
+	styles   []OutputStyle // the plugins' output styles
+	style    string        // the one the person chose, by name
 	registry *extension.Registry
 	running  map[string]extension.Extension // the extensions that are on, by name
 
@@ -166,24 +172,15 @@ func Assemble(ctx context.Context, opts Options) (*Assembly, error) {
 		running:    map[string]extension.Extension{},
 		base:       opts.Toolset,
 		prompt:     opts.SystemPrompt,
+		opts:       opts,
 	}
 
 	a.limits = opts.Limits
 	a.trimmer = a.newTrimmer()
 	a.machinery = machinery(a.meter, gate, a.trimmer)
 
-	if opts.Plugins != nil {
-		a.plugins = installed{active: opts.Plugins.ActivePlugins()}
-		a.warn(a.plugins.untrustedNote())
-	}
-	a.skills, err = skill.DiscoverWithPlugins(root, a.plugins.skillSources(), a.plugins.trusted)
-	a.warn(err)
-	var cmdErrs []error
-	a.commands, cmdErrs = loadCommands(root, a.plugins)
-	a.Warnings = append(a.Warnings, cmdErrs...)
-	sources, hookErrs := pluginhooks.FromPlugins(opts.Plugins, a.plugins.active)
-	a.Warnings = append(a.Warnings, hookErrs...)
-	a.Hooks = pluginhooks.New(root, opts.SessionID, sources)
+	a.Hooks = pluginhooks.New(root, opts.SessionID, nil)
+	a.loadPlugins()
 	a.Hooks.SetAsker(func(ctx context.Context, c kit.BeforeToolCallInput, reason string) (bool, bool, error) {
 		decision, asked, err := gate.Ask(ctx, permission.Request{Tool: c.Name, CallID: c.CallID, Args: c.Args, Reason: "a plugin's hook asks: " + reason})
 		return decision != permission.Deny, asked, err
@@ -199,14 +196,12 @@ func Assemble(ctx context.Context, opts Options) (*Assembly, error) {
 	a.files, err = contextfile.LoadChain(root, dir)
 	a.warn(err)
 
-	a.connect(ctx, opts)
+	a.connect(ctx)
 	// Resources are read, never changed.
 	gate.Register(mcp.ListResourcesTool, permission.Unasked)
 	gate.Register(mcp.ReadResourceTool, permission.Unasked)
 
-	defs, errs := subagent.Discover(root, a.plugins.agentDirs())
-	a.Warnings = append(a.Warnings, errs...)
-	a.delegation(defs, opts.ProviderFor)
+	a.loadAgents()
 
 	if _, err := a.Switch(ctx, opts.Switches); err != nil {
 		return nil, errors.Join(fmt.Errorf("nib: %w", err), a.Close())
@@ -214,24 +209,15 @@ func Assemble(ctx context.Context, opts Options) (*Assembly, error) {
 	return a, nil
 }
 
-// connect starts the MCP servers and reaches the A2A agents opts name,
+// connect starts the MCP servers and reaches the A2A agents it was given,
 // recording each one left out. Both wait on the network, so they run at
 // once: a slow agent card must not add to a slow server.
-func (a *Assembly) connect(ctx context.Context, opts Options) {
-	if opts.MCP.ProjectDir == "" {
-		opts.MCP.ProjectDir = a.Root
-	}
-	opts.MCP.Plugins = append(opts.MCP.Plugins, a.plugins.mcpSources()...)
-	var err error
-	a.servers, err = mcp.Discover(opts.MCP)
-	a.warn(err)
-	a.warnRefused()
+func (a *Assembly) connect(ctx context.Context) {
 	remote := make(chan *a2a.Session, 1)
-	go func() { remote <- a2a.Connect(ctx, opts.A2A) }()
-	a.session = mcp.Connect(ctx, a.servers.Servers, mcp.ConnectOptions{Tokens: opts.MCPTokens})
-	for _, f := range a.session.Failed {
-		a.warn(fmt.Errorf("MCP server %s: %w", f.Server.Name, f.Err))
-	}
+	go func() { remote <- a2a.Connect(ctx, a.opts.A2A) }()
+	servers, err := a.discoverServers()
+	a.warn(err)
+	a.connectServers(ctx, servers)
 	a.remote = <-remote
 	for _, r := range a.remote.Refused {
 		a.warn(fmt.Errorf("A2A agent %s not used: %w", r.Agent.Name, r.Err))
@@ -239,7 +225,121 @@ func (a *Assembly) connect(ctx context.Context, opts Options) {
 	for _, f := range a.remote.Failed {
 		a.warn(fmt.Errorf("A2A agent %s: %w", f.Agent.Name, f.Err))
 	}
-	a.Warnings = append(a.Warnings, slices.Concat(a.session.Warnings, a.remote.Warnings)...)
+	a.Warnings = append(a.Warnings, a.remote.Warnings...)
+}
+
+// loadPlugins reads what the plugins that are on bring without starting
+// anything: their skills, commands, hooks, output styles and language
+// server lists. Called again when a plugin is switched.
+func (a *Assembly) loadPlugins() {
+	a.plugins = installed{}
+	if store := a.opts.Plugins; store != nil {
+		a.plugins = installed{active: store.ActivePlugins()}
+		a.warn(a.plugins.untrustedNote())
+	}
+	a.env.ServerLists = a.plugins.serverLists()
+	var errs []error
+	a.styles, errs = loadStyles(a.plugins)
+	a.Warnings = append(a.Warnings, errs...)
+	// A style chosen before stays chosen while a plugin still offers it.
+	if !slices.ContainsFunc(a.styles, func(s OutputStyle) bool { return s.Name == a.style }) {
+		a.style = ""
+	}
+	var err error
+	a.skills, err = skill.DiscoverWithPlugins(a.Root, a.plugins.skillSources(), a.plugins.trusted)
+	a.warn(err)
+	a.commands, errs = loadCommands(a.Root, a.plugins)
+	a.Warnings = append(a.Warnings, errs...)
+	sources, errs := pluginhooks.FromPlugins(a.opts.Plugins, a.plugins.active)
+	a.Warnings = append(a.Warnings, errs...)
+	a.Hooks.SetSources(sources)
+}
+
+// discoverServers reads the lists of MCP servers: the person's, the
+// project's and the trusted plugins'. It starts none.
+func (a *Assembly) discoverServers() (mcp.Config, error) {
+	discover := a.opts.MCP
+	if discover.ProjectDir == "" {
+		discover.ProjectDir = a.Root
+	}
+	discover.Plugins = append(slices.Clone(discover.Plugins), a.plugins.mcpSources()...)
+	return mcp.Discover(discover)
+}
+
+// sameServers reports whether two readings of the lists name the same
+// servers, those to start and those refused.
+func sameServers(a, b mcp.Config) bool {
+	refused := func(x, y mcp.Refusal) bool { return reflect.DeepEqual(x.Server, y.Server) }
+	return reflect.DeepEqual(a.Servers, b.Servers) && slices.EqualFunc(a.Refused, b.Refused, refused)
+}
+
+// connectServers starts the servers of a reading of the lists, recording
+// each one left out.
+func (a *Assembly) connectServers(ctx context.Context, servers mcp.Config) {
+	a.servers = servers
+	a.warnRefused()
+	a.session = mcp.Connect(ctx, a.servers.Servers, mcp.ConnectOptions{Tokens: a.opts.MCPTokens})
+	for _, f := range a.session.Failed {
+		a.warn(fmt.Errorf("MCP server %s: %w", f.Server.Name, f.Err))
+	}
+	a.Warnings = append(a.Warnings, a.session.Warnings...)
+	if a.ask != nil {
+		a.session.SetAsker(a.ask)
+	}
+	if a.onChange != nil {
+		a.session.Watch(a.onChange)
+	}
+}
+
+// loadAgents reads the subagent definitions and builds the delegation
+// tools from them. Called again when a plugin is switched.
+func (a *Assembly) loadAgents() {
+	defs, errs := subagent.Discover(a.Root, a.plugins.agentDirs())
+	a.Warnings = append(a.Warnings, errs...)
+	a.agentRows = nil
+	a.delegation(defs, a.opts.ProviderFor)
+}
+
+// Installed lists the installed plugins, on or off, by ID.
+func (a *Assembly) Installed() []pluginstore.InstalledPlugin {
+	if a.opts.Plugins == nil {
+		return nil
+	}
+	return a.opts.Plugins.List()
+}
+
+// SwitchPlugin turns an installed plugin on or off, for this session at
+// once and for those after it. known is false when no plugin has the id.
+// Toolset and SystemPrompt change: an agent built before must be rebuilt.
+func (a *Assembly) SwitchPlugin(ctx context.Context, id string, on bool) (known bool, err error) {
+	store := a.opts.Plugins
+	if store == nil {
+		return false, nil
+	}
+	p, ok := store.Get(id)
+	if !ok || p.Enabled == on {
+		return ok, nil
+	}
+	if err := store.SetEnabled(id, on); err != nil {
+		return true, err
+	}
+	a.loadPlugins()
+	// Servers are restarted only when the lists changed: a restart costs
+	// every server its state. An error reading them was said at the start.
+	if servers, err := a.discoverServers(); !sameServers(servers, a.servers) {
+		a.warn(err)
+		// Closed first: a server kept on would otherwise run twice at once.
+		a.warn(a.session.Close())
+		a.connectServers(ctx, servers)
+	}
+	a.loadAgents()
+	// A plugin that came on gets its session start, as its guidance may be
+	// there. What one that went off said stays until the next session start.
+	if on {
+		a.started = strings.TrimSpace(a.started + "\n" + a.Hooks.SessionStartOf(ctx, id, "startup"))
+	}
+	a.compose()
+	return true, nil
 }
 
 // machinery returns the hooks every run goes through: output trimming
@@ -311,10 +411,32 @@ func (a *Assembly) Switch(ctx context.Context, switches extension.Switches) (cha
 	return changed, nil
 }
 
+// judged puts the arguments a plugin's hook wrote before the gate, which
+// let the model's through: the person must not approve one call and have
+// another run.
+func judged(before func(context.Context, kit.BeforeToolCallInput) (kit.BeforeToolCallResult, error), gate *permission.Gate) func(context.Context, kit.BeforeToolCallInput) (kit.BeforeToolCallResult, error) {
+	if before == nil {
+		return nil
+	}
+	return func(ctx context.Context, c kit.BeforeToolCallInput) (kit.BeforeToolCallResult, error) {
+		res, err := before(ctx, c)
+		if err != nil || res.Block || res.Args == nil || *res.Args == c.Args {
+			return res, err
+		}
+		c.Args = *res.Args
+		if again, err := gate.Hooks().BeforeToolCall(ctx, c); err != nil || again.Block {
+			return again, err
+		}
+		return res, nil
+	}
+}
+
 // compose rebuilds what the host reads from the blocks as they are now.
 func (a *Assembly) compose() {
 	// Plugin hooks see a call once nib's own gate has let it through.
-	sets := []kit.Toolset{a.machinery, {Hooks: a.Hooks.Hooks()}, a.base}
+	hooks := a.Hooks.Hooks()
+	hooks.BeforeToolCall = judged(hooks.BeforeToolCall, a.Permission)
+	sets := []kit.Toolset{a.machinery, {Hooks: hooks}, a.base}
 	prompt := []string{a.prompt}
 	rows := describe(a.base, "")
 	var on []childExtension
@@ -333,6 +455,18 @@ func (a *Assembly) compose() {
 			rows = append(rows, describe(ext.Toolset, "extension:"+spec.Name)...)
 		}
 	}
+	// A server's own word on a tool decides whether the approve mode asks:
+	// every server here is one the person chose to run. Set at each
+	// compose, since a server may change its tools mid-session.
+	for _, t := range a.session.Tools() {
+		if hinted, ok := t.(mcp.ReadOnlyTool); ok {
+			policy := permission.Asked
+			if hinted.ReadOnly() {
+				policy = permission.Unasked
+			}
+			a.Permission.Register(t.Definition().Function.Name, policy)
+		}
+	}
 	sets = append(sets, kit.Toolset{Tools: a.skills.Tools, Commands: a.commands},
 		kit.Toolset{Tools: a.session.Tools(), Commands: a.session.Commands()}, kit.Toolset{Tools: a.remote.Tools()})
 	rows = append(rows, describe(kit.Toolset{Commands: a.commands}, "")...)
@@ -348,6 +482,7 @@ func (a *Assembly) compose() {
 	if a.started != "" {
 		prompt = append(prompt, "## Session start\n\n"+a.started)
 	}
+	prompt = append(prompt, a.stylePrompt())
 	sets = append(sets, kit.Toolset{Tools: a.delegates})
 	a.Toolset = kit.Merge(sets...)
 	// A skill's directives run as bash calls, through the gate and the hooks.
@@ -481,12 +616,18 @@ func (a *Assembly) Usage() budget.Session { return a.meter.Usage() }
 
 // SetAsker sets who answers the MCP servers' questions to the person.
 // Without one, every question is answered as dismissed.
-func (a *Assembly) SetAsker(ask elicit.Asker) { a.session.SetAsker(ask) }
+func (a *Assembly) SetAsker(ask elicit.Asker) {
+	a.ask = ask
+	a.session.SetAsker(ask)
+}
 
 // WatchServers sets what is called, on a goroutine of its own, when an
 // MCP server's tools or prompts changed. The host then calls
 // [Assembly.Refresh] and rebuilds its agent when no run is active.
-func (a *Assembly) WatchServers(onChange func()) { a.session.Watch(onChange) }
+func (a *Assembly) WatchServers(onChange func()) {
+	a.onChange = onChange
+	a.session.Watch(onChange)
+}
 
 // Refresh rebuilds Toolset, SystemPrompt and Plugins from the blocks
 // as they are now. An agent built before must be rebuilt.

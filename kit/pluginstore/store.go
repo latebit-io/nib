@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -117,11 +118,19 @@ func (s *Store) Install(ctx context.Context, src Source, opts InstallOptions) (I
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	st, err := s.fetchStaged(ctx, src, opts.Name)
+	name := opts.Name
+	// Claude Code knows a plugin without a manifest by the name it listed.
+	if name == "" && src.Type == SourceClaudeCode {
+		name, _, _ = strings.Cut(src.Plugin, "@")
+	}
+	st, err := s.fetchStaged(ctx, src, name)
 	if err != nil {
 		return InstalledPlugin{}, err
 	}
 	defer func() { _ = os.RemoveAll(st.cleanupRoot) }() // always clear the whole staging tree
+	if err := st.rename(); err != nil {
+		return InstalledPlugin{}, err
+	}
 
 	id, err := deriveID(opts.Marketplace, st.name)
 	if err != nil {
@@ -135,6 +144,7 @@ func (s *Store) Install(ctx context.Context, src Source, opts InstallOptions) (I
 		Source:      src,
 		Pin:         st.pin,
 		Version:     st.version,
+		Renamed:     st.renamed,
 		Enabled:     opts.Enabled,
 	}
 	// Carry forward survive-on-update state from a prior install. Enabled
@@ -197,11 +207,15 @@ func (s *Store) Update(ctx context.Context, id string) (changed bool, err error)
 	if st.pin != "" && st.pin == prev.Pin {
 		return false, nil
 	}
+	if err := st.rename(); err != nil {
+		return false, err
+	}
 	if err := s.promoteInstall(id, prev.Name, st.version, st.dir); err != nil {
 		return false, err
 	}
 	prev.Pin = st.pin
 	prev.Version = st.version
+	prev.Renamed = st.renamed
 	s.reg.Plugins[i] = prev
 	if err := s.reg.save(s.registryPath()); err != nil {
 		return false, err
@@ -314,6 +328,12 @@ type ActivePlugin struct {
 	AgentsDir string
 	// MCPConfigPath is the converted MCP config (<converted>/.mcp.json).
 	MCPConfigPath string
+	// LSPConfigPath is the converted language server list
+	// (<converted>/.lsp.json), in the code extension's own format.
+	LSPConfigPath string
+	// OutputStylesDir is the converted output styles dir
+	// (<converted>/output-styles).
+	OutputStylesDir string
 	// HooksConfigPath is the converted hooks config
 	// (<converted>/hooks/hooks.json).
 	HooksConfigPath string
@@ -342,6 +362,8 @@ func (s *Store) ActivePlugins() []ActivePlugin {
 			CommandsDir:     filepath.Join(conv, "commands"),
 			AgentsDir:       filepath.Join(conv, "agents"),
 			MCPConfigPath:   filepath.Join(conv, ".mcp.json"),
+			LSPConfigPath:   filepath.Join(conv, ".lsp.json"),
+			OutputStylesDir: filepath.Join(conv, "output-styles"),
 			HooksConfigPath: filepath.Join(conv, "hooks", "hooks.json"),
 			Trusted:         p.Trusted,
 		})
@@ -424,6 +446,22 @@ type staged struct {
 	pin     string
 	name    string
 	version string
+	// renamed counts the mentions of Claude changed to nib; see rebrand.
+	renamed int
+}
+
+// rename makes a staged Claude Code plugin nib's own, in this copy of
+// it. One written for nib is left as it is.
+func (st *staged) rename() error {
+	_, err := os.Stat(filepath.Join(st.dir, nibManifestDir))
+	switch {
+	case err == nil:
+		return nil
+	case !errors.Is(err, fs.ErrNotExist):
+		return fmt.Errorf("pluginstore: %w", err)
+	}
+	st.renamed, err = rebrand(st.dir)
+	return err
 }
 
 // fetchStaged fetches src into a fresh staging directory and resolves

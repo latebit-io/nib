@@ -37,7 +37,21 @@ type tool struct {
 	client caller
 	remote string // the name the server knows the tool by
 	def    llm.ToolDef
+	// readOnly is the server's readOnlyHint for it.
+	readOnly bool
 }
+
+// ReadOnlyTool is a server's tool, which can say whether the server
+// declares it read-only. That is the server's word: a host acts on it
+// only for a server the person chose to run.
+type ReadOnlyTool interface {
+	agent.Tool
+	// ReadOnly reports the server's readOnlyHint for the tool.
+	ReadOnly() bool
+}
+
+// ReadOnly implements [ReadOnlyTool].
+func (t *tool) ReadOnly() bool { return t.readOnly }
 
 // ToolName returns the name the model sees for a server's tool.
 // Characters a provider would reject are replaced.
@@ -63,7 +77,7 @@ func newTool(client caller, server string, info ToolInfo) (agent.Tool, error) {
 	if len(name) > maxToolName {
 		return nil, fmt.Errorf("tool name %s is over %d characters", name, maxToolName)
 	}
-	return &tool{client: client, remote: info.Name, def: llm.ToolDef{
+	return &tool{client: client, remote: info.Name, readOnly: info.ReadOnly, def: llm.ToolDef{
 		Type: "function",
 		Function: llm.FunctionDef{
 			Name:        name,

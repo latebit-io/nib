@@ -2,16 +2,15 @@ package mcp
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/latebit-io/nib/ai/brand"
 	"github.com/latebit-io/nib/kit/command"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -174,17 +173,13 @@ func TestSession_Refresh(t *testing.T) {
 	}
 }
 
-func TestTokenPathInUserConfig(t *testing.T) {
+// TestTokenPathInConfigDir: the tokens are kept in nib's own directory.
+func TestTokenPathInConfigDir(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv(brand.EnvConfigDir, dir)
 	path, err := DefaultTokenPath()
-	if err != nil {
-		t.Skip("no user config dir:", err)
-	}
-	dir, err := os.UserConfigDir()
-	if err != nil || !strings.HasPrefix(path, dir) || filepath.Base(path) != "mcp-auth.json" {
-		t.Errorf("DefaultTokenPath = %s", path)
-	}
-	if errors.Is(err, os.ErrNotExist) {
-		t.Fail()
+	if err != nil || path != filepath.Join(dir, "mcp-auth.json") {
+		t.Errorf("DefaultTokenPath = %s, %v; want mcp-auth.json in %s", path, err, dir)
 	}
 }
 

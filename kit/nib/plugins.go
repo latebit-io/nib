@@ -45,6 +45,27 @@ func (p installed) skillSources() []skill.PluginSkillSource {
 	return out
 }
 
+// serverLists are the trusted plugins' language server lists: a
+// language server is a program, as an MCP server is.
+func (p installed) serverLists() []string {
+	var out []string
+	for _, a := range p.active {
+		if a.Trusted {
+			out = append(out, a.LSPConfigPath)
+		}
+	}
+	return out
+}
+
+// PluginServers returns the MCP config files of store's trusted plugins
+// that are on, for a host that reads the server lists without a session.
+func PluginServers(store *pluginstore.Store) []mcp.ConfigSource {
+	if store == nil {
+		return nil
+	}
+	return installed{active: store.ActivePlugins()}.mcpSources()
+}
+
 // mcpSources are the trusted plugins' MCP config files.
 func (p installed) mcpSources() []mcp.ConfigSource {
 	var out []mcp.ConfigSource

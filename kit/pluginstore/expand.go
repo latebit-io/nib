@@ -3,6 +3,9 @@ package pluginstore
 import (
 	"regexp"
 	"slices"
+	"strings"
+
+	"github.com/latebit-io/nib/ai/brand"
 )
 
 // varRef matches a ${NAME} or ${user_config.key} reference. The name is
@@ -26,17 +29,22 @@ type Vars struct {
 	ProjectDir string
 }
 
-// lookup maps a CC variable name to its frozen value, reporting whether
-// it is known. Both the CLAUDE_-prefixed and bare forms are accepted so
-// converted plugins work whether the upstream wrote ${CLAUDE_PLUGIN_ROOT}
-// or a future nib-native name.
+// lookup maps a variable to its frozen value, reporting whether it is
+// known. A plugin names it with nib's prefix, or Claude Code's when it
+// was not renamed.
 func (v Vars) lookup(name string) (string, bool) {
-	switch name {
-	case "CLAUDE_PLUGIN_ROOT", "NIB_PLUGIN_ROOT":
+	bare, ok := strings.CutPrefix(name, "CLAUDE_")
+	if !ok {
+		if bare, ok = strings.CutPrefix(name, brand.EnvPrefix); !ok {
+			return "", false
+		}
+	}
+	switch bare {
+	case "PLUGIN_ROOT":
 		return v.PluginRoot, v.PluginRoot != ""
-	case "CLAUDE_PLUGIN_DATA", "NIB_PLUGIN_DATA":
+	case "PLUGIN_DATA":
 		return v.PluginData, v.PluginData != ""
-	case "CLAUDE_PROJECT_DIR", "NIB_PROJECT_DIR":
+	case "PROJECT_DIR":
 		return v.ProjectDir, v.ProjectDir != ""
 	default:
 		return "", false

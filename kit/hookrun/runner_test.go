@@ -2,6 +2,7 @@ package hookrun
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -171,5 +172,26 @@ func TestCapBuffer(t *testing.T) {
 	_, _ = w.Write([]byte("0123456789"))
 	if !w.truncated || !strings.HasPrefix(w.String(), "01234567") || !strings.Contains(w.String(), "truncated") {
 		t.Errorf("capBuffer = %q truncated=%t", w.String(), w.truncated)
+	}
+}
+
+// TestRun_LargeOutput: an answer too large to keep is not used, since
+// what it decided is unknown; plain text is cut where a reason is.
+func TestRun_LargeOutput(t *testing.T) {
+	t.Parallel()
+	big := maxHookOutput * 2
+	res := Runner{}.Run(context.Background(),
+		cmdHook(fmt.Sprintf(`printf '{"hookSpecificOutput":{"updatedToolOutput":"'; head -c %d /dev/zero | tr '\0' x; printf '"}}'`, big)), Input{})
+	if res.Err != nil || len(res.UpdatedOutput) < big {
+		t.Errorf("an answer of %d bytes: err = %v, output of %d bytes; want it whole", big, res.Err, len(res.UpdatedOutput))
+	}
+	res = Runner{}.Run(context.Background(),
+		cmdHook(fmt.Sprintf(`printf '{"decision":"deny","reason":"'; head -c %d /dev/zero | tr '\0' x`, maxHookJSON+1)), Input{})
+	if res.Err == nil || res.Context != "" {
+		t.Errorf("a cut answer: err = %v, context of %d bytes; want an error and nothing read", res.Err, len(res.Context))
+	}
+	res = Runner{}.Run(context.Background(), cmdHook(fmt.Sprintf(`head -c %d /dev/zero | tr '\0' x`, big)), Input{})
+	if res.Err != nil || len(res.Context) != maxHookOutput {
+		t.Errorf("plain text: err = %v, context of %d bytes; want %d", res.Err, len(res.Context), maxHookOutput)
 	}
 }

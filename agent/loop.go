@@ -411,11 +411,20 @@ func (a *Agent) executeSegment(ctx context.Context, calls []llm.ToolCall) (bool,
 	}
 	results := make([]ToolResult, len(calls))
 	run := make([]bool, len(calls))
+	rewritten := false
 	for i, call := range calls {
 		a.send(ctx, event.ToolStart{CallID: call.ID, Name: call.Function.Name, Args: call.Function.Arguments})
 		var err error
-		if results[i], run[i], err = a.beforeTool(ctx, call); err != nil {
+		var args *string
+		if results[i], run[i], args, err = a.beforeTool(ctx, call); err != nil {
 			return false, err
+		}
+		if args != nil {
+			// On a copy: calls shares its array with the model's message.
+			if !rewritten {
+				calls, rewritten = slices.Clone(calls), true
+			}
+			calls[i].Function.Arguments = *args
 		}
 	}
 
@@ -528,10 +537,11 @@ func (a *Agent) settle() {
 }
 
 // beforeTool runs BeforeToolCall for call. When the hook blocks the call
-// it returns the blocked result and run=false.
-func (a *Agent) beforeTool(ctx context.Context, call llm.ToolCall) (blocked ToolResult, run bool, err error) {
+// it returns the blocked result and run=false; args is non-nil when the
+// hook gave the call other arguments to run with.
+func (a *Agent) beforeTool(ctx context.Context, call llm.ToolCall) (blocked ToolResult, run bool, args *string, err error) {
 	if a.hooks.BeforeToolCall == nil {
-		return ToolResult{}, true, nil
+		return ToolResult{}, true, nil, nil
 	}
 	res, err := a.hooks.BeforeToolCall(ctx, BeforeToolCallInput{
 		CallID: call.ID,
@@ -539,16 +549,16 @@ func (a *Agent) beforeTool(ctx context.Context, call llm.ToolCall) (blocked Tool
 		Args:   call.Function.Arguments,
 	})
 	if err != nil {
-		return ToolResult{}, false, fmt.Errorf("BeforeToolCall(%s): %w", call.Function.Name, err)
+		return ToolResult{}, false, nil, fmt.Errorf("BeforeToolCall(%s): %w", call.Function.Name, err)
 	}
 	if !res.Block {
-		return ToolResult{}, true, nil
+		return ToolResult{}, true, res.Args, nil
 	}
 	reason := res.Reason
 	if reason == "" {
 		reason = fmt.Sprintf("tool %q blocked", call.Function.Name)
 	}
-	return ToolResult{Content: reason, IsError: true}, false, nil
+	return ToolResult{Content: reason, IsError: true}, false, nil, nil
 }
 
 // runTool executes call's tool, or answers for one the model made up. A

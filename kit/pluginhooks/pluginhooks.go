@@ -88,6 +88,7 @@ type Dispatcher struct {
 	mu     sync.Mutex
 	passed map[string]string // calls PreToolUse let through, with the context it added
 	ask    Asker
+	judge  func(context.Context, kit.BeforeToolCallInput) (kit.BeforeToolCallResult, error)
 	log    string                    // the transcript file, or "" for none
 	wanted string                    // the transcript asked for, kept until there are hooks
 	say    func(plugin, text string) // where a hook's note for the person goes
@@ -114,6 +115,17 @@ func (d *Dispatcher) SetMessenger(say func(plugin, text string)) {
 // nobody is the [Asker] of a session with nobody to ask.
 func nobody(context.Context, kit.BeforeToolCallInput, string) (allowed, asked bool, err error) {
 	return false, false, nil
+}
+
+// SetJudge sets what decides on a call whose arguments a hook wrote: the
+// host's own check let through the ones the model gave, not these.
+func (d *Dispatcher) SetJudge(judge func(context.Context, kit.BeforeToolCallInput) (kit.BeforeToolCallResult, error)) {
+	if d == nil {
+		return
+	}
+	d.mu.Lock()
+	d.judge = judge
+	d.mu.Unlock()
 }
 
 // SetAsker sets who answers a hook that asks about a call. Without one
@@ -306,9 +318,12 @@ func contexts(results []hookrun.Result) string {
 }
 
 func (d *Dispatcher) before(ctx context.Context, c kit.BeforeToolCallInput) (kit.BeforeToolCallResult, error) {
-	results := d.run(ctx, hookspec.PreToolUse, c.Name, 0, func(in *hookrun.Input) {
-		in.ToolName, in.ToolInput, in.ToolUseID = ccName(c.Name), ccInput(c.Name, c.Args), c.CallID
-	})
+	var results []hookrun.Result
+	for _, input := range ccInputs(c.Name, c.Args) {
+		results = append(results, d.run(ctx, hookspec.PreToolUse, c.Name, 0, func(in *hookrun.Input) {
+			in.ToolName, in.ToolInput, in.ToolUseID = ccName(c.Name), input, c.CallID
+		})...)
+	}
 	if reason, ok := stopped(results); ok {
 		return kit.BeforeToolCallResult{Block: true, Reason: "A hook stopped the work here: " + reason}, nil
 	}
@@ -339,6 +354,16 @@ func (d *Dispatcher) before(ctx context.Context, c kit.BeforeToolCallInput) (kit
 		}
 	}
 	d.mu.Lock()
+	judge := d.judge
+	d.mu.Unlock()
+	// A person who was just asked saw these arguments; otherwise the host
+	// decides on them before the call counts as let through.
+	if args != nil && decision != hookrun.Ask && judge != nil {
+		if res, err := judge(ctx, c); err != nil || res.Block {
+			return res, err
+		}
+	}
+	d.mu.Lock()
 	d.passed[c.CallID] = contexts(results)
 	d.mu.Unlock()
 	return kit.BeforeToolCallResult{Args: args}, nil
@@ -362,6 +387,11 @@ func updated(tool string, results []hookrun.Result) *string {
 		if path, ok := obj["file_path"]; ok && fileTool(tool) {
 			obj["path"] = path
 			delete(obj, "file_path")
+		}
+		// A patch is its text: what its hooks were shown beside it is not sent back.
+		if tool == files.PatchName {
+			delete(obj, "file_path")
+			delete(obj, "edits")
 		}
 		data, err := json.Marshal(obj)
 		if err != nil {
@@ -394,10 +424,13 @@ func (d *Dispatcher) after(ctx context.Context, c kit.AfterToolCallInput) (kit.A
 		return kit.AfterToolCallResult{}, nil
 	}
 	d.record(c)
-	results := d.run(ctx, hookspec.PostToolUse, c.Name, 0, func(in *hookrun.Input) {
-		in.ToolName, in.ToolInput, in.ToolUseID = ccName(c.Name), ccInput(c.Name, c.Args), c.CallID
-		in.ToolResponse = ccResponse(c.Name, c.Result.Content)
-	})
+	var results []hookrun.Result
+	for _, input := range ccInputs(c.Name, c.Args) {
+		results = append(results, d.run(ctx, hookspec.PostToolUse, c.Name, 0, func(in *hookrun.Input) {
+			in.ToolName, in.ToolInput, in.ToolUseID = ccName(c.Name), input, c.CallID
+			in.ToolResponse = ccResponse(c.Name, c.Result.Content)
+		})...)
+	}
 	var added []string
 	if notes != "" {
 		added = append(added, notes)
@@ -538,31 +571,47 @@ func ccName(tool string) string {
 // ccInput passes a call's arguments as Claude Code names them: nib's file
 // tools say path for file_path. file_path is always the path the tool
 // uses, never one the call sets beside it: a hook judges the file read.
-func ccInput(tool, args string) json.RawMessage {
+func ccInput(tool, args string) json.RawMessage { return ccInputs(tool, args)[0] }
+
+// ccInputs is the input of each run of a tool's hooks. A patch has one
+// for each file it changes, shaped as Claude Code's MultiEdit: a hook
+// that guards a path or reads the edits sees every file.
+func ccInputs(tool, args string) []json.RawMessage {
 	var obj map[string]json.RawMessage
 	if json.Unmarshal([]byte(args), &obj) != nil {
-		return quoted(args)
+		return []json.RawMessage{quoted(args)}
 	}
+	var shaped []map[string]json.RawMessage
 	switch {
 	case fileTool(tool):
 		if path, ok := obj["path"]; ok {
 			obj["file_path"] = path
 		}
+		shaped = append(shaped, obj)
 	case tool == files.PatchName:
-		// A patch names its files inside its text: the first stands for it.
-		paths := files.PatchFiles(args)
-		if len(paths) == 0 {
-			return json.RawMessage(args)
+		for _, file := range files.PatchEdits(args) {
+			edits := make([]map[string]string, len(file.Edits))
+			for i, e := range file.Edits {
+				edits[i] = map[string]string{"old_string": e[0], "new_string": e[1]}
+			}
+			one := maps.Clone(obj)
+			one["file_path"] = quoted(file.Path)
+			if data, err := json.Marshal(edits); err == nil { // strings always encode
+				one["edits"] = data
+			}
+			shaped = append(shaped, one)
 		}
-		obj["file_path"] = quoted(paths[0])
-	default:
-		return json.RawMessage(args)
 	}
-	data, err := json.Marshal(obj)
-	if err != nil {
-		return quoted(args)
+	var out []json.RawMessage
+	for _, one := range shaped {
+		if data, err := json.Marshal(one); err == nil {
+			out = append(out, data)
+		}
 	}
-	return data
+	if len(out) == 0 {
+		return []json.RawMessage{json.RawMessage(args)}
+	}
+	return out
 }
 
 // quoted encodes text as a JSON string.

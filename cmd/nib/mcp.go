@@ -260,7 +260,8 @@ func (o mcpOptions) lists() (mcp.Lists, error) {
 	return mcp.Lists{UserFile: file, ProjectDir: nib.ProjectRoot(root)}, nil
 }
 
-// pairs splits each of items at sep into a name and a value.
+// pairs splits each of items at sep into a name and a value, which is
+// kept as it was given: a space in it may be meant.
 func pairs(items []string, sep, what string) (map[string]string, error) {
 	if len(items) == 0 {
 		return nil, nil
@@ -271,7 +272,7 @@ func pairs(items []string, sep, what string) (map[string]string, error) {
 		if name = strings.TrimSpace(name); !ok || name == "" {
 			return nil, setupErr("%s %q: want %s", what, item, "name"+sep+"value")
 		}
-		out[name] = strings.TrimSpace(value)
+		out[name] = value
 	}
 	return out, nil
 }
@@ -295,6 +296,10 @@ func addMCP(args []string) error {
 	}
 	if server.Headers, err = pairs(opts.headers, ":", "--header"); err != nil {
 		return err
+	}
+	// A header is written "Name: value": the space after the colon is not part of it.
+	for name, value := range server.Headers {
+		server.Headers[name] = strings.TrimSpace(value)
 	}
 	lists, err := opts.lists()
 	if err != nil {

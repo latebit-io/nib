@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/latebit-io/nib/ai/brand"
+	"github.com/latebit-io/nib/kit/internal/atomicfile"
 )
 
 // A plugin keeps its manifest in nibManifestDir when it was written for
@@ -38,7 +39,9 @@ var (
 	// prefix and Claude Code's. Any other CLAUDE_ name is another program's.
 	pluginVars = []string{"PLUGIN_ROOT", "PLUGIN_DATA", "PROJECT_DIR"}
 	// commentLine is a line that is a comment in the languages plugins use.
-	commentLine = regexp.MustCompile(`^\s*(?:#|//|/\*|\*|<!--)`)
+	commentLine = regexp.MustCompile(`^\s*(?:#|//|/\*|<!--)`)
+	// fence opens or closes a block of code in Markdown.
+	fence = regexp.MustCompile("^\\s*(?:```|~~~)")
 	// description is a JSON description, which is text for a person.
 	description = regexp.MustCompile(`("description"\s*:\s*")((?:[^"\\]|\\.)*)(")`)
 )
@@ -51,6 +54,9 @@ const (
 	renameCode renameMode = iota
 	// renameComment also changes the agent's name.
 	renameComment
+	// renameExample changes those two and the claude command, not the
+	// name: in an example it may be a class or a string.
+	renameExample
 	// renameProse also changes a lowercase claude: there it is the command.
 	renameProse
 )
@@ -91,7 +97,8 @@ func rebrand(dir string) (int, error) {
 			return nil
 		}
 		changed += n
-		return os.WriteFile(path, []byte(text), info.Mode().Perm())
+		// Replaced, not written into: a read-only file cannot be opened to write.
+		return atomicfile.Write(path, []byte(text), 0o755, info.Mode().Perm())
 	})
 	if err != nil {
 		return changed, fmt.Errorf("pluginstore: rename Claude to %s: %w", brand.Name, err)
@@ -103,10 +110,24 @@ func rebrand(dir string) (int, error) {
 // renamed throughout. In code only comments and JSON descriptions are:
 // elsewhere the name may be a class, a string a test compares, a program.
 func rebrandFile(text, ext string) (string, int) {
-	if slices.Contains(proseExt, ext) {
-		return rebrandText(text, renameProse)
-	}
 	n := 0
+	lines := strings.SplitAfter(text, "\n")
+	if slices.Contains(proseExt, ext) {
+		// A fenced block is an example: its commands are nib's, its code is not.
+		fenced := false
+		for i, line := range lines {
+			mode := renameProse
+			if fence.MatchString(line) {
+				fenced = !fenced
+			} else if fenced {
+				mode = renameExample
+			}
+			var k int
+			lines[i], k = rebrandText(line, mode)
+			n += k
+		}
+		return strings.Join(lines, ""), n
+	}
 	if ext == ".json" {
 		text = description.ReplaceAllStringFunc(text, func(m string) string {
 			parts := description.FindStringSubmatch(m)
@@ -115,7 +136,7 @@ func rebrandFile(text, ext string) (string, int) {
 			return parts[1] + value + parts[3]
 		})
 	}
-	lines := strings.SplitAfter(text, "\n")
+	lines = strings.SplitAfter(text, "\n")
 	for i, line := range lines {
 		mode := renameCode
 		if commentLine.MatchString(line) {
@@ -148,7 +169,7 @@ func rebrandText(s string, mode renameMode) (string, int) {
 			repl = brand.Name
 		case mode == renameCode, joinsBefore(s[:start]), joinsAfter(after):
 			continue
-		case word == "claude" && mode != renameProse:
+		case word == "claude" && mode == renameComment, word != "claude" && mode == renameExample:
 			continue
 		case otherProducts.MatchString(after):
 			continue

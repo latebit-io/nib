@@ -292,7 +292,7 @@ func convertLSP(src, dst string, declared json.RawMessage, vars Vars, report *Co
 			lang := s.Languages[ext]
 			entry := out[lang]
 			// One language from two servers: the first by name keeps it.
-			if entry.Command != "" && entry.Command != command {
+			if entry.Command != "" && (entry.Command != command || !slices.Equal(entry.Args, args)) {
 				report.add("lsp", name, fmt.Sprintf("language %s is already served; %s left out", lang, ext))
 				continue
 			}

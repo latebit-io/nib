@@ -22,6 +22,13 @@ func TestLists(t *testing.T) {
 	project, other := t.TempDir(), t.TempDir()
 	file := filepath.Join(t.TempDir(), "nib", UserConfigName)
 	lists := Lists{UserFile: file, ProjectDir: project}
+	// A file left readable by others, holding null, is taken over as empty.
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("null"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(project, ProjectConfigName), []byte(`{"note": 12345678901234567890, "mcpServers": {"old": {"command": "old"}}}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -82,6 +89,7 @@ func TestLists_Refusals(t *testing.T) {
 		"a secret in a project":  {ScopeProject, Server{Name: "two", URL: "https://example.com", Headers: map[string]string{"A": "${HOME}"}}},
 		"a scope nobody has":     {Scope("team"), Server{Name: "two", Command: "two"}},
 		"a url that is not http": {ScopeUser, Server{Name: "two", URL: "file:///etc/passwd"}},
+		"a file grown too large": {ScopeUser, Server{Name: "two", Command: "two", Args: []string{strings.Repeat("x", maxConfigBytes)}}},
 	} {
 		if _, err := lists.Add(tc.scope, tc.s); err == nil {
 			t.Errorf("%s: Add succeeded", name)

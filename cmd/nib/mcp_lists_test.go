@@ -14,7 +14,7 @@ func TestMCPAddRemove(t *testing.T) {
 	root := t.TempDir()
 	for _, args := range [][]string{
 		{"add", "--transport", "http", "team", "https://example.com/mcp", "--scope", "user", "--root", root},
-		{"add", "soul", "--scope=user", "-e", "A=b", "--root", root, "--", "serve-soul", "mcp-serve", "--memory", "soul"},
+		{"add", "soul", "--scope=user", "-e", "A= b ", "--root", root, "--", "serve-soul", "mcp-serve", "--memory", "soul"},
 		{"add", "here", "--root", root, "-H", "X-Key: k", "https://example.com/here"},
 	} {
 		if err := runMCP(args); err != nil {
@@ -36,7 +36,7 @@ func TestMCPAddRemove(t *testing.T) {
 	if s := servers["team"]; s.URL != "https://example.com/mcp" || s.Scope != mcp.ScopeUser {
 		t.Errorf("team = %+v", s)
 	}
-	if s := servers["soul"]; s.Command != "serve-soul" || !slices.Equal(s.Args, []string{"mcp-serve", "--memory", "soul"}) || s.Env["A"] != "b" {
+	if s := servers["soul"]; s.Command != "serve-soul" || !slices.Equal(s.Args, []string{"mcp-serve", "--memory", "soul"}) || s.Env["A"] != " b " {
 		t.Errorf("soul = %+v", s)
 	}
 	if s := servers["here"]; s.Scope != mcp.ScopeLocal || s.Headers["X-Key"] != "k" {

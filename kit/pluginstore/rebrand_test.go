@@ -48,8 +48,9 @@ func TestRebrandText(t *testing.T) {
 func TestRebrandFile(t *testing.T) {
 	for ext, tc := range map[string]struct{ in, want string }{
 		".py":   {"# Ask Claude.\nc = Claude()\n  // Claude again\nx --format Claude\n", "# Ask nib.\nc = Claude()\n  // nib again\nx --format Claude\n"},
+		".sh":   {"case $1 in\n  *Claude*) echo yes ;;\nesac\n", "case $1 in\n  *Claude*) echo yes ;;\nesac\n"},
 		".json": {`{"description": "For \"Claude\" Code", "agent": "Claude", "command": "claude -p"}`, `{"description": "For \"nib\" Code", "agent": "Claude", "command": "claude -p"}`},
-		".md":   {"Claude runs `claude`.\n", "nib runs `nib`.\n"},
+		".md":   {"Claude runs `claude`.\n```py\nfrom sdk import Claude\n```\n  ~~~\n  claude mcp add x\n  ~~~\nAsk Claude.\n", "nib runs `nib`.\n```py\nfrom sdk import Claude\n```\n  ~~~\n  nib mcp add x\n  ~~~\nAsk nib.\n"},
 	} {
 		if got, _ := rebrandFile(tc.in, ext); got != tc.want {
 			t.Errorf("rebrandFile(%s) = %q; want %q", ext, got, tc.want)
@@ -76,6 +77,9 @@ func claudePluginDir(t *testing.T) string {
 	writeFile(t, filepath.Join(src, "hooks", "run.sh"), "#!/bin/sh\n# Claude calls this.\nclaude --version\n")
 	writeFile(t, filepath.Join(src, "logo.bin"), "Claude\x00Claude")
 	if err := os.Chmod(filepath.Join(src, "hooks", "run.sh"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(src, "commands", "greet.md"), 0o444); err != nil {
 		t.Fatal(err)
 	}
 	return src
@@ -110,6 +114,10 @@ func TestInstall_RenamesClaudePlugin(t *testing.T) {
 	}
 	if data, err := os.ReadFile(filepath.Join(src, "commands", "greet.md")); err != nil || !strings.Contains(string(data), "Ask Claude") {
 		t.Errorf("the source was changed: %q, %v", data, err)
+	}
+	// The command file was read-only at its source and is still renamed.
+	if info, err := os.Stat(filepath.Join(dir, "commands", "greet.md")); err != nil || info.Mode().Perm() != 0o444 {
+		t.Errorf("the read-only file: %v, %v; want it kept read-only", info, err)
 	}
 	if info, err := os.Stat(filepath.Join(dir, "hooks", "run.sh")); err != nil || info.Mode().Perm()&0o100 == 0 {
 		t.Errorf("the script lost its mode: %v, %v", info, err)

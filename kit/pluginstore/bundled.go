@@ -3,8 +3,6 @@ package pluginstore
 import (
 	"context"
 	"fmt"
-	"os"
-	"path/filepath"
 
 	"golang.org/x/mod/semver"
 )
@@ -19,10 +17,8 @@ func (s *Store) EnsureBundled(ctx context.Context, name, version string) error {
 			continue
 		}
 		// A copy from elsewhere is the person's; and an older binary must
-		// not take a newer one's plugin back. One not yet renamed is redone.
-		_, err := os.Stat(filepath.Join(s.SourceDir(p.ID), claudeManifestDir))
-		renamed := err != nil
-		if p.Source.Type != SourceBundled || renamed && semver.Compare("v"+version, "v"+p.Version) <= 0 {
+		// not take a newer one's plugin back.
+		if p.Source.Type != SourceBundled || semver.Compare("v"+version, "v"+p.Version) <= 0 {
 			return nil
 		}
 		first = false

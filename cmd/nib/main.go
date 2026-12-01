@@ -157,14 +157,6 @@ func parseArgs() config {
 }
 
 func run() error {
-	// Before anything reads a setting: earlier releases kept them elsewhere.
-	from, err := brand.AdoptConfigDir()
-	if from != "" {
-		fmt.Fprintf(os.Stderr, "nib: moved your settings from %s to ~/.%s\n", from, brand.Name)
-	}
-	if err != nil {
-		warn("settings", err)
-	}
 	// Subcommands of their own, before the flags: nib plugin, serve, acp, login, mcp.
 	if len(os.Args) > 1 {
 		switch os.Args[1] {

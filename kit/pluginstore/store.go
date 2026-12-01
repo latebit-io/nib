@@ -380,8 +380,14 @@ func (s *Store) mutatePlugin(id string, fn func(*InstalledPlugin)) error {
 	if i < 0 {
 		return fmt.Errorf("pluginstore: plugin %q not installed", id)
 	}
+	// Kept as it was when it cannot be saved: a retry must find it unchanged.
+	prev := s.reg.Plugins[i]
 	fn(&s.reg.Plugins[i])
-	return s.reg.save(s.registryPath())
+	if err := s.reg.save(s.registryPath()); err != nil {
+		s.reg.Plugins[i] = prev
+		return err
+	}
+	return nil
 }
 
 // importReportName is the converted-tree file holding the last

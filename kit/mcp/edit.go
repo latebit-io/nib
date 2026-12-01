@@ -142,6 +142,10 @@ func (l Lists) edit(scope Scope, change func(servers map[string]any) error) (str
 	if err := enc.Encode(doc); err != nil {
 		return "", fmt.Errorf("mcp: %s: %w", path, err)
 	}
+	// A file over the size that is read would lose every server in it.
+	if data.Len() > maxConfigBytes {
+		return "", fmt.Errorf("mcp: %s would be over %d bytes; nothing was changed", path, maxConfigBytes)
+	}
 	if err := atomicfile.Write(path, data.Bytes(), 0o700, perm); err != nil {
 		return "", fmt.Errorf("mcp: write %s: %w", path, err)
 	}
@@ -168,7 +172,7 @@ func (l Lists) locate(scope Scope) (path string, keys []string, err error) {
 
 // load reads a scope's file into doc and returns its servers, a map
 // inside doc that is made when absent. perm is the mode to write with:
-// the file's own, or for a new one, private unless it is the project's.
+// private for the person's file, the project's own for the project's.
 func (l Lists) load(scope Scope) (doc, servers map[string]any, perm os.FileMode, err error) {
 	path, keys, err := l.locate(scope)
 	if err != nil {
@@ -191,7 +195,11 @@ func (l Lists) load(scope Scope) (doc, servers map[string]any, perm os.FileMode,
 		if err := dec.Decode(&doc); err != nil {
 			return nil, nil, 0, fmt.Errorf("mcp: %s: %w", path, err)
 		}
-		if info, err := os.Stat(path); err == nil {
+		if doc == nil {
+			doc = map[string]any{}
+		}
+		// The project's file keeps its mode; the person's is made private.
+		if info, err := os.Stat(path); err == nil && scope == ScopeProject {
 			perm = info.Mode().Perm()
 		}
 	}

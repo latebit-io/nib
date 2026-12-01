@@ -181,6 +181,8 @@ func Assemble(ctx context.Context, opts Options) (*Assembly, error) {
 
 	a.Hooks = pluginhooks.New(root, opts.SessionID, nil)
 	a.loadPlugins()
+	// The gate saw the model's arguments: ones a hook wrote go before it too.
+	a.Hooks.SetJudge(gate.Hooks().BeforeToolCall)
 	a.Hooks.SetAsker(func(ctx context.Context, c kit.BeforeToolCallInput, reason string) (bool, bool, error) {
 		decision, asked, err := gate.Ask(ctx, permission.Request{Tool: c.Name, CallID: c.CallID, Args: c.Args, Reason: "a plugin's hook asks: " + reason})
 		return decision != permission.Deny, asked, err
@@ -323,7 +325,12 @@ func (a *Assembly) SwitchPlugin(ctx context.Context, id string, on bool) (known 
 	if err := store.SetEnabled(id, on); err != nil {
 		return true, err
 	}
+	lists := a.env.ServerLists
 	a.loadPlugins()
+	// The plugins' language servers are read when an extension is built.
+	if !slices.Equal(lists, a.env.ServerLists) {
+		a.restartExtensions(ctx)
+	}
 	// Servers are restarted only when the lists changed: a restart costs
 	// every server its state. An error reading them was said at the start.
 	if servers, err := a.discoverServers(); !sameServers(servers, a.servers) {
@@ -386,18 +393,9 @@ func (a *Assembly) Switch(ctx context.Context, switches extension.Switches) (cha
 		if _, on := a.running[spec.Name]; on {
 			continue
 		}
-		ext, err := spec.New(ctx, a.env)
-		if err == nil {
-			if err = builtinOnly(ext.Toolset.Commands); err != nil {
-				err = errors.Join(err, closeExtensions([]extension.Extension{ext}))
-			}
+		if a.start(ctx, spec) {
+			changed = true
 		}
-		if err != nil {
-			a.warn(fmt.Errorf("extension %s: %w", spec.Name, err))
-			continue
-		}
-		a.running[spec.Name] = ext
-		changed = true
 	}
 	for name, ext := range a.running {
 		if want[name] {
@@ -411,32 +409,41 @@ func (a *Assembly) Switch(ctx context.Context, switches extension.Switches) (cha
 	return changed, nil
 }
 
-// judged puts the arguments a plugin's hook wrote before the gate, which
-// let the model's through: the person must not approve one call and have
-// another run.
-func judged(before func(context.Context, kit.BeforeToolCallInput) (kit.BeforeToolCallResult, error), gate *permission.Gate) func(context.Context, kit.BeforeToolCallInput) (kit.BeforeToolCallResult, error) {
-	if before == nil {
-		return nil
+// start builds an extension from the Env as it is and keeps it running.
+// One that cannot start is a warning, and false.
+func (a *Assembly) start(ctx context.Context, spec extension.Spec) bool {
+	ext, err := spec.New(ctx, a.env)
+	if err == nil {
+		if err = builtinOnly(ext.Toolset.Commands); err != nil {
+			err = errors.Join(err, closeExtensions([]extension.Extension{ext}))
+		}
 	}
-	return func(ctx context.Context, c kit.BeforeToolCallInput) (kit.BeforeToolCallResult, error) {
-		res, err := before(ctx, c)
-		if err != nil || res.Block || res.Args == nil || *res.Args == c.Args {
-			return res, err
+	if err != nil {
+		a.warn(fmt.Errorf("extension %s: %w", spec.Name, err))
+		return false
+	}
+	a.running[spec.Name] = ext
+	return true
+}
+
+// restartExtensions builds the running extensions again: each was built
+// from an Env that has since changed.
+func (a *Assembly) restartExtensions(ctx context.Context) {
+	for _, spec := range a.registry.Specs() {
+		old, on := a.running[spec.Name]
+		if !on {
+			continue
 		}
-		c.Args = *res.Args
-		if again, err := gate.Hooks().BeforeToolCall(ctx, c); err != nil || again.Block {
-			return again, err
-		}
-		return res, nil
+		a.warn(closeExtensions([]extension.Extension{old}))
+		delete(a.running, spec.Name)
+		a.start(ctx, spec)
 	}
 }
 
 // compose rebuilds what the host reads from the blocks as they are now.
 func (a *Assembly) compose() {
 	// Plugin hooks see a call once nib's own gate has let it through.
-	hooks := a.Hooks.Hooks()
-	hooks.BeforeToolCall = judged(hooks.BeforeToolCall, a.Permission)
-	sets := []kit.Toolset{a.machinery, {Hooks: hooks}, a.base}
+	sets := []kit.Toolset{a.machinery, {Hooks: a.Hooks.Hooks()}, a.base}
 	prompt := []string{a.prompt}
 	rows := describe(a.base, "")
 	var on []childExtension

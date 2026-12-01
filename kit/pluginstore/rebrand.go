@@ -40,8 +40,14 @@ var (
 	pluginVars = []string{"PLUGIN_ROOT", "PLUGIN_DATA", "PROJECT_DIR"}
 	// commentLine is a line that is a comment in the languages plugins use.
 	commentLine = regexp.MustCompile(`^\s*(?:#|//|/\*|<!--)`)
-	// fence opens or closes a block of code in Markdown.
-	fence = regexp.MustCompile("^\\s*(?:```|~~~)")
+	// fence opens or closes a block of code in Markdown: its marker, and
+	// the language of a block it opens.
+	fence = regexp.MustCompile("^\\s*(`{3,}|~{3,})\\s*([^\\s`]*)")
+	// shells are the languages whose lines are commands. A block that
+	// names none is taken for one of them.
+	shells = []string{"", "sh", "bash", "zsh", "fish", "shell", "console", "shell-session", "terminal"}
+	// shellWords are the words of a shell a command may follow.
+	shellWords = []string{"if", "then", "else", "elif", "do", "while", "until", "!", "sudo", "exec", "time"}
 	// description is a JSON description, which is text for a person.
 	description = regexp.MustCompile(`("description"\s*:\s*")((?:[^"\\]|\\.)*)(")`)
 )
@@ -113,14 +119,22 @@ func rebrandFile(text, ext string) (string, int) {
 	n := 0
 	lines := strings.SplitAfter(text, "\n")
 	if slices.Contains(proseExt, ext) {
-		// A fenced block is an example: its commands are nib's, its code is not.
-		fenced := false
+		// A fenced block is an example: a shell's commands are nib's, other
+		// code is not. It ends at a marker as long as its own, with no language.
+		open, inside := "", renameProse
 		for i, line := range lines {
-			mode := renameProse
-			if fence.MatchString(line) {
-				fenced = !fenced
-			} else if fenced {
-				mode = renameExample
+			mode := inside
+			if m := fence.FindStringSubmatch(line); m != nil {
+				mode = renameCode
+				switch {
+				case open == "":
+					open, inside = m[1], renameCode
+					if slices.Contains(shells, strings.ToLower(m[2])) {
+						inside = renameExample
+					}
+				case m[1][0] == open[0] && len(m[1]) >= len(open) && m[2] == "":
+					open, inside = "", renameProse
+				}
 			}
 			var k int
 			lines[i], k = rebrandText(line, mode)
@@ -171,7 +185,7 @@ func rebrandText(s string, mode renameMode) (string, int) {
 			continue
 		case word == "claude" && mode == renameComment, word != "claude" && mode == renameExample:
 			continue
-		case mode == renameExample && !startsCommand(s[:start]):
+		case mode == renameExample && (!startsCommand(s[:start]) || strings.HasPrefix(strings.TrimLeft(after, " \t"), "=")):
 			continue
 		case otherProducts.MatchString(after):
 			continue
@@ -192,12 +206,15 @@ func rebrandText(s string, mode renameMode) (string, int) {
 }
 
 // startsCommand reports whether a word after before is where a shell
-// reads a command: first on its line, or after a prompt, a pipe, a
-// list operator or the start of a substitution.
+// reads a command: first on its line, or after a prompt, a pipe, a list
+// operator, the start of a substitution, or a word such as if or sudo.
 func startsCommand(before string) bool {
 	line := before[strings.LastIndexByte(before, '\n')+1:]
 	line = strings.TrimRight(line, " \t")
-	return line == "" || strings.IndexByte("$|&;(`", line[len(line)-1]) >= 0
+	if line == "" || strings.IndexByte("$|&;(`", line[len(line)-1]) >= 0 {
+		return true
+	}
+	return slices.Contains(shellWords, line[strings.LastIndexAny(line, " \t")+1:])
 }
 
 // pluginVar reports whether after, which follows CLAUDE, completes one

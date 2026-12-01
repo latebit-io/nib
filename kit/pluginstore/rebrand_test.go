@@ -51,6 +51,7 @@ func TestRebrandFile(t *testing.T) {
 		".sh":   {"case $1 in\n  *Claude*) echo yes ;;\nesac\n", "case $1 in\n  *Claude*) echo yes ;;\nesac\n"},
 		".json": {`{"description": "For \"Claude\" Code", "agent": "Claude", "command": "claude -p"}`, `{"description": "For \"nib\" Code", "agent": "Claude", "command": "claude -p"}`},
 		".md":   {"Claude runs `claude`.\n```py\nfrom sdk import Claude\n```\n  ~~~\n  claude mcp add x\n  $ ls | claude -p\n  assert provider == \"claude\"\n  ~~~\nAsk Claude.\n", "nib runs `nib`.\n```py\nfrom sdk import Claude\n```\n  ~~~\n  nib mcp add x\n  $ ls | nib -p\n  assert provider == \"claude\"\n  ~~~\nAsk nib.\n"},
+		".txt":  {"````md\n```py\nfrom sdk import Claude\n```\nfrom sdk import Claude\n````\nClaude.\n```python\nclaude = Client()\n```\n```\nclaude = Client()\nif ! claude mcp list; then sudo claude x; fi\n```\n", "````md\n```py\nfrom sdk import Claude\n```\nfrom sdk import Claude\n````\nnib.\n```python\nclaude = Client()\n```\n```\nclaude = Client()\nif ! nib mcp list; then sudo nib x; fi\n```\n"},
 	} {
 		if got, _ := rebrandFile(tc.in, ext); got != tc.want {
 			t.Errorf("rebrandFile(%s) = %q; want %q", ext, got, tc.want)

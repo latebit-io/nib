@@ -1,2 +1,8 @@
 reviews:
   request_changes_workflow: true
+  # Documentation is not reviewed: each file counts against review usage.
+  path_filters:
+    - "!**/README.md"
+    - "!STABILITY.md"
+    - "!Claude.md"
+    - "!docs/**"

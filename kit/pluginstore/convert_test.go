@@ -2,11 +2,14 @@ package pluginstore
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/latebit-io/nib/kit/lsp"
 )
 
 func writeFile(t *testing.T, path, content string) {
@@ -461,7 +464,7 @@ func TestConvert_ManifestHooks(t *testing.T) {
 		{name: "a path out of the plugin", manifest: `"../other/hooks.json"`, report: "inside the plugin"},
 		{name: "a path to nothing", manifest: `"gone.json"`, report: "missing"},
 		{name: "a path to a directory", manifest: `"hooks"`, files: map[string]string{"hooks/readme.txt": "x"}, report: "a directory"},
-		{name: "neither events nor paths", manifest: `7`, report: "neither events nor paths"},
+		{name: "neither events nor paths", manifest: `7`, report: "neither a config nor a path"},
 		{name: "null", manifest: `null`},
 	}
 	for _, tc := range tests {
@@ -498,24 +501,167 @@ func TestConvert_ManifestHooks(t *testing.T) {
 	}
 }
 
-// TestConvert_ManifestComponentsReported: a component the manifest
-// places itself is not read from there, and the report says so.
-func TestConvert_ManifestComponentsReported(t *testing.T) {
+// TestConvert_ManifestComponents: what a manifest declares is read as
+// Claude Code reads it: servers and skills beside the default place,
+// commands and agents in its stead, and the rest reported.
+func TestConvert_ManifestComponents(t *testing.T) {
 	t.Parallel()
 	src := t.TempDir()
-	writeFile(t, filepath.Join(src, ".claude-plugin", "plugin.json"),
-		`{"name":"demo","mcpServers":{"db":{"command":"db"}},"commands":"./cmds","agents":null}`)
-	report, err := Convert(src, t.TempDir(), Manifest{Name: "demo"}, Vars{})
+	writeFile(t, filepath.Join(src, ".claude-plugin", "plugin.json"), `{
+		"name": "demo",
+		"mcpServers": [{"db": {"command": "${CLAUDE_PLUGIN_ROOT}/db", "args": ["--inline"]},
+		                "api": {"type": "http", "url": "https://api.example/mcp", "headers": {"X-Root": "${CLAUDE_PLUGIN_ROOT}"}}},
+		               "./more-servers.json"],
+		"commands": ["./cmds", "./extra/ship.md", {"about": {}}],
+		"skills": ["./one-skill", "./more-skills"],
+		"agents": "./people/reviewer.md",
+		"outputStyles": "./styles",
+		"lspServers": null
+	}`)
+	writeFile(t, filepath.Join(src, ".mcp.json"), `{"mcpServers":{"db":{"command":"old-db"},"files":{"command":"files"},"feed":{"type":"sse","url":"https://x/sse"}}}`)
+	writeFile(t, filepath.Join(src, "more-servers.json"), `{"cache":{"command":"cache"}}`)
+	// The default places: skills/ is read too, commands/ and agents/ are not.
+	writeFile(t, filepath.Join(src, "commands", "ignored.md"), "Not read.\n")
+	writeFile(t, filepath.Join(src, "agents", "ignored.md"), "---\nname: ignored\ndescription: x\n---\nNo.\n")
+	writeFile(t, filepath.Join(src, "skills", "base", "SKILL.md"), "---\ndescription: the default place\n---\nBase.\n")
+	writeFile(t, filepath.Join(src, "cmds", "build.md"), "Build it.\n")
+	writeFile(t, filepath.Join(src, "cmds", "db", "migrate.md"), "Migrate it.\n")
+	writeFile(t, filepath.Join(src, "extra", "ship.md"), "Ship it.\n")
+	writeFile(t, filepath.Join(src, "one-skill", "SKILL.md"), "---\nname: solo\ndescription: a skill by its own directory\n---\nSolo.\n")
+	writeFile(t, filepath.Join(src, "more-skills", "extra", "SKILL.md"), "---\ndescription: one of a directory\n---\nExtra.\n")
+	writeFile(t, filepath.Join(src, "people", "reviewer.md"), "---\nname: reviewer\ndescription: reviews\n---\nReview.\n")
+	writeFile(t, filepath.Join(src, "styles", "terse.md"), "---\ndescription: few words\n---\nBe terse.\n")
+
+	dst := t.TempDir()
+	report, err := Convert(src, dst, Manifest{Name: "demo"}, Vars{PluginRoot: "/ROOT"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var keys []string
-	for _, u := range report.Unsupported {
-		if u.Kind == "manifest" {
-			keys = append(keys, u.Name)
+	for what, got := range map[string][]string{
+		"servers:api,cache,db,files":                    report.MCPServers,
+		"commands:demo-build,demo-db-migrate,demo-ship": report.Commands,
+		"skills:demo-base,demo-extra,demo-solo":         report.Skills,
+		"agents:demo-reviewer":                          report.Agents,
+		"styles:demo-terse":                             report.OutputStyles,
+	} {
+		kind, want, _ := strings.Cut(what, ":")
+		if strings.Join(got, ",") != want {
+			t.Errorf("%s = %v; want %s", kind, got, want)
 		}
 	}
-	if !slices.Equal(keys, []string{"mcpServers", "commands"}) {
-		t.Errorf("reported manifest keys = %v; want mcpServers and commands, and not the null agents", keys)
+	mcp, err := os.ReadFile(filepath.Join(dst, ".mcp.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"/ROOT/db"`, `"--inline"`, `"https://api.example/mcp"`, `"X-Root": "/ROOT"`, `"type": "http"`} {
+		if !strings.Contains(string(mcp), want) {
+			t.Errorf("converted servers lack %s:\n%s", want, mcp)
+		}
+	}
+	if strings.Contains(string(mcp), "old-db") || strings.Contains(string(mcp), "feed") {
+		t.Errorf("converted servers keep a replaced or refused one:\n%s", mcp)
+	}
+	reported := map[string]bool{}
+	for _, u := range report.Unsupported {
+		reported[u.Kind+" "+u.Name] = true
+	}
+	for _, want := range []string{"mcp-transport feed", "commands plugin.json"} {
+		if !reported[want] {
+			t.Errorf("not reported: %s; got %+v", want, report.Unsupported)
+		}
+	}
+	if reported["manifest lspServers"] {
+		t.Error("a null component was reported")
+	}
+}
+
+// TestConvert_CommandsMap: a manifest's map of commands gives each its
+// name, from a file it sources or its own content, in place of commands/.
+func TestConvert_CommandsMap(t *testing.T) {
+	t.Parallel()
+	src := t.TempDir()
+	writeFile(t, filepath.Join(src, ".claude-plugin", "plugin.json"), `{"name": "demo", "commands": {
+		"status": {"source": "./docs/status.md", "description": "from the manifest", "allowedTools": ["Read"]},
+		"about":  {"content": "Explain what ${CLAUDE_PLUGIN_ROOT} provides."},
+		"both":   {"source": "./docs/status.md", "content": "x"},
+		"gone":   {"source": "./docs/missing.md"}
+	}}`)
+	writeFile(t, filepath.Join(src, "docs", "status.md"), "---\nname: ignored\ndescription: from the file\n---\nShow the status.\n")
+	writeFile(t, filepath.Join(src, "commands", "unread.md"), "Not read.\n")
+
+	dst := t.TempDir()
+	report, err := Convert(src, dst, Manifest{Name: "demo"}, Vars{PluginRoot: "/ROOT"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(report.Commands, ","); got != "demo-about,demo-status" {
+		t.Fatalf("commands = %s; want the two usable entries, named by their keys", got)
+	}
+	status, err := os.ReadFile(filepath.Join(dst, "commands", "demo-status.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"description: from the manifest", "Read", "Show the status.", "- status"} {
+		if !strings.Contains(string(status), want) {
+			t.Errorf("the sourced command lacks %q:\n%s", want, status)
+		}
+	}
+	about, err := os.ReadFile(filepath.Join(dst, "commands", "demo-about.md"))
+	if err != nil || !strings.Contains(string(about), "Explain what /ROOT provides.") {
+		t.Errorf("the inline command = %s, %v; want its content, its variable frozen", about, err)
+	}
+	reported := map[string]bool{}
+	for _, u := range report.Unsupported {
+		reported[u.Name] = true
+	}
+	if !reported["both"] || !reported["./docs/missing.md"] {
+		t.Errorf("unsupported = %+v; want the entry with both and the missing source reported", report.Unsupported)
+	}
+}
+
+// TestConvert_LanguageServers: a plugin's language servers, from .lsp.json
+// and its manifest, become the list the code extension reads, one entry
+// for each language.
+func TestConvert_LanguageServers(t *testing.T) {
+	t.Parallel()
+	src := t.TempDir()
+	writeFile(t, filepath.Join(src, ".claude-plugin", "plugin.json"), `{"name": "demo", "lspServers": {
+		"web": {"command": "${CLAUDE_PLUGIN_ROOT}/bin/ts-ls", "args": ["--stdio"],
+		        "extensionToLanguage": {".ts": "typescript", ".js": "javascript"}, "env": {"A": "b"}},
+		"broken": {"command": "x"}
+	}}`)
+	writeFile(t, filepath.Join(src, ".lsp.json"), `{"gopls": {"command": "gopls", "args": ["serve"], "extensionToLanguage": {".go": "go"}}}`)
+
+	dst := t.TempDir()
+	report, err := Convert(src, dst, Manifest{Name: "demo"}, Vars{PluginRoot: "/ROOT"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(report.LSPServers, ","); got != "gopls,web" {
+		t.Errorf("language servers = %s; want gopls and web", got)
+	}
+	var list struct {
+		Servers map[string]lsp.Server `json:"servers"`
+	}
+	data, err := os.ReadFile(filepath.Join(dst, ".lsp.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &list); err != nil {
+		t.Fatal(err)
+	}
+	ts, golang := list.Servers["typescript"], list.Servers["go"]
+	if ts.Command != "/ROOT/bin/ts-ls" || !slices.Equal(ts.Extensions, []string{".ts"}) || !slices.Equal(list.Servers["javascript"].Extensions, []string{".js"}) {
+		t.Errorf("web = %+v; want one entry for each of its languages, its variable frozen", list.Servers)
+	}
+	if golang.Command != "gopls" || !slices.Equal(golang.Args, []string{"serve"}) || !slices.Equal(golang.Extensions, []string{".go"}) {
+		t.Errorf("gopls = %+v; want it as .lsp.json has it", golang)
+	}
+	reported := map[string]bool{}
+	for _, u := range report.Unsupported {
+		reported[u.Kind+" "+u.Name] = true
+	}
+	if !reported["lsp broken"] || !reported["lsp-options web"] {
+		t.Errorf("unsupported = %+v; want the incomplete server and the unused options reported", report.Unsupported)
 	}
 }

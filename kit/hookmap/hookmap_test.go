@@ -24,7 +24,8 @@ func TestCCName(t *testing.T) {
 		{"WRITE_FILE", "Write", true},
 		{"Search_Project", "Grep", true},
 		// No CC counterpart.
-		{"apply_patch", "", false},
+		{"apply_patch", "MultiEdit", true},
+		{"lsp", "", false},
 		{"replace_file", "", false},
 		{"", "", false},
 	}
@@ -114,11 +115,12 @@ func TestMatches(t *testing.T) {
 
 		// Empty matcher matches everything.
 		{"empty matches any", "", "bash", true},
-		{"empty matches unmapped", "", "apply_patch", true},
+		{"empty matches unmapped", "", "lsp", true},
 
 		// Unmapped tools match by nib name only.
-		{"unmapped by nib name", "apply_patch", "apply_patch", true},
-		{"unmapped no cc alias", "Write", "apply_patch", false},
+		{"unmapped by nib name", "lsp", "lsp", true},
+		{"unmapped no cc alias", "Write", "lsp", false},
+		{"a patch as several edits", "Edit|MultiEdit", "apply_patch", true},
 		{"unmapped no false alias", "Edit", "replace_file", false},
 
 		// As in Claude Code, a plain name matches exactly; anything else

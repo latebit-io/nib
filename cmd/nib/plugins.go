@@ -102,7 +102,8 @@ func assemble(ctx context.Context, root, prompt string, chosen choices) (*nib.As
 	if err != nil {
 		return nil, err
 	}
-	unaskedMemoryReads(a.Permission)
+	// A hook's note for the person: on stderr, where the warnings go.
+	a.Hooks.SetMessenger(func(plugin, text string) { fmt.Fprintf(os.Stderr, "%s: %s\n", plugin, text) })
 	printWarnings(a.Warnings, root)
 	return a, nil
 }
@@ -119,7 +120,7 @@ func printWarnings(warnings []error, root string) {
 // that settles it when there is one.
 func warningLine(w error, root string) string {
 	if errors.Is(w, mcp.ErrUntrusted) {
-		return fmt.Sprintf("note: %v; run nib mcp trust %sto allow them", w, rootArg(root))
+		return fmt.Sprintf("note: %v; run %s to allow them", w, trustCommand(root))
 	}
 	if login, ok := errors.AsType[*mcp.LoginRequiredError](w); ok {
 		return fmt.Sprintf("note: %v; run nib mcp login %s%s", w, rootArg(root), shellQuote(login.Server))

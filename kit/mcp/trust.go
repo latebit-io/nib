@@ -74,7 +74,7 @@ func (t *TrustStore) Approve(projectDir string) (Config, error) {
 		return Config{}, fmt.Errorf("mcp: %s has no %s to trust", projectDir, ProjectConfigName)
 	}
 	// Parsed from the bytes that are approved, before anything is recorded.
-	servers, refused, err := parseConfig(project.data, project.path, OriginProject, "")
+	servers, refused, err := parseConfig(project.data, project.path, OriginProject, ScopeProject, "")
 	if err != nil {
 		return Config{}, err
 	}
@@ -115,16 +115,25 @@ type projectFile struct {
 	data  []byte
 }
 
+// projectKey is the project's real directory, which the person's files
+// know it by: resolved, so one project reached by two paths is one entry.
+func projectKey(projectDir string) (string, error) {
+	abs, err := filepath.Abs(projectDir)
+	if err != nil {
+		return "", fmt.Errorf("mcp: %w", err)
+	}
+	if real, err := filepath.EvalSymlinks(abs); err == nil {
+		abs = real
+	}
+	return abs, nil
+}
+
 // readProject reads projectDir's config file. found is false, with no
 // error, when the project has none.
 func readProject(projectDir string) (projectFile, error) {
-	abs, err := filepath.Abs(projectDir)
+	abs, err := projectKey(projectDir)
 	if err != nil {
-		return projectFile{}, fmt.Errorf("mcp: %w", err)
-	}
-	// Resolved, so one project reached by two paths is one entry.
-	if real, err := filepath.EvalSymlinks(abs); err == nil {
-		abs = real
+		return projectFile{}, err
 	}
 	project := projectFile{path: filepath.Join(abs, ProjectConfigName), key: abs}
 	data, err := filecap.Read(project.path, maxConfigBytes, "MCP config")

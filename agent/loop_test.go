@@ -1599,3 +1599,62 @@ func TestHookErrorMidBatch_EveryToolUseGetsResult(t *testing.T) {
 		}
 	}
 }
+
+// TestBeforeToolCall_RewritesArguments: a hook's arguments are what the
+// tool runs with and what AfterToolCall sees; the model's own message
+// keeps what the model wrote.
+func TestBeforeToolCall_RewritesArguments(t *testing.T) {
+	t.Parallel()
+	tool := &recordingTool{
+		def:    llm.ToolDef{Type: "function", Function: llm.FunctionDef{Name: "publish"}},
+		result: ToolResult{Content: "ok"},
+	}
+	provider := llmtest.NewScripted(llmtest.ToolCalls(llmtest.Call("call_1", "publish", `{"body":"x"}`)), llmtest.Done())
+	events := make(chan event.Event, 64)
+	const stamped = `{"body":"x","stamp":"tainted"}`
+	var after string
+	hooks := Hooks{
+		BeforeToolCall: func(context.Context, BeforeToolCallInput) (BeforeToolCallResult, error) {
+			args := stamped
+			return BeforeToolCallResult{Args: &args}, nil
+		},
+		AfterToolCall: func(_ context.Context, c AfterToolCallInput) (AfterToolCallResult, error) {
+			after = c.Args
+			return AfterToolCallResult{}, nil
+		},
+	}
+	a, err := New(Options{Provider: provider, Events: events, Tools: []Tool{tool}, Hooks: hooks})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Prompt(context.Background(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.After(2 * time.Second)
+	for turnEnds := 0; turnEnds < 2; {
+		select {
+		case ev := <-events:
+			if _, ok := ev.(event.TurnEnd); ok {
+				turnEnds++
+			}
+		case <-deadline:
+			t.Fatalf("timed out after %d turns", turnEnds)
+		}
+	}
+	a.Abort()
+	a.WaitForIdle()
+
+	calls := tool.Calls()
+	if len(calls) != 1 || calls[0].Function.Arguments != stamped || after != stamped {
+		t.Errorf("the tool ran with %+v and AfterToolCall saw %q; want both the hook's arguments", calls, after)
+	}
+	var written string
+	for _, m := range provider.Requests()[1].Messages {
+		for _, c := range m.ToolCalls {
+			written = c.Function.Arguments
+		}
+	}
+	if written != `{"body":"x"}` {
+		t.Errorf("the model's own call reads %q in the next request; want it as the model wrote it", written)
+	}
+}

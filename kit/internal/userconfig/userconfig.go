@@ -1,5 +1,5 @@
-// Package userconfig names nib's files in the user's config directory,
-// which a repository cannot write to.
+// Package userconfig names nib's files in its directory in the user's
+// home, which a repository cannot write to.
 package userconfig
 
 import (
@@ -10,13 +10,13 @@ import (
 	"github.com/latebit-io/nib/ai/brand"
 )
 
-// Path is name in nib's directory under the user's config directory.
+// Path is name in nib's own directory in the user's home, ~/.nib.
 func Path(name string) (string, error) {
-	dir, err := os.UserConfigDir()
+	dir, err := brand.ConfigDir()
 	if err != nil {
-		return "", fmt.Errorf("resolve user config dir: %w", err)
+		return "", fmt.Errorf("resolve the config dir: %w", err)
 	}
-	return filepath.Join(dir, brand.ConfigDirName, name), nil
+	return filepath.Join(dir, name), nil
 }
 
 // PathOr is the value of the environment variable env when it is set,

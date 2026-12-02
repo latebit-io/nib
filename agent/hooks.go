@@ -102,6 +102,10 @@ type BeforeToolCallResult struct {
 	// Reason is the message surfaced to the LLM when Block is true.
 	// Empty Reason yields a generic "tool blocked" message.
 	Reason string
+	// Args, when non-nil, is what the call runs with in place of the
+	// arguments the model wrote: the tool and AfterToolCall see these. The
+	// model's own message is left as written. Ignored when Block is true.
+	Args *string
 }
 
 // AfterToolCallInput carries the data AfterToolCall sees about a finished

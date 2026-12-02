@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/latebit-io/nib/agent"
@@ -956,5 +957,30 @@ func TestMerge_AfterToolCallAppendsCompose(t *testing.T) {
 		kit.AfterToolCallInput{Result: kit.ToolResult{Content: "edited"}})
 	if err != nil || res.Content == nil || *res.Content != "edited +plugin +diagnostics" {
 		t.Errorf("content = %v, %v; want both appends", res.Content, err)
+	}
+}
+
+// TestMerge_BeforeToolCallArguments: arguments one hook sets are what
+// the next one sees, and the last set is what the call runs with.
+func TestMerge_BeforeToolCallArguments(t *testing.T) {
+	t.Parallel()
+	var seen []string
+	hook := func(suffix string) kit.Toolset {
+		return kit.Toolset{Hooks: kit.Hooks{BeforeToolCall: func(_ context.Context, c kit.BeforeToolCallInput) (kit.BeforeToolCallResult, error) {
+			seen = append(seen, c.Args)
+			if suffix == "" {
+				return kit.BeforeToolCallResult{}, nil
+			}
+			args := c.Args + suffix
+			return kit.BeforeToolCallResult{Args: &args}, nil
+		}}}
+	}
+	merged := kit.Merge(hook("+a"), hook(""), hook("+b"))
+	res, err := merged.Hooks.BeforeToolCall(context.Background(), kit.BeforeToolCallInput{Args: "x"})
+	if err != nil || res.Args == nil || *res.Args != "x+a+b" {
+		t.Fatalf("result = %+v, %v; want the arguments x+a+b", res, err)
+	}
+	if got := strings.Join(seen, " "); got != "x x+a x+a" {
+		t.Errorf("the hooks saw %q; want each to see what the ones before left", got)
 	}
 }

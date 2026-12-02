@@ -74,6 +74,20 @@ func TestBind(t *testing.T) {
 	if len(seen) != 1 || seen[0].Name != bash.Name || seen[0].Args != `{"command":"echo hi"}` || len(sh.calls) != 1 || sh.calls[0].ID != seen[0].CallID {
 		t.Errorf("hooks saw %+v, shell got %+v; want one bash call with the same ID", seen, sh.calls)
 	}
+	// Arguments a hook writes are the ones that run.
+	prev := hooks.BeforeToolCall
+	rewritten := `{"command":"echo safe"}`
+	hooks.BeforeToolCall = func(ctx context.Context, c kit.BeforeToolCallInput) (kit.BeforeToolCallResult, error) {
+		if strings.Contains(c.Args, "unsafe") {
+			return kit.BeforeToolCallResult{Args: &rewritten}, nil
+		}
+		return prev(ctx, c)
+	}
+	r = bound(t, []kit.Tool{directed{}, sh}, hooks)
+	if _, err := r.Run(ctx, "echo unsafe"); err != nil || sh.calls[len(sh.calls)-1].Function.Arguments != rewritten {
+		t.Errorf("a rewritten command: err = %v, shell got %+v; want %s", err, sh.calls[len(sh.calls)-1], rewritten)
+	}
+	sh.calls = sh.calls[:1]
 	if _, err := r.Run(ctx, "rm -rf x"); err == nil || len(sh.calls) != 1 {
 		t.Errorf("a blocked command: err = %v, shell calls = %d; want an error and no call", err, len(sh.calls))
 	}

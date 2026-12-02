@@ -31,7 +31,14 @@ var loggedKeys = []string{"file_path", "path", "notebook_path", "command", "url"
 // shape of Claude Code's transcript, and names it to every hook. The file
 // is made now, for a hook to find; logs long left behind are swept.
 func (d *Dispatcher) SetTranscript(path string) {
-	if d == nil || len(d.sources) == 0 {
+	if d == nil {
+		return
+	}
+	d.mu.Lock()
+	d.wanted = path
+	d.mu.Unlock()
+	// No log without a plugin's hooks: nothing would read it.
+	if len(d.hooked()) == 0 || d.transcript() != "" {
 		return
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {

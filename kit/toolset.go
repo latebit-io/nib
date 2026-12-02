@@ -137,7 +137,8 @@ func chainBeforePark(fns []func(context.Context) (event.AgentParked, error)) fun
 }
 
 // chainBeforeToolCall chains before-tool-call hooks. First Block=true
-// short-circuits; errors short-circuit. Returns nil when fns is empty.
+// short-circuits; errors short-circuit. Arguments one hook sets are what
+// the next sees. Returns nil when fns is empty.
 func chainBeforeToolCall(fns []func(context.Context, BeforeToolCallInput) (BeforeToolCallResult, error)) func(context.Context, BeforeToolCallInput) (BeforeToolCallResult, error) {
 	switch len(fns) {
 	case 0:
@@ -146,6 +147,7 @@ func chainBeforeToolCall(fns []func(context.Context, BeforeToolCallInput) (Befor
 		return fns[0]
 	}
 	return func(ctx context.Context, c BeforeToolCallInput) (BeforeToolCallResult, error) {
+		var args *string
 		for _, fn := range fns {
 			res, err := fn(ctx, c)
 			if err != nil {
@@ -154,8 +156,11 @@ func chainBeforeToolCall(fns []func(context.Context, BeforeToolCallInput) (Befor
 			if res.Block {
 				return res, nil
 			}
+			if res.Args != nil {
+				args, c.Args = res.Args, *res.Args
+			}
 		}
-		return BeforeToolCallResult{}, nil
+		return BeforeToolCallResult{Args: args}, nil
 	}
 }
 

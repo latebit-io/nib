@@ -16,7 +16,6 @@ import (
 	"github.com/latebit-io/nib/kit"
 	"github.com/latebit-io/nib/kit/command"
 	"github.com/latebit-io/nib/kit/extension"
-	"github.com/latebit-io/nib/kit/hookspec"
 	"github.com/latebit-io/nib/kit/nib"
 	"github.com/latebit-io/nib/kit/permission"
 	"github.com/latebit-io/nib/kit/repl"
@@ -131,13 +130,8 @@ func runInteractive(ctx, startCtx context.Context, started func(), root string, 
 		Agent: s.agent, SystemPrompt: s.assembly.SystemPrompt,
 		In: os.Stdin, Out: os.Stdout, Interrupt: interrupt,
 	}
-	// Only where a plugin listens: each costs work at every prompt or answer.
-	if hooks := s.assembly.Hooks; hooks.Has(hookspec.UserPromptSubmit) {
-		opts.OnPrompt = hooks.Prompt
-	}
-	if hooks := s.assembly.Hooks; hooks.Has(hookspec.Stop) {
-		opts.OnStop = hooks.Stop
-	}
+	// Bound whether or not a plugin listens now: one switched on later may.
+	opts.OnPrompt, opts.OnStop = s.assembly.Hooks.Prompt, s.assembly.Hooks.Stop
 	r, err := repl.New(opts)
 	if err != nil {
 		return setupErr("%v", err)
@@ -162,7 +156,7 @@ type extensionCommand struct {
 
 // Definition implements [command.Command].
 func (c *extensionCommand) Definition() command.Definition {
-	def := builtin("extension", "List extensions, or switch one: /extension on|off <name>.")
+	def := builtin("extension", "List extensions and plugins, or switch one: /extension on|off <name>.")
 	def.Aliases = []string{"ext"}
 	return def
 }
@@ -178,6 +172,7 @@ func (c *extensionCommand) registry() (*command.Registry, error) {
 		handler{builtin("model", "Show the model, or switch to another: /model <name>."), s.model},
 		handler{builtin("usage", "Show the tokens this session has used."), s.usage},
 		handler{builtin("compact", "Send older tool output as one line each from the next request, to free context."), s.compact},
+		handler{builtin("output-style", "List the plugins' output styles, or answer in one: /output-style <name>|off."), c.outputStyle},
 		command.NewHelp(reg))
 	skipped, err := reg.RegisterAll(append(commands, s.assembly.Toolset.Commands...)...)
 	if err != nil {
@@ -185,6 +180,51 @@ func (c *extensionCommand) registry() (*command.Registry, error) {
 	}
 	c.note(skipped)
 	return reg, nil
+}
+
+// outputStyle is /output-style: it lists the output styles the plugins
+// offer, or has the session answer in one from the next message.
+func (c *extensionCommand) outputStyle(sess command.Session, args string) error {
+	s := c.session
+	name := strings.TrimSpace(args)
+	if name == "" {
+		styles := s.assembly.OutputStyles()
+		if len(styles) == 0 {
+			sess.Display("No plugin offers an output style.")
+			return nil
+		}
+		lines := make([]string, 0, len(styles))
+		for _, st := range styles {
+			state := "    "
+			if st.InUse {
+				state = "on  "
+			}
+			lines = append(lines, strings.TrimRight(fmt.Sprintf("  %s %s  %s", state, st.Name, st.Description), " "))
+		}
+		sess.Display(strings.Join(lines, "\n"))
+		return nil
+	}
+	if name == "off" {
+		name = ""
+	}
+	if err := s.assembly.SetOutputStyle(name); err != nil {
+		return err
+	}
+	// The system prompt changed: the session needs an agent on the new one.
+	if err := c.rebuild(); err != nil {
+		return err
+	}
+	inUse := "no output style"
+	for _, st := range s.assembly.OutputStyles() {
+		if st.InUse {
+			inUse = st.Name
+			if st.Forced && st.Name != name {
+				inUse += ", which its plugin asks for whenever it is on"
+			}
+		}
+	}
+	sess.Display("Answering in " + inUse + ". The conversation continues.")
+	return nil
 }
 
 // note prints the problems the session has not shown yet: the registry
@@ -214,6 +254,12 @@ func (c *extensionCommand) Handle(ctx context.Context, sess command.Session, arg
 		return fmt.Errorf("usage: /extension on|off <name>")
 	}
 	state, name := fields[0], fields[1]
+	// A name no compiled extension has may be a plugin's.
+	if !slices.ContainsFunc(c.session.assembly.Extensions(), func(e nib.ExtensionState) bool { return e.Name == name }) {
+		if isPlugin, err := c.switchPlugin(ctx, sess, name, state); isPlugin || err != nil {
+			return err
+		}
+	}
 	change := extension.Switches{Enable: []string{name}}
 	if state == "off" {
 		change = extension.Switches{Disable: []string{name}}
@@ -282,15 +328,21 @@ func (c *extensionCommand) replaceAgent(reg *command.Registry) error {
 	return nil
 }
 
+// rebuild gives the session an agent on the assembly as it now is, after
+// its tools, commands or prompt changed.
+func (c *extensionCommand) rebuild() error {
+	reg, err := c.registry()
+	if err != nil {
+		return err
+	}
+	return c.replaceAgent(reg)
+}
+
 // serversChanged follows an MCP server whose tools or prompts changed.
 // It runs in the session's loop while the agent is not working.
 func (c *extensionCommand) serversChanged() {
 	c.session.assembly.Refresh()
-	reg, err := c.registry()
-	if err == nil {
-		err = c.replaceAgent(reg)
-	}
-	if err != nil {
+	if err := c.rebuild(); err != nil {
 		c.front.Display("error: an MCP server changed its tools and the session could not follow: " + err.Error())
 		return
 	}
@@ -299,19 +351,46 @@ func (c *extensionCommand) serversChanged() {
 
 // list renders the extensions and whether each is on.
 func (c *extensionCommand) list() string {
-	states := c.session.assembly.Extensions()
-	if len(states) == 0 {
-		return "No extensions are available."
-	}
-	lines := make([]string, 0, len(states))
-	for _, e := range states {
+	var lines []string
+	row := func(on bool, name, what string) {
 		state := "off"
-		if e.On {
+		if on {
 			state = "on "
 		}
-		lines = append(lines, fmt.Sprintf("  %s  %s  %s", state, e.Name, e.Description))
+		lines = append(lines, fmt.Sprintf("  %s  %s  %s", state, name, what))
+	}
+	for _, e := range c.session.assembly.Extensions() {
+		row(e.On, e.Name, e.Description)
+	}
+	// Plugins are the extensions installed on demand: one list for both.
+	for _, p := range c.session.assembly.Installed() {
+		what := "plugin " + p.Version
+		if !p.Trusted {
+			what += ", not trusted: nib plugin trust " + p.ID
+		}
+		row(p.Enabled, p.ID, what)
+	}
+	if len(lines) == 0 {
+		return "No extensions are available."
 	}
 	return strings.Join(lines, "\n")
+}
+
+// switchPlugin switches an installed plugin, reporting whether name is
+// one: what it brings is there, or gone, from the next message on.
+func (c *extensionCommand) switchPlugin(ctx context.Context, sess command.Session, name, state string) (bool, error) {
+	s := c.session
+	seen := len(s.assembly.Warnings)
+	known, err := s.assembly.SwitchPlugin(ctx, name, state == "on")
+	if !known || err != nil {
+		return known, err
+	}
+	printWarnings(s.assembly.Warnings[seen:], s.root)
+	if err := c.rebuild(); err != nil {
+		return true, err
+	}
+	sess.Display(fmt.Sprintf("%s is a plugin, now %s. The conversation continues.", name, state))
+	return true, nil
 }
 
 // handler is a slash command that is one function on the session.

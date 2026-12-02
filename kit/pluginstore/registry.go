@@ -34,6 +34,9 @@ type InstalledPlugin struct {
 	Pin string `json:"pin,omitempty"`
 	// Version is the manifest version at last fetch, if any.
 	Version string `json:"version,omitempty"`
+	// Renamed counts the mentions of Claude that became nib when a Claude
+	// Code plugin was last fetched. Zero for a plugin written for nib.
+	Renamed int `json:"renamed,omitempty"`
 	// Enabled reports whether the plugin's artifacts are active. Survives
 	// re-sync.
 	Enabled bool `json:"enabled"`

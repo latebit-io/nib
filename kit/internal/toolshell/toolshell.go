@@ -64,6 +64,10 @@ func (r *runner) Run(ctx context.Context, command string) (string, error) {
 		if res.Block {
 			return "", errors.New(cmp.Or(res.Reason, "the command was blocked"))
 		}
+		// A hook may write the arguments, as for a call the model makes.
+		if res.Args != nil {
+			call.Function.Arguments = *res.Args
+		}
 	}
 	result := r.bash.Execute(ctx, call)
 	if after := r.hooks.AfterToolCall; after != nil {

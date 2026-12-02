@@ -14,7 +14,6 @@ import (
 
 	"github.com/latebit-io/nib/ai/brand"
 	"github.com/latebit-io/nib/kit/acp"
-	"github.com/latebit-io/nib/kit/hookspec"
 	"github.com/latebit-io/nib/kit/mcp"
 	"github.com/latebit-io/nib/kit/nib"
 	"github.com/latebit-io/nib/kit/permission"
@@ -190,13 +189,8 @@ func hostSession(client *acp.Client, s *session, approve bool, notes []error, cl
 	for _, known := range acpModes {
 		opts.Modes = append(opts.Modes, known.Mode)
 	}
-	// Only where a plugin listens: each costs work at every prompt or answer.
-	if hooks := s.assembly.Hooks; hooks.Has(hookspec.UserPromptSubmit) {
-		opts.OnPrompt = hooks.Prompt
-	}
-	if hooks := s.assembly.Hooks; hooks.Has(hookspec.Stop) {
-		opts.OnStop = hooks.Stop
-	}
+	// Bound whether or not a plugin listens now: one switched on later may.
+	opts.OnPrompt, opts.OnStop = s.assembly.Hooks.Prompt, s.assembly.Hooks.Stop
 	front, err := acp.NewSession(opts)
 	if err == nil {
 		gate.SetAsker(front.Ask)

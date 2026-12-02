@@ -28,6 +28,9 @@ const (
 	// SourceBundled is a plugin the host program carries in itself. No
 	// field locates it: the host's [Fetcher] supplies it.
 	SourceBundled SourceType = "bundled"
+	// SourceClaudeCode is a plugin Claude Code has installed on this
+	// machine, copied from its store. The pin is the version it has there.
+	SourceClaudeCode SourceType = "claude-code"
 )
 
 // Source locates a plugin or marketplace. Only the fields relevant to
@@ -52,6 +55,8 @@ type Source struct {
 	Package string `json:"package,omitempty"`
 	// Registry overrides the default npm registry for [SourceNPM].
 	Registry string `json:"registry,omitempty"`
+	// Plugin is the <name>@<marketplace> for [SourceClaudeCode].
+	Plugin string `json:"plugin,omitempty"`
 }
 
 // LocalSource returns a [SourceLocal] for path.
@@ -93,6 +98,10 @@ func (s Source) Validate() error {
 	case SourceNPM:
 		if s.Package == "" {
 			return fmt.Errorf("pluginstore: npm source missing package")
+		}
+	case SourceClaudeCode:
+		if s.Plugin == "" {
+			return fmt.Errorf("pluginstore: claude-code source missing plugin")
 		}
 	case SourceBundled:
 	case "":
@@ -139,6 +148,8 @@ func (s Source) String() string {
 			return fmt.Sprintf("npm:%s@%s (%s)", s.Package, s.Ref, s.Registry)
 		}
 		return "npm:" + s.Package
+	case SourceClaudeCode:
+		return "claude-code:" + s.Plugin
 	default:
 		return string(s.Type)
 	}

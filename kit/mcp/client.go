@@ -41,6 +41,9 @@ type ToolInfo struct {
 	Description string
 	// InputSchema is the JSON Schema for the tool's parameters.
 	InputSchema json.RawMessage
+	// ReadOnly is the server's word that the tool changes nothing (its
+	// readOnlyHint). Unset means it may.
+	ReadOnly bool
 }
 
 // ToolResult is the outcome of a tool invocation. Text is the content
@@ -237,7 +240,11 @@ func (c *Client) ListTools(ctx context.Context) ([]ToolInfo, error) {
 		if err != nil {
 			return ToolInfo{}, fmt.Errorf("mcp: tool %s: input schema: %w", t.Name, err)
 		}
-		return ToolInfo{Name: t.Name, Description: t.Description, InputSchema: schema}, nil
+		info := ToolInfo{Name: t.Name, Description: t.Description, InputSchema: schema}
+		if t.Annotations != nil {
+			info.ReadOnly = t.Annotations.ReadOnlyHint
+		}
+		return info, nil
 	})
 }
 

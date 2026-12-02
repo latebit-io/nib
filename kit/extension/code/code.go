@@ -66,6 +66,15 @@ func build(_ context.Context, env extension.Env) (extension.Extension, error) {
 		// A bad list is the person's to fix; the servers found on PATH still serve.
 		slog.Warn("code: language server list not used", "err", err)
 	}
+	// The person's list first, then each plugin's, then what is on PATH:
+	// the earlier keeps a language.
+	for _, list := range env.ServerLists {
+		more, err := lsp.Load(list)
+		if err != nil {
+			slog.Warn("code: a plugin's language server list not used", "path", list, "err", err)
+		}
+		servers = choose(servers, more)
+	}
 	c := &checker{files: ft, client: lsp.New(env.Root, choose(servers, lsp.Detect()))}
 	if gate := env.Permission; gate != nil {
 		gate.Register(ToolName, permission.Unasked)

@@ -383,6 +383,42 @@ func (t *Tools) PreviewPatch(args string) string {
 	return strings.Join(parts, "\n")
 }
 
+// PatchEdit is what an apply_patch call does to one file: each change
+// as the text it takes out and the text it puts in.
+type PatchEdit struct {
+	Path  string
+	Edits [][2]string
+}
+
+// PatchEdits returns the changes an apply_patch call's arguments make, a
+// file at a time, a moved file under both its names; nil when they do
+// not parse. A deleted file has no edits.
+func PatchEdits(args string) []PatchEdit {
+	var a patchArgs
+	if json.Unmarshal([]byte(args), &a) != nil {
+		return nil
+	}
+	ops, err := parsePatch(a.Input)
+	if err != nil {
+		return nil
+	}
+	var out []PatchEdit
+	for _, op := range ops {
+		var edits [][2]string
+		if op.kind == "add" {
+			edits = append(edits, [2]string{"", strings.Join(op.lines, "\n")})
+		}
+		for _, c := range op.chunks {
+			edits = append(edits, [2]string{strings.Join(c.old, "\n"), strings.Join(c.new, "\n")})
+		}
+		out = append(out, PatchEdit{Path: op.path, Edits: edits})
+		if op.moveTo != "" {
+			out = append(out, PatchEdit{Path: op.moveTo, Edits: edits})
+		}
+	}
+	return out
+}
+
 // PatchFiles returns every file an apply_patch call's arguments name,
 // deleted and moved ones included, or nil when they do not parse.
 func PatchFiles(args string) []string {

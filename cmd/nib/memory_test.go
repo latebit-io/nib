@@ -7,9 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/latebit-io/nib/kit"
-	"github.com/latebit-io/nib/kit/mcp"
-	"github.com/latebit-io/nib/kit/permission"
 	"github.com/latebit-io/nib/kit/pluginstore"
 )
 
@@ -44,29 +41,6 @@ func TestBundledMemory(t *testing.T) {
 	for _, ev := range []string{"SessionStart", "PreToolUse", "PostToolUse", "UserPromptSubmit", "Stop"} {
 		if !slices.Contains(report.Hooks, ev) {
 			t.Errorf("hooks = %v; want %s among them", report.Hooks, ev)
-		}
-	}
-}
-
-// TestUnaskedMemoryReads: in the approve mode with nobody to ask, a
-// memory read runs and a memory write is refused. The names are the
-// ones the bundled plugin's server gets.
-func TestUnaskedMemoryReads(t *testing.T) {
-	t.Parallel()
-	_, manifest, err := bundledMemory()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := "plugin_" + manifest.Name + "_demarkus-memory"; memoryServer != want {
-		t.Fatalf("memoryServer = %q; want %q, from the bundled manifest and its .mcp.json", memoryServer, want)
-	}
-	gate := permission.New()
-	gate.SetMode(permission.Approve)
-	unaskedMemoryReads(gate)
-	for tool, wantBlock := range map[string]bool{"mark_fetch": false, "mark_lookup": false, "mark_publish": true, "mark_append": true} {
-		res, err := gate.Hooks().BeforeToolCall(t.Context(), kit.BeforeToolCallInput{CallID: tool, Name: mcp.ToolName(memoryServer, tool), Args: `{}`})
-		if err != nil || res.Block != wantBlock {
-			t.Errorf("%s = %+v, %v; want blocked %v", tool, res, err, wantBlock)
 		}
 	}
 }

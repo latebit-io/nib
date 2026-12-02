@@ -8,14 +8,28 @@ import (
 	"path/filepath"
 )
 
-// manifestRelPath is the location of a CC plugin manifest within a
-// plugin directory. Only this file lives under .claude-plugin/; the
-// components (skills, commands, …) sit at the plugin root.
-const manifestRelPath = ".claude-plugin/plugin.json"
+// manifestName and marketplaceName are the files of a manifest directory.
+// Only they are kept there: the components sit at the plugin's root.
+const (
+	manifestName    = "plugin.json"
+	marketplaceName = "marketplace.json"
+)
 
-// marketplaceRelPath is the location of a CC marketplace manifest
-// within a marketplace repository.
-const marketplaceRelPath = ".claude-plugin/marketplace.json"
+// manifestDirs are where a manifest is looked for: nib's own directory,
+// then Claude Code's, which a plugin has until it is installed.
+var manifestDirs = []string{nibManifestDir, claudeManifestDir}
+
+// manifestFile returns the path of name in dir's manifest directory:
+// the first of [manifestDirs] that has it, or nib's own when none does.
+func manifestFile(dir, name string) string {
+	for _, sub := range manifestDirs {
+		path := filepath.Join(dir, sub, name)
+		if _, err := os.Stat(path); err == nil {
+			return path
+		}
+	}
+	return filepath.Join(dir, nibManifestDir, name)
+}
 
 // Manifest is the subset of a Claude Code plugin.json that nib needs to
 // import and track a plugin. Unknown fields are ignored, so forward-
@@ -49,12 +63,11 @@ func ParseManifest(data []byte) (Manifest, error) {
 	return m, nil
 }
 
-// ReadManifest reads and parses <pluginDir>/.claude-plugin/plugin.json.
-// A plugin directory without a manifest is reported via [os.ErrNotExist]
-// (wrapped) so callers can distinguish "no manifest" from a parse error
-// and fall back to default-directory auto-discovery if they choose.
+// ReadManifest reads and parses a plugin's plugin.json ([manifestDirs]). A
+// plugin without one is reported by a wrapped [os.ErrNotExist], which
+// tells "no manifest" from one that does not parse.
 func ReadManifest(pluginDir string) (Manifest, error) {
-	path := filepath.Join(pluginDir, manifestRelPath)
+	path := manifestFile(pluginDir, manifestName)
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -193,9 +206,9 @@ func ParseMarketplace(data []byte) (Marketplace, error) {
 	return m, nil
 }
 
-// ReadMarketplace reads <repoDir>/.claude-plugin/marketplace.json.
+// ReadMarketplace reads a catalog's marketplace.json ([manifestDirs]).
 func ReadMarketplace(repoDir string) (Marketplace, error) {
-	path := filepath.Join(repoDir, marketplaceRelPath)
+	path := manifestFile(repoDir, marketplaceName)
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return Marketplace{}, fmt.Errorf("pluginstore: read marketplace %s: %w", path, err)

@@ -12,16 +12,19 @@ import (
 	"io/fs"
 	"log/slog"
 	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/latebit-io/nib/ai/brand"
 	"github.com/latebit-io/nib/kit"
 	"github.com/latebit-io/nib/kit/hookmap"
 	"github.com/latebit-io/nib/kit/hookrun"
 	"github.com/latebit-io/nib/kit/hookspec"
 	"github.com/latebit-io/nib/kit/internal/filecap"
 	"github.com/latebit-io/nib/kit/pluginstore"
+	"github.com/latebit-io/nib/kit/tools/files"
 )
 
 // promptTimeout bounds a UserPromptSubmit hook that sets no timeout, as
@@ -37,8 +40,8 @@ type Source struct {
 	Plugin string
 	// Config is the parsed hooks file.
 	Config hookspec.Config
-	// Env is what the plugin's hooks also see: CLAUDE_PLUGIN_ROOT and
-	// CLAUDE_PLUGIN_DATA.
+	// Env is what the plugin's hooks also see: its root and data
+	// directories, under nib's names and Claude Code's.
 	Env map[string]string
 }
 
@@ -68,10 +71,10 @@ func FromPlugins(store *pluginstore.Store, active []pluginstore.ActivePlugin) ([
 		for _, u := range cfg.Unsupported() {
 			errs = append(errs, fmt.Errorf("plugin %s: %s hook left out: %s", p.ID, u.Event, u.Reason))
 		}
-		sources = append(sources, Source{Plugin: p.ID, Config: cfg, Env: map[string]string{
-			"CLAUDE_PLUGIN_ROOT": store.SourceDir(p.ID),
-			"CLAUDE_PLUGIN_DATA": store.DataDir(p.ID),
-		}})
+		env := map[string]string{}
+		setBoth(env, "PLUGIN_ROOT", store.SourceDir(p.ID))
+		setBoth(env, "PLUGIN_DATA", store.DataDir(p.ID))
+		sources = append(sources, Source{Plugin: p.ID, Config: cfg, Env: env})
 	}
 	return sources, errs
 }
@@ -85,16 +88,44 @@ type Dispatcher struct {
 	mu     sync.Mutex
 	passed map[string]string // calls PreToolUse let through, with the context it added
 	ask    Asker
-	log    string // the transcript file, or "" for none
+	judge  func(context.Context, kit.BeforeToolCallInput) (kit.BeforeToolCallResult, error)
+	log    string                    // the transcript file, or "" for none
+	wanted string                    // the transcript asked for, kept until there are hooks
+	say    func(plugin, text string) // where a hook's note for the person goes
 }
 
 // Asker puts a hook's question about a call to the person. asked is
 // false when the session has nobody to ask.
 type Asker func(ctx context.Context, c kit.BeforeToolCallInput, reason string) (allowed, asked bool, err error)
 
+// logged is where a hook's note goes when no frontend takes it.
+func logged(plugin, text string) { slog.Info("a hook's note", "plugin", plugin, "note", text) }
+
+// SetMessenger sets where a hook's note for the person (systemMessage)
+// is shown, with the plugin it came from. Without one it is logged.
+func (d *Dispatcher) SetMessenger(say func(plugin, text string)) {
+	if d == nil || say == nil {
+		return
+	}
+	d.mu.Lock()
+	d.say = say
+	d.mu.Unlock()
+}
+
 // nobody is the [Asker] of a session with nobody to ask.
 func nobody(context.Context, kit.BeforeToolCallInput, string) (allowed, asked bool, err error) {
 	return false, false, nil
+}
+
+// SetJudge sets what decides on a call whose arguments a hook wrote: the
+// host's own check let through the ones the model gave, not these.
+func (d *Dispatcher) SetJudge(judge func(context.Context, kit.BeforeToolCallInput) (kit.BeforeToolCallResult, error)) {
+	if d == nil {
+		return
+	}
+	d.mu.Lock()
+	d.judge = judge
+	d.mu.Unlock()
 }
 
 // SetAsker sets who answers a hook that asks about a call. Without one
@@ -108,25 +139,58 @@ func (d *Dispatcher) SetAsker(ask Asker) {
 	d.mu.Unlock()
 }
 
+// setBoth sets a variable under nib's name, which an installed plugin
+// reads, and Claude Code's, which a program the plugin runs may read.
+func setBoth(env map[string]string, name, value string) {
+	env[brand.EnvPrefix+name] = value
+	env["CLAUDE_"+name] = value
+}
+
 // New returns a dispatcher for sources, run in dir (CLAUDE_PROJECT_DIR)
 // for the session named sessionID.
 func New(dir, sessionID string, sources []Source) *Dispatcher {
+	d := &Dispatcher{dir: dir, session: sessionID, passed: map[string]string{}, ask: nobody, say: logged}
+	d.SetSources(sources)
+	return d
+}
+
+// SetSources replaces the hooks the dispatcher runs, as when a plugin is
+// switched during a session. A transcript asked for while there were
+// none starts now.
+func (d *Dispatcher) SetSources(sources []Source) {
+	if d == nil {
+		return
+	}
 	withDir := make([]Source, len(sources))
 	for i, s := range sources {
-		env := map[string]string{"CLAUDE_PROJECT_DIR": dir}
+		env := map[string]string{}
+		setBoth(env, "PROJECT_DIR", d.dir)
 		maps.Copy(env, s.Env)
 		s.Env = env
 		withDir[i] = s
 	}
-	return &Dispatcher{dir: dir, session: sessionID, sources: withDir, passed: map[string]string{}, ask: nobody}
+	d.mu.Lock()
+	d.sources = withDir
+	wanted := d.wanted
+	d.mu.Unlock()
+	if wanted != "" {
+		d.SetTranscript(wanted)
+	}
 }
 
-// Has reports whether any hook listens for ev.
-func (d *Dispatcher) Has(ev hookspec.Event) bool {
+// hooked returns the sources as they are now.
+func (d *Dispatcher) hooked() []Source {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.sources
+}
+
+// has reports whether any hook listens for ev.
+func (d *Dispatcher) has(ev hookspec.Event) bool {
 	if d == nil {
 		return false
 	}
-	for _, s := range d.sources {
+	for _, s := range d.hooked() {
 		if len(s.Config.Hooks[ev]) > 0 {
 			return true
 		}
@@ -138,7 +202,7 @@ func (d *Dispatcher) Has(ev hookspec.Event) bool {
 // PostToolUse after one that ran. None when no hook is about tools
 // and no transcript is kept.
 func (d *Dispatcher) Hooks() kit.Hooks {
-	if !d.Has(hookspec.PreToolUse) && !d.Has(hookspec.PostToolUse) && d.transcript() == "" {
+	if !d.has(hookspec.PreToolUse) && !d.has(hookspec.PostToolUse) && d.transcript() == "" {
 		return kit.Hooks{}
 	}
 	return kit.Hooks{BeforeToolCall: d.before, AfterToolCall: d.after}
@@ -159,7 +223,7 @@ func (d *Dispatcher) jobs(ev hookspec.Event, subject string) []job {
 		return nil
 	}
 	var out []job
-	for _, s := range d.sources {
+	for _, s := range d.hooked() {
 		for _, g := range s.Config.Hooks[ev] {
 			switch ev {
 			case hookspec.PreToolUse, hookspec.PostToolUse:
@@ -185,7 +249,11 @@ func (d *Dispatcher) jobs(ev hookspec.Event, subject string) []job {
 // Claude Code does. fill completes the input, built only when a hook
 // runs. Failures are logged and do not block.
 func (d *Dispatcher) run(ctx context.Context, ev hookspec.Event, subject string, timeout time.Duration, fill func(*hookrun.Input)) []hookrun.Result {
-	jobs := d.jobs(ev, subject)
+	return d.runJobs(ctx, ev, d.jobs(ev, subject), timeout, fill)
+}
+
+// runJobs runs jobs for ev at once and returns their results in order.
+func (d *Dispatcher) runJobs(ctx context.Context, ev hookspec.Event, jobs []job, timeout time.Duration, fill func(*hookrun.Input)) []hookrun.Result {
 	if len(jobs) == 0 {
 		return nil
 	}
@@ -200,9 +268,15 @@ func (d *Dispatcher) run(ctx context.Context, ev hookspec.Event, subject string,
 		wg.Go(func() { results[i] = runner.Run(ctx, j.hook, in) })
 	}
 	wg.Wait()
+	d.mu.Lock()
+	say := d.say
+	d.mu.Unlock()
 	for i, r := range results {
 		if r.Err != nil {
 			slog.Warn("pluginhooks: hook failed", "plugin", jobs[i].plugin, "event", ev, "err", r.Err)
+		}
+		if text := strings.TrimSpace(r.Message); text != "" {
+			say(jobs[i].plugin, text)
 		}
 	}
 	return results
@@ -244,16 +318,25 @@ func contexts(results []hookrun.Result) string {
 }
 
 func (d *Dispatcher) before(ctx context.Context, c kit.BeforeToolCallInput) (kit.BeforeToolCallResult, error) {
-	results := d.run(ctx, hookspec.PreToolUse, c.Name, 0, func(in *hookrun.Input) {
-		in.ToolName, in.ToolInput, in.ToolUseID = ccName(c.Name), ccInput(c.Name, c.Args), c.CallID
-	})
+	var results []hookrun.Result
+	for _, input := range ccInputs(c.Name, c.Args) {
+		results = append(results, d.run(ctx, hookspec.PreToolUse, c.Name, 0, func(in *hookrun.Input) {
+			in.ToolName, in.ToolInput, in.ToolUseID = ccName(c.Name), input, c.CallID
+		})...)
+	}
 	if reason, ok := stopped(results); ok {
 		return kit.BeforeToolCallResult{Block: true, Reason: "A hook stopped the work here: " + reason}, nil
 	}
-	switch decision, reason := strongest(results); decision {
-	case hookrun.Deny:
+	decision, reason := strongest(results)
+	if decision == hookrun.Deny {
 		return kit.BeforeToolCallResult{Block: true, Reason: "A hook blocked this call: " + cmp.Or(reason, "no reason given")}, nil
-	case hookrun.Ask:
+	}
+	// Arguments a hook gives are what the person is asked about and what runs.
+	args := updated(c.Name, results)
+	if args != nil {
+		c.Args = *args
+	}
+	if decision == hookrun.Ask {
 		reason = cmp.Or(reason, "no reason given")
 		d.mu.Lock()
 		ask := d.ask
@@ -271,9 +354,69 @@ func (d *Dispatcher) before(ctx context.Context, c kit.BeforeToolCallInput) (kit
 		}
 	}
 	d.mu.Lock()
+	judge := d.judge
+	d.mu.Unlock()
+	// A person who was just asked saw these arguments; otherwise the host
+	// decides on them before the call counts as let through.
+	if args != nil && decision != hookrun.Ask && judge != nil {
+		if res, err := judge(ctx, c); err != nil || res.Block {
+			return res, err
+		}
+	}
+	d.mu.Lock()
 	d.passed[c.CallID] = contexts(results)
 	d.mu.Unlock()
-	return kit.BeforeToolCallResult{}, nil
+	return kit.BeforeToolCallResult{Args: args}, nil
+}
+
+// updated returns the arguments a hook gave the call in place of its
+// own (updatedInput, the whole input), in nib's names; nil when none
+// did. Among several the last one given stands.
+func updated(tool string, results []hookrun.Result) *string {
+	var args *string
+	for _, r := range results {
+		if len(r.UpdatedInput) == 0 || string(r.UpdatedInput) == "null" {
+			continue
+		}
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(r.UpdatedInput, &obj); err != nil {
+			slog.Warn("pluginhooks: a hook's updatedInput is not an object; ignored", "tool", tool, "err", err)
+			continue
+		}
+		// The file tools take path where Claude Code says file_path.
+		if path, ok := obj["file_path"]; ok && fileTool(tool) {
+			obj["path"] = path
+			delete(obj, "file_path")
+		}
+		// A patch is its text: what its hooks were shown beside it is not sent
+		// back, and a rewrite of only that leaves the patch as it was.
+		if tool == files.PatchName {
+			delete(obj, "file_path")
+			delete(obj, "edits")
+			if _, ok := obj["input"]; !ok {
+				slog.Warn("pluginhooks: a hook rewrote a patch's edits, which nib cannot apply; ignored")
+				continue
+			}
+		}
+		data, err := json.Marshal(obj)
+		if err != nil {
+			slog.Warn("pluginhooks: a hook's updatedInput; ignored", "tool", tool, "err", err)
+			continue
+		}
+		text := string(data)
+		args = &text
+	}
+	return args
+}
+
+// fileTool reports whether tool is one whose path Claude Code names
+// file_path.
+func fileTool(tool string) bool {
+	switch ccName(tool) {
+	case "Read", "Write", "Edit":
+		return true
+	}
+	return false
 }
 
 func (d *Dispatcher) after(ctx context.Context, c kit.AfterToolCallInput) (kit.AfterToolCallResult, error) {
@@ -286,10 +429,13 @@ func (d *Dispatcher) after(ctx context.Context, c kit.AfterToolCallInput) (kit.A
 		return kit.AfterToolCallResult{}, nil
 	}
 	d.record(c)
-	results := d.run(ctx, hookspec.PostToolUse, c.Name, 0, func(in *hookrun.Input) {
-		in.ToolName, in.ToolInput, in.ToolUseID = ccName(c.Name), ccInput(c.Name, c.Args), c.CallID
-		in.ToolResponse = c.Result.Content
-	})
+	var results []hookrun.Result
+	for _, input := range ccInputs(c.Name, c.Args) {
+		results = append(results, d.run(ctx, hookspec.PostToolUse, c.Name, 0, func(in *hookrun.Input) {
+			in.ToolName, in.ToolInput, in.ToolUseID = ccName(c.Name), input, c.CallID
+			in.ToolResponse = ccResponse(c.Name, c.Result.Content)
+		})...)
+	}
 	var added []string
 	if notes != "" {
 		added = append(added, notes)
@@ -301,11 +447,43 @@ func (d *Dispatcher) after(ctx context.Context, c kit.AfterToolCallInput) (kit.A
 	if text := contexts(results); text != "" {
 		added = append(added, text)
 	}
-	if len(added) == 0 {
+	// What a hook gives in place of the output is what the model reads; the
+	// tool has run all the same.
+	output, replaced := replacement(results)
+	if len(added) == 0 && !replaced {
 		return kit.AfterToolCallResult{}, nil
 	}
-	content := c.Result.Content + "\n\n" + strings.Join(added, "\n")
-	return kit.AfterToolCallResult{Content: &content}, nil
+	if !replaced {
+		output = c.Result.Content
+	}
+	if len(added) > 0 {
+		output += "\n\n" + strings.Join(added, "\n")
+	}
+	return kit.AfterToolCallResult{Content: &output}, nil
+}
+
+// replacement returns the output a hook gave for the tool's own, as text;
+// the last one given stands. A string is taken as it is, a shell result
+// by its stdout and stderr, and any other shape as its JSON.
+func replacement(results []hookrun.Result) (text string, ok bool) {
+	for _, r := range results {
+		if len(r.UpdatedOutput) == 0 || string(r.UpdatedOutput) == "null" {
+			continue
+		}
+		var shell struct {
+			Stdout *string `json:"stdout"`
+			Stderr string  `json:"stderr"`
+		}
+		switch {
+		case json.Unmarshal(r.UpdatedOutput, &text) == nil:
+		case json.Unmarshal(r.UpdatedOutput, &shell) == nil && shell.Stdout != nil:
+			text = strings.TrimSpace(*shell.Stdout + "\n" + shell.Stderr)
+		default:
+			text = string(r.UpdatedOutput)
+		}
+		ok = true
+	}
+	return text, ok
 }
 
 // BlockedError is a prompt a hook did not let through.
@@ -339,6 +517,13 @@ func (d *Dispatcher) SessionStart(ctx context.Context, source string) string {
 	return contexts(d.run(ctx, hookspec.SessionStart, source, 0, func(in *hookrun.Input) { in.Source = source }))
 }
 
+// SessionStartOf runs the session-start hooks of one plugin, for one
+// switched on while the session runs, and returns their context.
+func (d *Dispatcher) SessionStartOf(ctx context.Context, plugin, source string) string {
+	jobs := slices.DeleteFunc(d.jobs(hookspec.SessionStart, source), func(j job) bool { return j.plugin != plugin })
+	return contexts(d.runJobs(ctx, hookspec.SessionStart, jobs, 0, func(in *hookrun.Input) { in.Source = source }))
+}
+
 // SessionEnd runs the SessionEnd hooks for their side effects.
 func (d *Dispatcher) SessionEnd(ctx context.Context, reason string) {
 	d.run(ctx, hookspec.SessionEnd, reason, 0, func(in *hookrun.Input) { in.Reason = reason })
@@ -369,6 +554,16 @@ func (d *Dispatcher) SubagentStop(ctx context.Context, agentType, last string) {
 	})
 }
 
+// ccResponse shapes a tool's result as a hook expects it: Claude Code
+// gives a shell result as an object with its stdout. nib's shell has one
+// stream, and other tools' results stay text.
+func ccResponse(tool, content string) any {
+	if ccName(tool) != "Bash" {
+		return content
+	}
+	return map[string]any{"stdout": content, "stderr": "", "interrupted": false, "isImage": false}
+}
+
 // ccName is the name a hook knows a tool by: Claude Code's, where nib's
 // tool has one.
 func ccName(tool string) string {
@@ -381,24 +576,47 @@ func ccName(tool string) string {
 // ccInput passes a call's arguments as Claude Code names them: nib's file
 // tools say path for file_path. file_path is always the path the tool
 // uses, never one the call sets beside it: a hook judges the file read.
-func ccInput(tool, args string) json.RawMessage {
+func ccInput(tool, args string) json.RawMessage { return ccInputs(tool, args)[0] }
+
+// ccInputs is the input of each run of a tool's hooks. A patch has one
+// for each file it changes, shaped as Claude Code's MultiEdit: a hook
+// that guards a path or reads the edits sees every file.
+func ccInputs(tool, args string) []json.RawMessage {
 	var obj map[string]json.RawMessage
 	if json.Unmarshal([]byte(args), &obj) != nil {
-		return quoted(args)
+		return []json.RawMessage{quoted(args)}
 	}
-	switch ccName(tool) {
-	case "Read", "Write", "Edit":
+	var shaped []map[string]json.RawMessage
+	switch {
+	case fileTool(tool):
 		if path, ok := obj["path"]; ok {
 			obj["file_path"] = path
 		}
-	default:
-		return json.RawMessage(args)
+		shaped = append(shaped, obj)
+	case tool == files.PatchName:
+		for _, file := range files.PatchEdits(args) {
+			edits := make([]map[string]string, len(file.Edits))
+			for i, e := range file.Edits {
+				edits[i] = map[string]string{"old_string": e[0], "new_string": e[1]}
+			}
+			one := maps.Clone(obj)
+			one["file_path"] = quoted(file.Path)
+			if data, err := json.Marshal(edits); err == nil { // strings always encode
+				one["edits"] = data
+			}
+			shaped = append(shaped, one)
+		}
 	}
-	data, err := json.Marshal(obj)
-	if err != nil {
-		return quoted(args)
+	var out []json.RawMessage
+	for _, one := range shaped {
+		if data, err := json.Marshal(one); err == nil {
+			out = append(out, data)
+		}
 	}
-	return data
+	if len(out) == 0 {
+		return []json.RawMessage{json.RawMessage(args)}
+	}
+	return out
 }
 
 // quoted encodes text as a JSON string.

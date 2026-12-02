@@ -4,6 +4,7 @@
 package permission
 
 import (
+	"cmp"
 	"context"
 	"maps"
 	"strings"
@@ -59,6 +60,10 @@ type Policy func(args string) Check
 
 // Unasked is the policy for a tool that only reads.
 func Unasked(string) Check { return Check{Skip: true} }
+
+// Asked is the policy for a tool nothing is known about: the person is
+// shown its arguments. A tool with no policy gets it.
+func Asked(args string) Check { return Check{Detail: preview(args)} }
 
 // Request is one call the person is asked about.
 type Request struct {
@@ -162,10 +167,29 @@ func (g *Gate) Ask(ctx context.Context, r Request) (decision Decision, asked boo
 	if asker == nil {
 		return Deny, false, nil
 	}
+	// Shown as the gate's own question would be: the tool's reading of the
+	// arguments, its warning and what the call would change.
+	g.mu.Lock()
+	policy := g.policies[r.Tool]
+	g.mu.Unlock()
+	if policy != nil {
+		check := policy(r.Args)
+		r.Detail = cmp.Or(r.Detail, check.Detail)
+		if check.Reason != "" {
+			r.Reason = strings.TrimPrefix(r.Reason+"; "+check.Reason, "; ")
+		}
+		if check.Preview != nil && r.Preview == "" {
+			r.Preview = check.Preview()
+		}
+	}
 	if r.Detail == "" {
 		r.Detail = preview(r.Args)
 	}
 	decision, err = asker(ctx, r)
+	// A yes covers this call as asked about, for [Gate.Approved].
+	if err == nil && decision != Deny && r.CallID != "" {
+		g.allow(kit.BeforeToolCallInput{CallID: r.CallID, Name: r.Tool, Args: r.Args})
+	}
 	return decision, true, err
 }
 
@@ -207,10 +231,10 @@ func (g *Gate) before(ctx context.Context, c kit.BeforeToolCallInput) (kit.Befor
 	policy := g.policies[c.Name]
 	g.mu.Unlock()
 	// A tool nobody described may do anything, so it is asked about.
-	check := Check{Detail: preview(c.Args)}
-	if policy != nil {
-		check = policy(c.Args)
+	if policy == nil {
+		policy = Asked
 	}
+	check := policy(c.Args)
 	key := c.Name + "\x00" + check.Scope
 	g.s.mu.Lock()
 	known := g.s.always[key]

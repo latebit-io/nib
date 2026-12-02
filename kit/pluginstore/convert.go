@@ -1,6 +1,7 @@
 package pluginstore
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"github.com/latebit-io/nib/kit/agentdef"
 	"github.com/latebit-io/nib/kit/frontmatter"
 	"github.com/latebit-io/nib/kit/hookspec"
+	"github.com/latebit-io/nib/kit/lsp"
 	"github.com/latebit-io/nib/kit/toolperm"
 	"gopkg.in/yaml.v3"
 )
@@ -35,6 +37,10 @@ type ConvertReport struct {
 	Hooks []string
 	// MCPServers are the converted MCP server names.
 	MCPServers []string
+	// LSPServers are the converted language server names.
+	LSPServers []string
+	// OutputStyles are the converted output style names.
+	OutputStyles []string
 	// Unsupported lists components/fields not yet honored.
 	Unsupported []Unsupported
 }
@@ -70,111 +76,110 @@ func Convert(src, dst string, m Manifest, vars Vars) (ConvertReport, error) {
 	if err := os.MkdirAll(dst, 0o755); err != nil {
 		return report, fmt.Errorf("pluginstore: create converted dir: %w", err)
 	}
-	if err := convertMCP(src, dst, vars, &report); err != nil {
-		return report, err
-	}
-	if err := convertCommands(src, dst, m.Name, vars, &report); err != nil {
-		return report, err
-	}
-	if err := convertSkills(src, dst, m.Name, vars, &report); err != nil {
-		return report, err
-	}
-	if err := convertAgents(src, dst, m.Name, vars, &report); err != nil {
-		return report, err
-	}
 	declared, err := manifestComponents(src)
 	if err != nil {
+		return report, err
+	}
+	if err := convertMCP(src, dst, declared["mcpServers"], vars, &report); err != nil {
+		return report, err
+	}
+	if err := convertCommands(src, dst, m.Name, declared["commands"], vars, &report); err != nil {
+		return report, err
+	}
+	if err := convertSkills(src, dst, m.Name, declared["skills"], vars, &report); err != nil {
+		return report, err
+	}
+	if err := convertAgents(src, dst, m.Name, declared["agents"], vars, &report); err != nil {
 		return report, err
 	}
 	if err := convertHooks(src, dst, declared["hooks"], vars, &report); err != nil {
 		return report, err
 	}
-	// Only hooks are read from the manifest: the rest is said, not dropped.
-	for _, key := range []string{"mcpServers", "commands", "skills", "agents", "outputStyles", "lspServers"} {
-		if _, ok := declared[key]; ok {
-			report.add("manifest", key, "declared in the manifest; only its default location is read")
-		}
+	if err := convertLSP(src, dst, declared["lspServers"], vars, &report); err != nil {
+		return report, err
+	}
+	if err := convertStyles(src, dst, m.Name, declared["outputStyles"], vars, &report); err != nil {
+		return report, err
 	}
 	slices.Sort(report.Commands)
 	slices.Sort(report.Skills)
 	slices.Sort(report.Agents)
 	slices.Sort(report.Hooks)
 	slices.Sort(report.MCPServers)
+	slices.Sort(report.LSPServers)
+	slices.Sort(report.OutputStyles)
 	return report, nil
 }
 
 // --- MCP ---
 
-type mcpFileIn struct {
-	Servers map[string]json.RawMessage `json:"mcpServers"`
-}
-
-type mcpServerIn struct {
-	Type    string            `json:"type"`
-	Command string            `json:"command"`
-	Args    []string          `json:"args"`
-	Env     map[string]string `json:"env"`
-	Cwd     string            `json:"cwd"`
-}
-
-type mcpServerOut struct {
-	Command string            `json:"command"`
+// mcpServer is one server definition, as a plugin writes it and as nib's
+// MCP config reads it. OAuth is passed through as written.
+type mcpServer struct {
+	Type    string            `json:"type,omitempty"`
+	Command string            `json:"command,omitempty"`
 	Args    []string          `json:"args,omitempty"`
 	Env     map[string]string `json:"env,omitempty"`
+	URL     string            `json:"url,omitempty"`
+	Headers map[string]string `json:"headers,omitempty"`
+	OAuth   json.RawMessage   `json:"oauth,omitempty"`
+	// Cwd is read to be reported: nib starts a server in the project.
+	Cwd string `json:"cwd,omitempty"`
 }
 
 type mcpFileOut struct {
-	Servers map[string]mcpServerOut `json:"mcpServers"`
+	Servers map[string]mcpServer `json:"mcpServers"`
 }
 
-// convertMCP reads <src>/.mcp.json, freezes import-time variables, drops
-// non-stdio transports (with a report note), and writes the nib-shaped
-// <dst>/.mcp.json.
-func convertMCP(src, dst string, vars Vars, report *ConvertReport) error {
-	path := filepath.Join(src, ".mcp.json")
-	data, err := os.ReadFile(path)
+// convertMCP merges the plugin's server definitions (.mcp.json, then the
+// manifest's, a later name replacing an earlier), freezes import-time
+// variables and writes <dst>/.mcp.json for nib's own MCP config to read.
+func convertMCP(src, dst string, declared json.RawMessage, vars Vars, report *ConvertReport) error {
+	sources, err := configSources(src, "mcp", ".mcp.json", declared, report)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return fmt.Errorf("pluginstore: read %s: %w", path, err)
+		return err
 	}
-	var in mcpFileIn
-	if err := json.Unmarshal(data, &in); err != nil {
-		return fmt.Errorf("pluginstore: parse %s: %w", path, err)
+	merged := map[string]json.RawMessage{}
+	for _, source := range sources {
+		var servers map[string]json.RawMessage
+		if err := json.Unmarshal(source.data, &servers); err != nil {
+			return fmt.Errorf("pluginstore: parse %s: %w", source.name, err)
+		}
+		// A file may hold the servers under "mcpServers" or by themselves.
+		if wrapped, ok := servers["mcpServers"]; ok && !source.inline {
+			servers = nil
+			if err := json.Unmarshal(wrapped, &servers); err != nil {
+				return fmt.Errorf("pluginstore: parse %s: %w", source.name, err)
+			}
+		}
+		maps.Copy(merged, servers)
 	}
 
-	out := mcpFileOut{Servers: map[string]mcpServerOut{}}
-	for name, raw := range in.Servers {
-		var s mcpServerIn
+	out := mcpFileOut{Servers: map[string]mcpServer{}}
+	for name, raw := range merged {
+		var s mcpServer
 		if err := json.Unmarshal(raw, &s); err != nil {
 			return fmt.Errorf("pluginstore: parse mcp server %q: %w", name, err)
 		}
-		if t := strings.ToLower(s.Type); t != "" && t != "stdio" {
-			report.add("mcp-transport", name, fmt.Sprintf("%q transport unsupported (stdio only; M5)", s.Type))
+		if strings.EqualFold(s.Type, "sse") {
+			report.add("mcp-transport", name, "the HTTP+SSE transport is not supported")
 			continue
 		}
 		if s.Cwd != "" {
-			report.add("mcp-cwd", name, "cwd field ignored (M5)")
+			report.add("mcp-cwd", name, "cwd field ignored")
+			s.Cwd = ""
 		}
-		cmd, un := expandVars(s.Command, vars)
-		noteVars(report, un)
-		args := make([]string, len(s.Args))
-		for i, a := range s.Args {
-			ea, u := expandVars(a, vars)
-			noteVars(report, u)
-			args[i] = ea
+		expand := func(v string) string { return report.expand(v, vars) }
+		s.Command, s.URL = expand(s.Command), expand(s.URL)
+		for i, arg := range s.Args {
+			s.Args[i] = expand(arg)
 		}
-		var env map[string]string
-		if len(s.Env) > 0 {
-			env = make(map[string]string, len(s.Env))
-			for k, v := range s.Env {
-				ev, u := expandVars(v, vars)
-				noteVars(report, u)
-				env[k] = ev
+		for _, values := range []map[string]string{s.Env, s.Headers} {
+			for k, v := range values {
+				values[k] = expand(v)
 			}
 		}
-		out.Servers[name] = mcpServerOut{Command: cmd, Args: args, Env: env}
+		out.Servers[name] = s
 		report.MCPServers = append(report.MCPServers, name)
 	}
 	if len(out.Servers) == 0 {
@@ -186,6 +191,126 @@ func convertMCP(src, dst string, vars Vars, report *ConvertReport) error {
 	}
 	if err := os.WriteFile(filepath.Join(dst, ".mcp.json"), body, 0o644); err != nil {
 		return fmt.Errorf("pluginstore: write converted mcp: %w", err)
+	}
+	return nil
+}
+
+// --- output styles ---
+
+// StyleMeta is the frontmatter of a converted output style.
+type StyleMeta struct {
+	// Name is the style's name, with its plugin's before it.
+	Name string `yaml:"name"`
+	// Description says what the style does to answers.
+	Description string `yaml:"description,omitempty"`
+	// Forced asks for the style whenever the plugin is on (Claude Code's
+	// force-for-plugin). A host honours it only for a trusted plugin.
+	Forced bool `yaml:"forced,omitempty"`
+}
+
+// convertStyles copies the plugin's output styles (output-styles/, or
+// the paths its manifest declares in its stead) to <dst>/output-styles,
+// each named for the plugin.
+func convertStyles(src, dst, pluginName string, declared json.RawMessage, vars Vars, report *ConvertReport) error {
+	files, err := markdownFiles(componentPaths(src, "output-styles", declared, false, report))
+	if err != nil {
+		return err
+	}
+	seen := map[string]bool{}
+	for _, md := range files {
+		file := filepath.Base(md.path)
+		data, err := os.ReadFile(md.path)
+		if err != nil {
+			return fmt.Errorf("pluginstore: read output style %s: %w", file, err)
+		}
+		fm := map[string]any{}
+		body, err := frontmatter.Split(data, &fm)
+		if err != nil {
+			report.add("output-style", file, "malformed frontmatter; skipped")
+			continue
+		}
+		name := namespacedName(pluginName, cmp.Or(stringField(fm, "name"), strings.TrimSuffix(file, ".md")))
+		if name == "" || seen[name] || strings.TrimSpace(body) == "" {
+			report.add("output-style", file, "no usable name or no instructions, or the name is taken; skipped")
+			continue
+		}
+		seen[name] = true
+		forced, _ := fm["force-for-plugin"].(bool) // absent or not a boolean: not forced
+		text := report.expand(body, vars)
+		meta := StyleMeta{Name: name, Description: stringField(fm, "description"), Forced: forced}
+		if err := writeMarkdown(filepath.Join(dst, "output-styles", name+".md"), meta, text); err != nil {
+			return err
+		}
+		report.OutputStyles = append(report.OutputStyles, name)
+	}
+	return nil
+}
+
+// --- language servers ---
+
+// convertLSP merges the plugin's language servers (.lsp.json, then the
+// manifest's) and writes them as <dst>/.lsp.json, one entry for each
+// language a server serves. Options nib's client has not are reported.
+func convertLSP(src, dst string, declared json.RawMessage, vars Vars, report *ConvertReport) error {
+	sources, err := configSources(src, "lsp", ".lsp.json", declared, report)
+	if err != nil {
+		return err
+	}
+	type server struct {
+		Command   string            `json:"command"`
+		Args      []string          `json:"args"`
+		Languages map[string]string `json:"extensionToLanguage"`
+		Env       map[string]string `json:"env"`
+		Init      json.RawMessage   `json:"initializationOptions"`
+		Settings  json.RawMessage   `json:"settings"`
+	}
+	merged := map[string]server{}
+	for _, source := range sources {
+		var servers map[string]server
+		if err := json.Unmarshal(source.data, &servers); err != nil {
+			report.add("lsp", source.name, "malformed; skipped: "+err.Error())
+			continue
+		}
+		maps.Copy(merged, servers)
+	}
+	out := map[string]lsp.Server{}
+	for _, name := range slices.Sorted(maps.Keys(merged)) {
+		s := merged[name]
+		if s.Command == "" || len(s.Languages) == 0 {
+			report.add("lsp", name, "needs a command and an extensionToLanguage; skipped")
+			continue
+		}
+		if len(s.Env) > 0 || len(s.Init) > 0 || len(s.Settings) > 0 {
+			report.add("lsp-options", name, "env, initializationOptions and settings are not passed to the server")
+		}
+		command := report.expand(s.Command, vars)
+		args := make([]string, len(s.Args))
+		for i, arg := range s.Args {
+			args[i] = report.expand(arg, vars)
+		}
+		for _, ext := range slices.Sorted(maps.Keys(s.Languages)) {
+			lang := s.Languages[ext]
+			entry := out[lang]
+			// One language from two servers: the first by name keeps it.
+			if entry.Command != "" && (entry.Command != command || !slices.Equal(entry.Args, args)) {
+				report.add("lsp", name, fmt.Sprintf("language %s is already served; %s left out", lang, ext))
+				continue
+			}
+			entry.Command, entry.Args = command, args
+			entry.Extensions = append(entry.Extensions, ext)
+			out[lang] = entry
+		}
+		report.LSPServers = append(report.LSPServers, name)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	body, err := json.MarshalIndent(map[string]any{"servers": out}, "", "  ")
+	if err != nil {
+		return fmt.Errorf("pluginstore: marshal lsp: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(dst, ".lsp.json"), body, 0o644); err != nil {
+		return fmt.Errorf("pluginstore: write converted lsp: %w", err)
 	}
 	return nil
 }
@@ -206,49 +331,46 @@ type nibCommandMeta struct {
 // under <dst>/commands/, namespacing each command name with the plugin
 // name. CC and nib share the $ARGUMENTS/$1 substitution syntax, so only
 // the frontmatter is rewritten; import-time vars in the body are frozen.
-func convertCommands(src, dst, pluginName string, vars Vars, report *ConvertReport) error {
-	dir := filepath.Join(src, "commands")
-	entries, err := os.ReadDir(dir)
+func convertCommands(src, dst, pluginName string, declared json.RawMessage, vars Vars, report *ConvertReport) error {
+	inputs, err := commandInputs(src, declared, report)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return fmt.Errorf("pluginstore: read commands dir: %w", err)
+		return err
 	}
 	outDir := filepath.Join(dst, "commands")
 	seen := map[string]string{} // namespaced name → source filename
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".md") {
-			continue
-		}
-		data, err := os.ReadFile(filepath.Join(dir, e.Name()))
-		if err != nil {
-			return fmt.Errorf("pluginstore: read command %s: %w", e.Name(), err)
-		}
+	for _, in := range inputs {
+		file := in.label
 		fm := map[string]any{}
-		body, err := frontmatter.Split(data, &fm)
+		body, err := frontmatter.Split(in.data, &fm)
 		if err != nil {
-			report.add("command", e.Name(), "malformed frontmatter; skipped")
+			report.add("command", file, "malformed frontmatter; skipped")
 			continue
 		}
-		base := strings.TrimSuffix(e.Name(), ".md")
-		if n, ok := fm["name"].(string); ok && n != "" {
-			base = n
+		// What a manifest's entry sets stands over the file's own.
+		if in.description != "" {
+			fm["description"] = in.description
+		}
+		if in.allowed != nil {
+			fm["allowed-tools"] = in.allowed
+		}
+		base := in.base
+		if n, ok := fm["name"].(string); ok && n != "" && !in.named {
+			base = in.within + n
 		}
 		name := namespacedName(pluginName, base)
 		if name == "" {
-			report.add("command", e.Name(), "could not derive a valid name; skipped")
+			report.add("command", file, "could not derive a valid name; skipped")
 			continue
 		}
 		if prev, dup := seen[name]; dup {
-			report.add("command", e.Name(), fmt.Sprintf("name %q collides with %s after sanitization; skipped", name, prev))
+			report.add("command", file, fmt.Sprintf("name %q collides with %s after sanitization; skipped", name, prev))
 			continue
 		}
-		seen[name] = e.Name()
+		seen[name] = file
 
 		allow, deny, gErr := parseGrants(fm)
 		if gErr != nil {
-			report.add("command", e.Name(), "malformed tool grant; skipped: "+gErr.Error())
+			report.add("command", file, "malformed tool grant; skipped: "+gErr.Error())
 			continue
 		}
 		if toolperm.AnyShell(allow) {
@@ -272,6 +394,73 @@ func convertCommands(src, dst, pluginName string, vars Vars, report *ConvertRepo
 	return nil
 }
 
+// commandInput is one command before conversion: its markdown, the name
+// it gets after the plugin's, and what a manifest's entry sets for it.
+type commandInput struct {
+	label  string // what the report calls it
+	base   string
+	within string // the directory part of base, kept when the file names itself
+	named  bool   // the manifest named it: the file's own name does not count
+	data   []byte
+
+	description string
+	allowed     []any // nil when the entry sets none
+}
+
+// commandInputs returns a plugin's commands: the .md files of commands/
+// or of the paths its manifest declares, or, when the manifest declares a
+// map, one for each entry, from the file it sources or its own content.
+func commandInputs(src string, declared json.RawMessage, report *ConvertReport) ([]commandInput, error) {
+	var entries map[string]struct {
+		Source       string `json:"source"`
+		Content      string `json:"content"`
+		Description  string `json:"description"`
+		AllowedTools []any  `json:"allowedTools"`
+	}
+	if len(declared) == 0 || json.Unmarshal(declared, &entries) != nil {
+		files, err := markdownFiles(componentPaths(src, "commands", declared, false, report))
+		if err != nil {
+			return nil, err
+		}
+		inputs := make([]commandInput, 0, len(files))
+		for _, md := range files {
+			data, err := os.ReadFile(md.path)
+			if err != nil {
+				return nil, fmt.Errorf("pluginstore: read command %s: %w", filepath.Base(md.path), err)
+			}
+			file := filepath.Base(md.path)
+			inputs = append(inputs, commandInput{
+				label: file, base: md.within + strings.TrimSuffix(file, ".md"), within: md.within, data: data,
+			})
+		}
+		return inputs, nil
+	}
+	var inputs []commandInput
+	for _, key := range slices.Sorted(maps.Keys(entries)) {
+		entry := entries[key]
+		in := commandInput{label: key, base: key, named: true, description: entry.Description, allowed: entry.AllowedTools}
+		switch {
+		case (entry.Source == "") == (entry.Content == ""):
+			report.add("command", key, "needs a source or a content, and not both; skipped")
+			continue
+		case entry.Content != "":
+			in.data = []byte(entry.Content)
+		default:
+			full := pluginPath(src, "command", entry.Source, report)
+			if full == "" {
+				continue
+			}
+			data, err := os.ReadFile(full)
+			if err != nil {
+				return nil, fmt.Errorf("pluginstore: read command %s: %w", key, err)
+			}
+			in.data = data
+		}
+		inputs = append(inputs, in)
+	}
+	return inputs, nil
+}
+
 // --- skills ---
 
 type nibSkillMeta struct {
@@ -288,53 +477,50 @@ type nibSkillMeta struct {
 // included) with a namespaced, var-frozen SKILL.md; shell-bearing skills
 // keep their grants and are noted in the report because the loader
 // refuses them until the plugin is trusted.
-func convertSkills(src, dst, pluginName string, vars Vars, report *ConvertReport) error {
-	dir := filepath.Join(src, "skills")
-	entries, err := os.ReadDir(dir)
+func convertSkills(src, dst, pluginName string, declared json.RawMessage, vars Vars, report *ConvertReport) error {
+	dirs, err := skillDirs(componentPaths(src, "skills", declared, true, report))
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return fmt.Errorf("pluginstore: read skills dir: %w", err)
+		return err
 	}
 	seen := map[string]string{} // namespaced name → source skill dir
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
+	for _, skillSrc := range dirs {
+		// A skill at the plugin's root is named for the plugin.
+		file := filepath.Base(skillSrc)
+		if skillSrc == src {
+			file = pluginName
 		}
-		skillSrc := filepath.Join(dir, e.Name())
 		mdPath := filepath.Join(skillSrc, "SKILL.md")
 		data, err := os.ReadFile(mdPath)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				continue // not a skill dir
 			}
-			return fmt.Errorf("pluginstore: read skill %s: %w", e.Name(), err)
+			return fmt.Errorf("pluginstore: read skill %s: %w", file, err)
 		}
 		fm := map[string]any{}
 		body, err := frontmatter.Split(data, &fm)
 		if err != nil {
-			report.add("skill", e.Name(), "malformed frontmatter; skipped")
+			report.add("skill", file, "malformed frontmatter; skipped")
 			continue
 		}
-		base := e.Name()
+		base := file
 		if n, ok := fm["name"].(string); ok && n != "" {
 			base = n
 		}
 		name := namespacedName(pluginName, base)
 		if name == "" {
-			report.add("skill", e.Name(), "could not derive a valid name; skipped")
+			report.add("skill", file, "could not derive a valid name; skipped")
 			continue
 		}
 		if prev, dup := seen[name]; dup {
-			report.add("skill", e.Name(), fmt.Sprintf("name %q collides with %s after sanitization; skipped", name, prev))
+			report.add("skill", file, fmt.Sprintf("name %q collides with %s after sanitization; skipped", name, prev))
 			continue
 		}
-		seen[name] = e.Name()
+		seen[name] = file
 
 		allow, deny, gErr := parseGrants(fm)
 		if gErr != nil {
-			report.add("skill", e.Name(), "malformed tool grant; skipped: "+gErr.Error())
+			report.add("skill", file, "malformed tool grant; skipped: "+gErr.Error())
 			continue
 		}
 		// Normalize + validate `context` so the converted SKILL.md always
@@ -342,7 +528,7 @@ func convertSkills(src, dst, pluginName string, vars Vars, report *ConvertReport
 		// value would convert "successfully" then fail every later load.
 		ctxMode := strings.ToLower(strings.TrimSpace(stringField(fm, "context")))
 		if ctxMode != "" && ctxMode != "fork" {
-			report.add("skill", e.Name(), fmt.Sprintf("invalid context %q; skipped", ctxMode))
+			report.add("skill", file, fmt.Sprintf("invalid context %q; skipped", ctxMode))
 			continue
 		}
 		// `agent:` references are not yet supported and the loader rejects
@@ -397,35 +583,29 @@ type nibAgentMeta struct {
 // lands, but converting them now means a re-sync lights them up rather
 // than requiring a re-import. A malformed definition is reported and
 // skipped, not silently dropped.
-func convertAgents(src, dst, pluginName string, vars Vars, report *ConvertReport) error {
-	dir := filepath.Join(src, "agents")
-	entries, err := os.ReadDir(dir)
+func convertAgents(src, dst, pluginName string, declared json.RawMessage, vars Vars, report *ConvertReport) error {
+	files, err := markdownFiles(componentPaths(src, "agents", declared, false, report))
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return fmt.Errorf("pluginstore: read agents dir: %w", err)
+		return err
 	}
 	seen := map[string]string{} // namespaced name → source filename
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".md") {
-			continue
-		}
-		def, perr := agentdef.Parse(filepath.Join(dir, e.Name()), agentdef.SourcePlugin)
+	for _, md := range files {
+		path, file := md.path, filepath.Base(md.path)
+		def, perr := agentdef.Parse(path, agentdef.SourcePlugin)
 		if perr != nil {
-			report.add("agent", e.Name(), "malformed agent definition; skipped: "+perr.Error())
+			report.add("agent", file, "malformed agent definition; skipped: "+perr.Error())
 			continue
 		}
-		name := namespacedName(pluginName, def.Name)
+		name := namespacedName(pluginName, md.within+def.Name)
 		if name == "" {
-			report.add("agent", e.Name(), "could not derive a valid name; skipped")
+			report.add("agent", file, "could not derive a valid name; skipped")
 			continue
 		}
 		if prev, dup := seen[name]; dup {
-			report.add("agent", e.Name(), fmt.Sprintf("name %q collides with %s after sanitization; skipped", name, prev))
+			report.add("agent", file, fmt.Sprintf("name %q collides with %s after sanitization; skipped", name, prev))
 			continue
 		}
-		seen[name] = e.Name()
+		seen[name] = file
 		prompt, un := expandVars(def.SystemPrompt, vars)
 		noteVars(report, un)
 		meta := nibAgentMeta{
@@ -451,17 +631,25 @@ func convertAgents(src, dst, pluginName string, vars Vars, report *ConvertReport
 	return nil
 }
 
-// convertHooks merges the plugin's hook configs ([hookSources]), freezes
+// convertHooks merges the plugin's hook configs ([configSources]), freezes
 // import-time vars and writes the managed copy to <dst>/hooks/hooks.json.
 // What cannot be used is reported, never dropped without a word.
 func convertHooks(src, dst string, declared json.RawMessage, vars Vars, report *ConvertReport) error {
-	sources, err := hookSources(src, declared, report)
+	sources, err := configSources(src, "hooks", "hooks/hooks.json", declared, report)
 	if err != nil {
 		return err
 	}
 	cfg := hookspec.Config{Hooks: map[hookspec.Event][]hookspec.Group{}}
 	for _, s := range sources {
-		one, perr := hookspec.Parse(s.data)
+		data := s.data
+		// In the manifest the events stand by themselves; a file wraps them.
+		var events map[string]json.RawMessage
+		if s.inline && json.Unmarshal(data, &events) == nil {
+			if _, wrapped := events["hooks"]; !wrapped {
+				data = append(append([]byte(`{"hooks":`), data...), '}')
+			}
+		}
+		one, perr := hookspec.Parse(data)
 		if perr != nil {
 			report.add("hooks", s.name, "malformed; skipped: "+perr.Error())
 			continue
@@ -518,71 +706,11 @@ func convertHooks(src, dst string, declared json.RawMessage, vars Vars, report *
 	return nil
 }
 
-// hookSource is one hook config of a plugin, as hooks-file JSON.
-type hookSource struct {
-	name string
-	data []byte
-}
-
-// hookSources returns the configs Claude Code reads for a plugin: its
-// hooks/hooks.json, and declared, the manifest's "hooks": the events
-// themselves, or the path (or paths) of further files inside the plugin.
-func hookSources(src string, declared json.RawMessage, report *ConvertReport) ([]hookSource, error) {
-	paths := []string{"hooks/hooks.json"} // read when it is there
-	var out []hookSource
-	var one string
-	var more []string
-	var inline map[string]json.RawMessage
-	switch {
-	case len(declared) == 0:
-	case json.Unmarshal(declared, &one) == nil:
-		paths = append(paths, one)
-	case json.Unmarshal(declared, &more) == nil:
-		paths = append(paths, more...)
-	case json.Unmarshal(declared, &inline) == nil:
-		data := []byte(declared)
-		// The events themselves, unless already under "hooks" as in a file.
-		if _, wrapped := inline["hooks"]; !wrapped {
-			data = append(append([]byte(`{"hooks":`), declared...), '}')
-		}
-		out = append(out, hookSource{name: manifestRelPath, data: data})
-	default:
-		report.add("hooks", manifestRelPath, "the manifest's hooks are neither events nor paths; skipped")
-	}
-	for i, p := range paths {
-		rel := filepath.Clean(filepath.FromSlash(p))
-		paths[i] = rel
-		if slices.Contains(paths[:i], rel) {
-			continue
-		}
-		full := filepath.Join(src, rel)
-		if rel == "." || !filepath.IsLocal(rel) || !withinDir(src, full) {
-			report.add("hooks", filepath.ToSlash(rel), "not a file inside the plugin; skipped")
-			continue
-		}
-		if info, err := os.Stat(full); err == nil && info.IsDir() {
-			report.add("hooks", filepath.ToSlash(rel), "a directory, not a hooks file; skipped")
-			continue
-		}
-		data, err := os.ReadFile(full)
-		switch {
-		case errors.Is(err, os.ErrNotExist) && i > 0:
-			report.add("hooks", filepath.ToSlash(rel), "named by the manifest but missing; skipped")
-		case errors.Is(err, os.ErrNotExist):
-		case err != nil:
-			return nil, fmt.Errorf("pluginstore: read hooks: %w", err)
-		default:
-			out = append(out, hookSource{name: filepath.ToSlash(rel), data: data})
-		}
-	}
-	return out, nil
-}
-
 // manifestComponents returns what the plugin's manifest declares, by
 // key. None for a plugin without a manifest, or with one that does not
 // parse: the installer reports that.
 func manifestComponents(src string) (map[string]json.RawMessage, error) {
-	data, err := os.ReadFile(filepath.Join(src, filepath.FromSlash(manifestRelPath)))
+	data, err := os.ReadFile(manifestFile(src, manifestName))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -682,6 +810,13 @@ func stringField(fm map[string]any, key string) string {
 }
 
 // noteVars records unresolved runtime variables once each.
+// expand fills the variables of s that are known now and notes the rest.
+func (r *ConvertReport) expand(s string, vars Vars) string {
+	out, unresolved := expandVars(s, vars)
+	noteVars(r, unresolved)
+	return out
+}
+
 func noteVars(report *ConvertReport, names []string) {
 	for _, n := range names {
 		already := slices.ContainsFunc(report.Unsupported, func(u Unsupported) bool {

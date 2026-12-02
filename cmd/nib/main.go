@@ -359,7 +359,7 @@ func credentialHint(r *llmconfig.Resolved, root string) string {
 	}
 	cfgPath := llmconfig.GlobalConfigPath()
 	if cfgPath == "" {
-		cfgPath = "<user-config-dir>/" + brand.ConfigDirName + "/llm.json"
+		cfgPath = "~/." + brand.Name + "/llm.json"
 	}
 	if r != nil && r.APIKeyEnv != "" {
 		return fmt.Sprintf("set %s or configure %s", r.APIKeyEnv, cfgPath)

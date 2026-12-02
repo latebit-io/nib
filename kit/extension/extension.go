@@ -41,6 +41,9 @@ type Env struct {
 	// Editor, when set, has the project's files open: file tools read
 	// and write text through it. Nil means the disk.
 	Editor editor.Files
+	// ServerLists are files of language servers that trusted plugins
+	// bring, in the code extension's format; the person's own list wins.
+	ServerLists []string
 }
 
 // Factory builds an extension for one session.

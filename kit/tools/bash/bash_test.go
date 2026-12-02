@@ -263,12 +263,12 @@ func TestTool_SatisfiesContract(t *testing.T) {
 	contracttest.Tool(t, func() kit.Tool { return New(t.TempDir()) })
 }
 
-// TestTool_ProjectDirInEnv: a shell line written for Claude Code finds
-// the project where it looks for it.
+// TestTool_ProjectDirInEnv: a plugin's shell line finds the project
+// under nib's name for it, and a program it runs under Claude Code's.
 func TestTool_ProjectDirInEnv(t *testing.T) {
 	dir := t.TempDir()
-	result := New(dir).Execute(context.Background(), bashCall(`echo "at:$CLAUDE_PROJECT_DIR"`))
-	if !strings.Contains(result.Content, "at:"+dir) {
+	result := New(dir).Execute(context.Background(), bashCall(`echo "at:$NIB_PROJECT_DIR:$CLAUDE_PROJECT_DIR"`))
+	if !strings.Contains(result.Content, "at:"+dir+":"+dir) {
 		t.Errorf("output = %q; want the project directory %s", result.Content, dir)
 	}
 }

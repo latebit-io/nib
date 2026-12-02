@@ -7,8 +7,8 @@ go 1.27
 // release.yml tags ai, agent, kit together; bump both when kit needs more.
 require (
 	github.com/a2aproject/a2a-go/v2 v2.9.0
-	github.com/latebit-io/nib/agent v0.13.0
-	github.com/latebit-io/nib/ai v0.18.0
+	github.com/latebit-io/nib/agent v0.23.0
+	github.com/latebit-io/nib/ai v0.23.0
 	github.com/modelcontextprotocol/go-sdk v1.8.0
 	golang.org/x/mod v0.41.0
 	golang.org/x/oauth2 v0.35.0

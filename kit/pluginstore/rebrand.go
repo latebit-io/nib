@@ -205,16 +205,18 @@ func rebrandText(s string, mode renameMode) (string, int) {
 	return out.String(), n
 }
 
-// startsCommand reports whether a word after before is where a shell
-// reads a command: first on its line, or after a prompt, a pipe, a list
-// operator, the start of a substitution, or a word such as if or sudo.
+// startsCommand reports whether a word after before is where a shell reads
+// a command: first on its line, after a prompt, a pipe, a list operator or
+// "$(", or after a word such as if or sudo that is itself there.
 func startsCommand(before string) bool {
 	line := before[strings.LastIndexByte(before, '\n')+1:]
 	line = strings.TrimRight(line, " \t")
 	if line == "" || strings.IndexByte("$|&;(`", line[len(line)-1]) >= 0 {
 		return true
 	}
-	return slices.Contains(shellWords, line[strings.LastIndexAny(line, " \t")+1:])
+	// After sudo, say, only where sudo is the command and not an argument.
+	word := strings.LastIndexAny(line, " \t") + 1
+	return slices.Contains(shellWords, line[word:]) && startsCommand(line[:word])
 }
 
 // pluginVar reports whether after, which follows CLAUDE, completes one

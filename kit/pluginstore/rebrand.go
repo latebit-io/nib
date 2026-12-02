@@ -211,6 +211,10 @@ func rebrandText(s string, mode renameMode) (string, int) {
 // a command: first on its line, after a prompt, a pipe, a list operator or
 // "$(", or after a word such as if or sudo that is itself there.
 func startsCommand(before string) bool {
+	// Right after "=" the word is a value being set, not a command.
+	if strings.HasSuffix(before, "=") {
+		return false
+	}
 	line := before[strings.LastIndexByte(before, '\n')+1:]
 	line = strings.TrimRight(line, " \t")
 	if line == "" || strings.IndexByte("$|&;(`", line[len(line)-1]) >= 0 {

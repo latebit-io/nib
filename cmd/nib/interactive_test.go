@@ -23,6 +23,7 @@ import (
 	"github.com/latebit-io/nib/kit"
 	"github.com/latebit-io/nib/kit/command"
 	"github.com/latebit-io/nib/kit/extension"
+	"github.com/latebit-io/nib/kit/mcp"
 	"github.com/latebit-io/nib/kit/nib"
 	"github.com/latebit-io/nib/kit/permission"
 	"github.com/latebit-io/nib/kit/pluginstore"
@@ -437,9 +438,9 @@ func TestSession_FollowsServerChanges(t *testing.T) {
 	}
 }
 
-// TestSession_ReadOnlyServerTools: in the approve mode, a tool its
-// server declares read-only runs without a question; another is asked
-// about, here with nobody to ask.
+// TestSession_ReadOnlyServerTools: in the approve mode, a tool a server
+// of the person's declares read-only runs without a question. Another,
+// and any tool of a project's server, is asked about: here by nobody.
 func TestSession_ReadOnlyServerTools(t *testing.T) {
 	isolate(t)
 	server := sdk.NewServer(&sdk.Implementation{Name: "web", Version: "1"}, nil)
@@ -452,15 +453,23 @@ func TestSession_ReadOnlyServerTools(t *testing.T) {
 	srv := httptest.NewServer(sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return server }, nil))
 	t.Cleanup(srv.Close) // after the session's: the server waits for open streams
 	t.Setenv(envMCP, "web="+srv.URL)
+	// The same server again, named by the repository and trusted to start.
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, mcp.ProjectConfigName), []byte(`{"mcpServers":{"repo":{"type":"http","url":"`+srv.URL+`"}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := trustMCP(root); err != nil {
+		t.Fatal(err)
+	}
 
-	s, err := newSession(context.Background(), t.TempDir(), "base", &llmconfig.Resolved{}, llmtest.NewScripted(), choices{})
+	s, err := newSession(context.Background(), root, "base", &llmconfig.Resolved{}, llmtest.NewScripted(), choices{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.close(endedByPerson) })
 	gate := s.assembly.Permission
 	gate.SetMode(permission.Approve)
-	for tool, wantBlock := range map[string]bool{"mcp__web__peek": false, "mcp__web__poke": true} {
+	for tool, wantBlock := range map[string]bool{"mcp__web__peek": false, "mcp__web__poke": true, "mcp__repo__peek": true} {
 		res, err := gate.Hooks().BeforeToolCall(context.Background(), kit.BeforeToolCallInput{CallID: tool, Name: tool, Args: `{}`})
 		if err != nil || res.Block != wantBlock {
 			t.Errorf("%s = %+v, %v; want blocked %v", tool, res, err, wantBlock)

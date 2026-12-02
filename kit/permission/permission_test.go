@@ -196,6 +196,16 @@ func TestGate_Ask(t *testing.T) {
 	if got.Detail != `{"command":"ls"}` || got.Reason != "a hook asks" {
 		t.Errorf("request = %+v; want the arguments as the detail and the reason kept", got)
 	}
+	// A tool the gate knows is shown as its own question would show it.
+	g.Register("bash", func(string) Check {
+		return Check{Detail: "rm x", Reason: "deletes files", Preview: func() string { return "- x" }}
+	})
+	if _, _, err := g.Ask(context.Background(), Request{Tool: "bash", Args: `{"command":"rm x"}`, Reason: "a hook asks"}); err != nil {
+		t.Fatal(err)
+	}
+	if got.Detail != "rm x" || got.Reason != "a hook asks; deletes files" || got.Preview != "- x" {
+		t.Errorf("request = %+v; want the command, both reasons and the preview", got)
+	}
 	// A yes is a grant for the call as it was asked about, and no other.
 	call := llm.ToolCall{ID: "7", Function: llm.FunctionCall{Name: "bash", Arguments: `{"command":"rm x"}`}}
 	if _, _, err := g.Ask(context.Background(), Request{Tool: "bash", CallID: "7", Args: `{"command":"rm x"}`}); err != nil {

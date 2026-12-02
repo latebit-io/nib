@@ -4,6 +4,7 @@
 package permission
 
 import (
+	"cmp"
 	"context"
 	"maps"
 	"strings"
@@ -165,6 +166,21 @@ func (g *Gate) Ask(ctx context.Context, r Request) (decision Decision, asked boo
 	asker := g.asker()
 	if asker == nil {
 		return Deny, false, nil
+	}
+	// Shown as the gate's own question would be: the tool's reading of the
+	// arguments, its warning and what the call would change.
+	g.mu.Lock()
+	policy := g.policies[r.Tool]
+	g.mu.Unlock()
+	if policy != nil {
+		check := policy(r.Args)
+		r.Detail = cmp.Or(r.Detail, check.Detail)
+		if check.Reason != "" {
+			r.Reason = strings.TrimPrefix(r.Reason+"; "+check.Reason, "; ")
+		}
+		if check.Preview != nil && r.Preview == "" {
+			r.Preview = check.Preview()
+		}
 	}
 	if r.Detail == "" {
 		r.Detail = preview(r.Args)

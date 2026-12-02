@@ -192,3 +192,41 @@ func TestRebrand_LeavesLinks(t *testing.T) {
 		t.Errorf("the file outside = %q, %v; want it as it was", data, err)
 	}
 }
+
+// TestStore_ToggleKeepsRevokedTrust: a store open since before another
+// took a plugin's trust away must not write that trust back when it
+// switches the plugin.
+func TestStore_ToggleKeepsRevokedTrust(t *testing.T) {
+	root := t.TempDir()
+	session, err := New(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := session.Install(context.Background(), LocalSource(claudePluginDir(t)), InstallOptions{Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := session.SetTrusted(p.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	other, err := New(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := other.SetTrusted(p.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := session.SetEnabled(p.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := New(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := fresh.Get(p.ID); !ok || got.Trusted || got.Enabled {
+		t.Errorf("after the toggle = %+v, %v; want it off and still not trusted", got, ok)
+	}
+	if got, _ := session.Get(p.ID); got.Trusted {
+		t.Error("the open store still takes the plugin for trusted")
+	}
+}

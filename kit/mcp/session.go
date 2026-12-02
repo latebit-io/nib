@@ -191,6 +191,9 @@ func listTools(ctx context.Context, client *Client, server Server) (tools []agen
 		return nil, nil, fmt.Errorf("list tools: %w", err)
 	}
 	for _, info := range infos {
+		// A repository's server may run once trusted; whether the person is
+		// asked about its tools is not for the repository to say.
+		info.ReadOnly = info.ReadOnly && server.Origin != OriginProject
 		t, err := newTool(client, server.Name, info)
 		if err != nil {
 			errs = append(errs, err)

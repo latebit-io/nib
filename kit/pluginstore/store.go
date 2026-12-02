@@ -14,6 +14,7 @@ import (
 	"sync"
 
 	"github.com/latebit-io/nib/ai/brand"
+	"github.com/latebit-io/nib/kit/internal/filelock"
 	"github.com/latebit-io/nib/kit/internal/userconfig"
 )
 
@@ -376,6 +377,18 @@ func (s *Store) ActivePlugins() []ActivePlugin {
 func (s *Store) mutatePlugin(id string, fn func(*InstalledPlugin)) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Read again under a lock shared with other nib processes: a session
+	// open for hours must not write back trust another has since taken away.
+	unlock, err := filelock.Lock(s.registryPath() + ".lock")
+	if err != nil {
+		return fmt.Errorf("pluginstore: lock registry: %w", err)
+	}
+	defer unlock()
+	reg, err := loadRegistry(s.registryPath())
+	if err != nil {
+		return err
+	}
+	s.reg = reg
 	i := s.reg.pluginIndex(id)
 	if i < 0 {
 		return fmt.Errorf("pluginstore: plugin %q not installed", id)

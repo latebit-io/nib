@@ -48,6 +48,8 @@ var (
 	shells = []string{"", "sh", "bash", "zsh", "fish", "shell", "console", "shell-session", "terminal"}
 	// shellWords are the words of a shell a command may follow.
 	shellWords = []string{"if", "then", "else", "elif", "do", "while", "until", "!", "sudo", "exec", "time"}
+	// assignment is a shell word that sets a variable for one command.
+	assignment = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=\S*$`)
 	// description is a JSON description, which is text for a person.
 	description = regexp.MustCompile(`("description"\s*:\s*")((?:[^"\\]|\\.)*)(")`)
 )
@@ -214,9 +216,13 @@ func startsCommand(before string) bool {
 	if line == "" || strings.IndexByte("$|&;(`", line[len(line)-1]) >= 0 {
 		return true
 	}
-	// After sudo, say, only where sudo is the command and not an argument.
+	// After sudo, say, only where sudo is the command and not an argument;
+	// a variable set for the command, as in DEBUG=1 claude, is looked past.
 	word := strings.LastIndexAny(line, " \t") + 1
-	return slices.Contains(shellWords, line[word:]) && startsCommand(line[:word])
+	if !slices.Contains(shellWords, line[word:]) && !assignment.MatchString(line[word:]) {
+		return false
+	}
+	return startsCommand(line[:word])
 }
 
 // pluginVar reports whether after, which follows CLAUDE, completes one

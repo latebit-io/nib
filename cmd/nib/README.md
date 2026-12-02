@@ -96,7 +96,7 @@ Earlier versions of nib kept a private store per project in `.project/memory`, w
 
 nib's own directory is `~/.nib`: `llm.json`, sign-ins, keys, plugins, and your commands, skills and agents. `NIB_CONFIG_DIR` puts it somewhere else. Logs and transcripts are in the system's cache directory.
 
-Releases up to v0.22 kept this directory in the system's config directory (`~/Library/Application Support/nib` on macOS, `~/.config/nib` on Linux), and nib does not move it. Either leave it and set `NIB_CONFIG_DIR` to it, or move it to `~/.nib` yourself. After a move the installed plugins still hold paths to the old place: fetch each again with `nib plugin update <id>`, and where that answers "already at" its version, `nib plugin remove <id>` and install it again; removing a plugin also deletes the data it saved.
+Releases up to v0.22 kept this directory in the system's config directory (`~/Library/Application Support/nib` on macOS, `~/.config/nib` on Linux), and nib does not move it. Either leave it and set `NIB_CONFIG_DIR` to it, or move what is in it to `~/.nib` yourself, all but its `plugins` folder: the copies in there hold paths to the old place. Then install your plugins again. Nothing is deleted that way, and what a plugin saved stays in the old folder.
 
 ## Provider config
 

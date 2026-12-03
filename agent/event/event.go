@@ -131,6 +131,9 @@ type ToolEnd struct {
 	CallID string
 	// Name is the tool name, as in the call's [ToolStart].
 	Name string
+	// Args are the call's arguments at its end: a hook may have rewritten
+	// those its [ToolStart] carried, or blocked the call.
+	Args string
 	// Result is the text fed back to the LLM as the tool result.
 	Result string
 	// IsError is true when the tool execution failed.

@@ -23,6 +23,7 @@ import (
 	"github.com/latebit-io/nib/kit/command"
 	"github.com/latebit-io/nib/kit/internal/jsonrpc"
 	"github.com/latebit-io/nib/kit/permission"
+	"github.com/latebit-io/nib/kit/tools/todo"
 )
 
 // seen is one session/update as the editor got it.
@@ -739,5 +740,92 @@ func TestTools_Describe(t *testing.T) {
 	}
 	if got := Describer(nil).call("id", "anything", `{}`); got.Title != "anything" || got.Kind != KindOther {
 		t.Errorf("no describer: %+v; want the tool's name", got)
+	}
+}
+
+// TestServe_Plan: a to-do list the model sets is the editor's plan, not
+// a tool call; one the tool refuses is shown as the failed call it is.
+func TestServe_Plan(t *testing.T) {
+	list := `{"todos":[{"content":"read","status":"completed"},{"content":"fix","status":"in_progress"}]}`
+	provider := llmtest.NewScripted(
+		llmtest.ToolCalls(llmtest.Call("p1", todo.Name, list), llmtest.Call("p2", todo.Name, `{"todos":[{"content":"","status":"pending"}]}`)),
+		llmtest.Text("working"),
+	)
+	h := &host{t: t, agent: newAgent(t, provider, kit.Toolset{Tools: []kit.Tool{todo.Tool()}}), opts: SessionOptions{Describe: Tools(t.TempDir())}}
+	e := connect(t, Config{Open: h.open}, "{}")
+	id := e.open(t.TempDir())
+	if got := e.prompt(id, "go"); got != EndTurn {
+		t.Fatalf("prompt = %s", got)
+	}
+	_, raw := e.snapshot()
+	want := `"sessionUpdate":"plan","entries":[{"content":"read","priority":"medium","status":"completed"},{"content":"fix","priority":"medium","status":"in_progress"}]`
+	if !strings.Contains(raw, want) || strings.Count(raw, `"sessionUpdate":"plan"`) != 1 {
+		t.Errorf("want one plan update %s:\n%s", want, raw)
+	}
+	if strings.Contains(raw, `"toolCallId":"p1"`) || !strings.Contains(raw, `"toolCallId":"p2"`) {
+		t.Errorf("want the list not shown as a call, and the refused one shown:\n%s", raw)
+	}
+}
+
+// TestServe_PlanBlockedAndCleared: a to-do call a hook blocks is shown as
+// the failed call it is; /clear takes the plan out of the editor.
+func TestServe_PlanBlockedAndCleared(t *testing.T) {
+	list := `{"todos":[{"content":"fix","status":"in_progress"}],"path":1}`
+	provider := llmtest.NewScripted(
+		llmtest.ToolCalls(llmtest.Call("p1", todo.Name, list), llmtest.Call("p2", todo.Name, `{"todos":[{"content":"blocked","status":"pending"}]}`)),
+		llmtest.Text("working"),
+	)
+	block := kit.Hooks{BeforeToolCall: func(_ context.Context, c kit.BeforeToolCallInput) (kit.BeforeToolCallResult, error) {
+		return kit.BeforeToolCallResult{Block: strings.Contains(c.Args, "blocked"), Reason: "not now"}, nil
+	}}
+	h := &host{t: t, agent: newAgent(t, provider, kit.Toolset{Tools: []kit.Tool{todo.Tool()}, Hooks: block}),
+		opts: SessionOptions{Describe: Tools(t.TempDir())},
+		setup: func(s *Session) {
+			reg := command.NewRegistry()
+			if _, err := reg.RegisterAll(Commands(s)...); err != nil {
+				t.Fatal(err)
+			}
+			s.SetCommands(reg)
+		}}
+	e := connect(t, Config{Open: h.open}, "{}")
+	id := e.open(t.TempDir())
+	if got := e.prompt(id, "go"); got != EndTurn {
+		t.Fatalf("prompt = %s", got)
+	}
+	updates, raw := e.snapshot()
+	// A field the list does not have still leaves it a plan.
+	if !strings.Contains(raw, `"sessionUpdate":"plan","entries":[{"content":"fix"`) || strings.Contains(raw, `"toolCallId":"p1"`) {
+		t.Errorf("want p1 as the plan, not a call:\n%s", raw)
+	}
+	if done, ok := find(updates, updateToolDone, "p2"); !ok || done.Status != statusFailed {
+		t.Errorf("the blocked call = %+v, %v; want it shown, failed\n%s", done, ok, raw)
+	}
+	e.prompt(id, "/clear")
+	if _, raw := e.snapshot(); !strings.Contains(raw, `"sessionUpdate":"plan","entries":[]`) {
+		t.Errorf("after /clear the plan was not emptied:\n%s", raw)
+	}
+}
+
+// TestServe_PlanApproved: a plan call the person was asked about, and
+// allowed, ends completed as well as setting the plan.
+func TestServe_PlanApproved(t *testing.T) {
+	provider := llmtest.NewScripted(
+		llmtest.ToolCalls(llmtest.Call("p1", todo.Name, `{"todos":[{"content":"fix","status":"pending"}]}`)),
+		llmtest.Text("working"),
+	)
+	gate := permission.New() // the tool has no policy: asked about
+	gate.SetMode(permission.Approve)
+	h := &host{t: t, agent: newAgent(t, provider, kit.Toolset{Tools: []kit.Tool{todo.Tool()}, Hooks: gate.Hooks()}),
+		opts:  SessionOptions{Describe: Tools(t.TempDir())},
+		setup: func(s *Session) { gate.SetAsker(s.Ask) }}
+	e := connect(t, Config{Open: h.open}, "{}")
+	id := e.open(t.TempDir())
+	if got := e.prompt(id, "go"); got != EndTurn {
+		t.Fatalf("prompt = %s", got)
+	}
+	updates, raw := e.snapshot()
+	done, ok := find(updates, updateToolDone, "p1")
+	if !strings.Contains(raw, `"sessionUpdate":"plan"`) || !ok || done.Status != statusCompleted {
+		t.Errorf("the approved plan call = %+v, %v; want the plan sent and the call completed\n%s", done, ok, raw)
 	}
 }

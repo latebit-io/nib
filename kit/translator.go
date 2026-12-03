@@ -46,7 +46,7 @@ func (a *Agent) translate(ev agentevent.Event) {
 	case agentevent.ToolStart:
 		a.bus.Publish(event.AgentToolCall{Name: e.Name, Args: e.Args, CallID: e.CallID})
 	case agentevent.ToolEnd:
-		a.bus.Publish(event.AgentToolResult{CallID: e.CallID, Name: e.Name, IsError: e.IsError, Output: e.Result})
+		a.bus.Publish(event.AgentToolResult{CallID: e.CallID, Name: e.Name, Args: e.Args, IsError: e.IsError, Output: e.Result})
 	case agentevent.Error:
 		a.bus.Publish(event.AgentError{Err: e.Err})
 	case agentevent.AgentParked:

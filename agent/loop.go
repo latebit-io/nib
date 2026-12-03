@@ -449,7 +449,7 @@ func (a *Agent) executeSegment(ctx context.Context, calls []llm.ToolCall) (bool,
 			return
 		}
 		allTerminate = allTerminate && terminate
-		a.send(ctx, event.ToolEnd{CallID: call.ID, Name: call.Function.Name, Result: result.Content, IsError: result.IsError})
+		a.send(ctx, event.ToolEnd{CallID: call.ID, Name: call.Function.Name, Args: call.Function.Arguments, Result: result.Content, IsError: result.IsError})
 	}
 
 	// On a cancel the calls that never started have no result; settle

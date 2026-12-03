@@ -159,8 +159,8 @@ func TestParallelTools_EndsArriveAsCallsFinish(t *testing.T) {
 	})
 
 	want := []event.ToolEnd{
-		{CallID: "c1", Name: "echo", Result: "ok c1"},
-		{CallID: "c0", Name: "echo", Result: "ok c0"},
+		{CallID: "c1", Name: "echo", Args: "{}", Result: "ok c1"},
+		{CallID: "c0", Name: "echo", Args: "{}", Result: "ok c0"},
 	}
 	if !slices.Equal(ended, want) {
 		t.Errorf("ToolEnd events = %+v; want %+v", ended, want)

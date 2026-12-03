@@ -9,6 +9,7 @@ import (
 	"github.com/latebit-io/nib/kit/internal/termsafe"
 	"github.com/latebit-io/nib/kit/tools/bash"
 	"github.com/latebit-io/nib/kit/tools/files"
+	"github.com/latebit-io/nib/kit/tools/todo"
 )
 
 // maxTitle bounds the line a tool call is listed under.
@@ -24,6 +25,19 @@ type View struct {
 	Locations []Location
 	// Diffs are the changes it makes, when its arguments say them.
 	Diffs []Diff
+	// Plan, when not nil, makes the call the agent's plan: the editor is
+	// sent these steps once the call succeeds, and no tool call.
+	Plan []PlanEntry
+}
+
+// PlanEntry is one step of the agent's plan, as ACP sends it.
+type PlanEntry struct {
+	// Content is the step.
+	Content string `json:"content"`
+	// Priority is high, medium or low.
+	Priority string `json:"priority"`
+	// Status is pending, in_progress or completed.
+	Status string `json:"status"`
 }
 
 // Diff is one file's change. Old is nil for a file that is new.
@@ -38,8 +52,8 @@ type Diff struct {
 type Describer func(name, args string) View
 
 // Tools describes calls of kit's own tools (files, shell, search) for
-// a session working in dir. Any other call is shown by its tool's name.
-// A write or an edit has no diff: its arguments do not say the file's text.
+// a session working in dir, and makes a to-do call the agent's plan. Any
+// other call is shown by its tool's name. A write or an edit has no diff.
 func Tools(dir string) Describer {
 	abs := func(p string) string {
 		if filepath.IsAbs(p) {
@@ -48,6 +62,9 @@ func Tools(dir string) Describer {
 		return filepath.Join(dir, p)
 	}
 	return func(name, args string) View {
+		if name == todo.Name {
+			return View{Title: name, Plan: planOf(args)}
+		}
 		var a struct {
 			Path    string `json:"path"`
 			Offset  int    `json:"offset"`
@@ -88,12 +105,30 @@ func Tools(dir string) Describer {
 	}
 }
 
+// planOf is the plan a to-do call sets, or nil when its list will not be set.
+func planOf(args string) []PlanEntry {
+	items, err := todo.Parse(args)
+	if err != nil {
+		return nil // shown as the call; the tool tells the model what is wrong
+	}
+	plan := make([]PlanEntry, len(items))
+	for i, item := range items {
+		plan[i] = PlanEntry{Content: item.Content, Priority: "medium", Status: string(item.Status)}
+	}
+	return plan
+}
+
+// view is how a call is shown; without a describer, by its tool's name.
+func (d Describer) view(name, args string) View {
+	if d == nil {
+		return View{Title: name}
+	}
+	return d(name, args)
+}
+
 // call is the tool call an editor is told of when it starts.
 func (d Describer) call(id, name, args string) toolCall {
-	v := View{Title: name}
-	if d != nil {
-		v = d(name, args)
-	}
+	v := d.view(name, args)
 	tc := toolCall{
 		ToolCallID: id, Name: name, Status: statusPending, Locations: v.Locations,
 		Title: termsafe.Line(cmp.Or(v.Title, name), maxTitle),

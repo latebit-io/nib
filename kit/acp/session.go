@@ -99,6 +99,8 @@ type Session struct {
 	cancel    context.CancelFunc    // stops the prompt taken, waiting or running; nil when none is
 	deferred  []func()              // posted work waiting for the prompt to end
 	announced map[string]*sync.Once // the tool calls the editor was told of, still open
+	planned   map[string]bool       // calls held back as plans, still open
+	planShown bool                  // the editor shows a plan with steps
 }
 
 // NewSession returns a session on opts.Agent, subscribed to its events.
@@ -109,7 +111,7 @@ func NewSession(opts SessionOptions) (*Session, error) {
 	s := &Session{
 		client: opts.Client, onPrompt: opts.OnPrompt, onStop: opts.OnStop, describe: opts.Describe,
 		onMode: opts.OnMode, onClose: opts.OnClose, size: opts.ContextSize, offered: opts.Modes,
-		notes: opts.Notes, mode: opts.Mode, announced: map[string]*sync.Once{},
+		notes: opts.Notes, mode: opts.Mode, announced: map[string]*sync.Once{}, planned: map[string]bool{},
 	}
 	s.free = sync.NewCond(&s.state)
 	if len(s.offered) > 0 && !s.hasMode(s.mode) {
@@ -264,8 +266,18 @@ func (s *Session) show(ev event.Event) {
 			s.client.update(chunkUpdate{SessionUpdate: updateMessage, Content: textBlock(e.Text)})
 		}
 	case event.AgentToolCall:
+		// A plan is not a tool call: the editor is sent it once it is set.
+		if s.describe.view(e.Name, e.Args).Plan != nil {
+			s.state.Lock()
+			s.planned[e.CallID] = true
+			s.state.Unlock()
+			return
+		}
 		s.announce(s.describe.call(e.CallID, e.Name, e.Args))
 	case event.AgentToolResult:
+		if s.endPlan(e) {
+			return
+		}
 		status, out := statusCompleted, e.Output
 		if e.IsError {
 			status = statusFailed
@@ -281,6 +293,28 @@ func (s *Session) show(ev event.Event) {
 			s.client.update(usageUpdate{SessionUpdate: updateUsage, Used: e.PromptTokens + e.CompletionTokens, Size: s.size})
 		}
 	}
+}
+
+// endPlan ends a call held back as a plan, and reports whether e was
+// one. A plan that took is sent, from the arguments the call was given at
+// the end; one that failed is shown as the failed call it is.
+func (s *Session) endPlan(e event.AgentToolResult) bool {
+	s.state.Lock()
+	planned := s.planned[e.CallID]
+	delete(s.planned, e.CallID)
+	s.state.Unlock()
+	if !planned {
+		return false
+	}
+	if plan := s.describe.view(e.Name, e.Args).Plan; plan != nil && !e.IsError {
+		s.planShown = len(plan) > 0
+		s.client.update(planUpdate{SessionUpdate: updatePlan, Entries: plan})
+		// A permission question announced it: that announcement is closed too.
+		s.settle(e.CallID, statusCompleted, "")
+		return true
+	}
+	s.announce(s.describe.call(e.CallID, e.Name, e.Args))
+	return false
 }
 
 // announce tells the editor a tool call has started, once: its event
@@ -321,6 +355,7 @@ func (s *Session) settle(id, status, output string) {
 func (s *Session) settleRest() {
 	s.state.Lock()
 	open := slices.Collect(maps.Keys(s.announced))
+	s.planned = map[string]bool{} // a plan call with no end shows nothing
 	s.state.Unlock()
 	for _, id := range open {
 		s.settle(id, statusFailed, "")
@@ -402,7 +437,14 @@ func (s *Session) send(ctx context.Context, text string, images []llm.Image) err
 }
 
 // Clear forgets the conversation, stopping any run first.
-func (s *Session) Clear() { s.conv.Clear() }
+func (s *Session) Clear() {
+	s.conv.Clear()
+	// The list went with the conversation: the editor's plan goes too.
+	if s.planShown {
+		s.planShown = false
+		s.client.update(planUpdate{SessionUpdate: updatePlan, Entries: []PlanEntry{}})
+	}
+}
 
 // Quit ends the session for good: later prompts are refused. A host
 // calls it when the session cannot go on.

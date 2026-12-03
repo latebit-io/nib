@@ -17,6 +17,8 @@ import (
 	"github.com/latebit-io/nib/kit/command"
 	"github.com/latebit-io/nib/kit/event"
 	"github.com/latebit-io/nib/kit/internal/conversation"
+	"github.com/latebit-io/nib/kit/internal/termsafe"
+	"github.com/latebit-io/nib/kit/tools/todo"
 )
 
 // maxArgPreview is how much of a tool call's arguments one line shows.
@@ -252,6 +254,24 @@ func (r *REPL) flush(ctx context.Context) {
 	}
 }
 
+// planMarks show where each step of the to-do list stands.
+var planMarks = map[todo.Status]string{todo.Pending: "[ ]", todo.InProgress: "[>]", todo.Completed: "[x]"}
+
+// printPlan prints the to-do list a call set, a step a line, from the
+// arguments it ran with.
+func (r *REPL) printPlan(args string) {
+	items, err := todo.Parse(args)
+	if err != nil {
+		return // the tool refused it too, and said why to the model
+	}
+	if len(items) == 0 {
+		r.println("  (the to-do list is cleared)")
+	}
+	for _, item := range items {
+		r.println("  " + planMarks[item.Status] + " " + termsafe.Line(item.Content, maxArgPreview))
+	}
+}
+
 // event prints one event from the agent, once the conversation has
 // followed the run through it.
 func (r *REPL) event(ctx context.Context, ev event.Event) {
@@ -260,17 +280,22 @@ func (r *REPL) event(ctx context.Context, ev event.Event) {
 	case event.AgentToken:
 		r.print(e.Text)
 	case event.AgentToolCall:
-		args := e.Args
-		if len(args) > maxArgPreview {
-			args = strings.ToValidUTF8(args[:maxArgPreview], "") + "…"
+		// A to-do list is shown whole once it is set, not as a call; one the
+		// tool will refuse is shown as the call it is.
+		if _, err := todo.Parse(e.Args); e.Name == todo.Name && err == nil {
+			return
 		}
-		r.println("· " + e.Name + " " + args)
+		// Arguments the model wrote may hold escape sequences: made safe.
+		r.println("· " + e.Name + " " + termsafe.Line(e.Args, maxArgPreview))
 	case event.AgentToolResult:
+		if e.Name == todo.Name && !e.IsError {
+			r.printPlan(e.Args)
+		}
 		if e.IsError {
 			r.println("  ! " + e.Name + " failed")
 		}
 	case event.AgentError:
-		r.println("error: " + e.Err)
+		r.println("error: " + termsafe.Text(e.Err))
 	case event.AgentWaiting:
 		r.flush(ctx)
 		r.runDeferred()

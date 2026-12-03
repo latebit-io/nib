@@ -50,6 +50,7 @@ type initializeResult struct {
 
 type agentCapabilities struct {
 	PromptCapabilities struct {
+		Image           bool `json:"image"`
 		EmbeddedContext bool `json:"embeddedContext"`
 	} `json:"promptCapabilities"`
 	MCPCapabilities struct {
@@ -175,13 +176,16 @@ const (
 	Cancelled       StopReason = "cancelled"
 )
 
-// ContentBlock is one part of a message: text, a link to a resource, or
-// a resource with its text.
+// ContentBlock is one part of a message: text, an image, a link to a
+// resource, or a resource with its text.
 type ContentBlock struct {
-	// Type is "text", "resource_link" or "resource"; other types are
-	// not offered and are passed over.
-	Type     string    `json:"type"`
-	Text     string    `json:"text,omitempty"`
+	// Type is "text", "image", "resource_link" or "resource"; other
+	// types are not offered and are passed over.
+	Type string `json:"type"`
+	Text string `json:"text,omitempty"`
+	// Data is an image's bytes, base64 in JSON, and MimeType its type.
+	Data     []byte    `json:"data,omitempty"`
+	MimeType string    `json:"mimeType,omitempty"`
 	URI      string    `json:"uri,omitempty"`
 	Name     string    `json:"name,omitempty"`
 	Resource *Resource `json:"resource,omitempty"`

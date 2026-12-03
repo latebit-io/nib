@@ -87,7 +87,7 @@ type Agent struct {
 	// delivered. That is after the agent reads as idle (see cleanupRun), so
 	// the next run holds its first event until then. Closed before any run.
 	doneCh           chan struct{}
-	inputCh          chan string
+	inputCh          chan llm.Message
 	messages         []llm.Message
 	pendingToolCalls map[string]bool
 	lastErr          error
@@ -260,9 +260,9 @@ func (a *Agent) startRun(ctx context.Context, msgs []llm.Message, oneShot bool, 
 	previous, doneCh := a.doneCh, make(chan struct{})
 	// A one-shot run never reads a reply; a nil channel makes Reply
 	// refuse instead of queueing input the loop would drop.
-	var inputCh chan string
+	var inputCh chan llm.Message
 	if !oneShot {
-		inputCh = make(chan string, 1)
+		inputCh = make(chan llm.Message, 1)
 	}
 
 	a.running = true
@@ -282,7 +282,16 @@ func (a *Agent) startRun(ctx context.Context, msgs []llm.Message, oneShot bool, 
 // Reply queues a follow-up for the active run and reports whether it was
 // accepted. It is refused when no run is active, the run is one-shot, or
 // an earlier reply is still queued (the queue holds one).
-func (a *Agent) Reply(_ context.Context, content string) bool {
+func (a *Agent) Reply(ctx context.Context, content string) bool {
+	return a.ReplyMessage(ctx, llm.Message{Content: content})
+}
+
+// ReplyMessage is [Agent.Reply] with a whole message, such as one with
+// images the person attached. It is taken as the person's: role "user".
+func (a *Agent) ReplyMessage(_ context.Context, msg llm.Message) bool {
+	msg.Role = "user"
+	// The caller's slice is theirs to change; the images it holds are not.
+	msg.Images = slices.Clone(msg.Images)
 	a.mu.Lock()
 	ch := a.inputCh
 	running := a.running
@@ -291,7 +300,7 @@ func (a *Agent) Reply(_ context.Context, content string) bool {
 		return false
 	}
 	select {
-	case ch <- content:
+	case ch <- msg:
 		return true
 	default:
 		return false
@@ -350,9 +359,9 @@ func (a *Agent) ReplaceMessages(msgs []llm.Message) error {
 	return nil
 }
 
-// State returns a read-only snapshot of the agent's current state.
-// Slices and maps in the result are safe to read without further
-// synchronization; modifying them does NOT affect the agent.
+// State returns a read-only snapshot of the agent's current state, safe
+// to read without further synchronization. Its slices and maps are copies;
+// what the messages hold (tool calls, images) is shared: not to be changed.
 func (a *Agent) State() State {
 	a.mu.Lock()
 	defer a.mu.Unlock()

@@ -35,6 +35,10 @@ type Message struct {
 	// Structurally parallel to [Message.ToolCalls]: provider-produced
 	// content that belongs to the assistant turn.
 	Reasoning *ReasoningTrace `json:"reasoning,omitempty"`
+	// Images are pictures the message carries for the model to look at: a
+	// user's, or a tool result's. They are not in the JSON form: each
+	// provider encodes them its own way.
+	Images []Image `json:"-"`
 }
 
 // ReasoningTrace is an assistant turn's preserved reasoning, as an ordered

@@ -1,9 +1,13 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"image"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
@@ -153,7 +157,7 @@ func testServer() *sdk.Server {
 	sdk.AddTool(server, &sdk.Tool{Name: "echo", Description: "Echoes"}, func(_ context.Context, _ *sdk.CallToolRequest, in struct {
 		Text string `json:"text"`
 	}) (*sdk.CallToolResult, any, error) {
-		return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: in.Text}, &sdk.ImageContent{MIMEType: "image/png", Data: []byte("png")}}}, nil, nil
+		return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: in.Text}, &sdk.ImageContent{MIMEType: "image/jpeg", Data: onePixel}}}, nil, nil
 	})
 	server.AddPrompt(&sdk.Prompt{Name: "greet", Arguments: []*sdk.PromptArgument{{Name: "who", Required: true}}},
 		func(_ context.Context, req *sdk.GetPromptRequest) (*sdk.GetPromptResult, error) {
@@ -169,6 +173,15 @@ func testServer() *sdk.Server {
 	return server
 }
 
+// onePixel is a one-pixel PNG.
+var onePixel = func() []byte {
+	var b bytes.Buffer
+	if err := png.Encode(&b, image.NewGray(image.Rect(0, 0, 1, 1))); err != nil {
+		panic(err) // an in-memory encode does not fail
+	}
+	return b.Bytes()
+}()
+
 // TestClient_NewestRevision: through the newest revision, the client
 // reaches tools, prompts and resources.
 func TestClient_NewestRevision(t *testing.T) {
@@ -179,8 +192,16 @@ func TestClient_NewestRevision(t *testing.T) {
 	}
 	ctx := context.Background()
 	got, err := client.CallTool(ctx, "echo", map[string]any{"text": "hi"})
-	if err != nil || got != "hi\n[image, image/png, 3 bytes, not shown]" {
-		t.Errorf("CallTool = %q, %v; want the text and the image named", got, err)
+	// The server calls its PNG a JPEG: the bytes decide.
+	if want := fmt.Sprintf("hi\n[image 1, image/png, %d bytes]", len(onePixel)); err != nil || got != want {
+		t.Errorf("CallTool = %q, %v; want %q", got, err, want)
+	}
+	res, err := client.CallToolResult(ctx, "echo", map[string]any{"text": "hi"})
+	if err != nil || len(res.Images) != 1 || res.Images[0].MediaType != "image/png" {
+		t.Errorf("CallToolResult = %+v, %v; want the PNG passed on", res, err)
+	}
+	if text, images := renderResult([]sdk.Content{&sdk.ImageContent{MIMEType: "image/png", Data: []byte("png")}}); len(images) != 0 || !strings.Contains(text, "not shown: not a PNG") {
+		t.Errorf("a broken image = %q, %d images; want it named, with why it is not shown", text, len(images))
 	}
 	prompts, err := client.prompts(ctx)
 	if err != nil || len(prompts) != 1 || prompts[0].name != "greet" || !prompts[0].arguments[0].required {

@@ -14,6 +14,7 @@ import (
 
 	"github.com/latebit-io/nib/kit/editor"
 	"github.com/latebit-io/nib/kit/internal/jsonrpc"
+	"github.com/latebit-io/nib/kit/internal/picture"
 )
 
 // ErrAuthRequired is in the chain of an [Config.Open] error when the
@@ -50,7 +51,8 @@ func Serve(ctx context.Context, in io.ReadCloser, out io.WriteCloser, cfg Config
 		return errors.New("acp: Config.Open is required")
 	}
 	// Updates wait for room: a dropped chunk would be a hole in the answer.
-	conn := jsonrpc.New(in, out, jsonrpc.Options{Name: "acp", Framing: jsonrpc.Lines, Block: true})
+	// A prompt carries its images in its one line, base64-encoded.
+	conn := jsonrpc.New(in, out, jsonrpc.Options{Name: "acp", Framing: jsonrpc.Lines, Block: true, MaxMessageSize: picture.MaxTotalBytes*4/3 + jsonrpc.MaxMessageSize})
 	s := &server{cfg: cfg, conn: conn, sessions: map[string]*Session{}}
 	conn.OnRequest("initialize", s.initialize)
 	conn.OnRequest("session/new", s.newSession)
@@ -110,6 +112,7 @@ func (s *server) initialize(_ context.Context, raw json.RawMessage) (any, error)
 	// One version is spoken: an editor that needs another hangs up.
 	res := initializeResult{ProtocolVersion: ProtocolVersion, AgentInfo: s.cfg.Info, AuthMethods: []AuthMethod{}}
 	res.AgentCapabilities.PromptCapabilities.EmbeddedContext = true
+	res.AgentCapabilities.PromptCapabilities.Image = true
 	res.AgentCapabilities.MCPCapabilities.HTTP = true
 	for _, m := range s.cfg.AuthMethods {
 		if m.Type != AuthTerminal || p.ClientCapabilities.Auth.Terminal {

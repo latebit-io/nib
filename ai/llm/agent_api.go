@@ -94,7 +94,7 @@ var includeUsage = &streamOptions{IncludeUsage: true}
 
 type chatRequest struct {
 	Model         string         `json:"model"`
-	Messages      []Message      `json:"messages"`
+	Messages      any            `json:"messages"` // []Message, or []cachingMessage when one carries images
 	Stream        bool           `json:"stream"`
 	Store         bool           `json:"store"`
 	Tools         []ToolDef      `json:"tools,omitempty"`
@@ -139,6 +139,41 @@ type contentBlock struct {
 	CacheControl *CacheControl `json:"cache_control,omitempty"`
 }
 
+// chatImagePart is an image in a user message's content, as a data: URL.
+type chatImagePart struct {
+	Type     string       `json:"type"` // "image_url"
+	ImageURL chatImageURL `json:"image_url"`
+}
+
+// chatImageURL holds the URL of a [chatImagePart].
+type chatImageURL struct {
+	URL string `json:"url"`
+}
+
+// chatMessages converts messages to the form that can hold content
+// parts: a string for text alone, text and image parts for a message
+// with images.
+func chatMessages(messages []Message) []cachingMessage {
+	cms := make([]cachingMessage, len(messages))
+	for i, m := range messages {
+		// Empty content is nil so omitempty drops the field, as Message's tag
+		// does; a tool message must have it, even empty (an image-only result).
+		var content any
+		if m.Content != "" || m.Role == "tool" {
+			content = m.Content
+		}
+		if len(m.Images) > 0 {
+			content = contentParts(m.Content, m.Images,
+				func(t string) any { return contentBlock{Type: "text", Text: t} },
+				func(img Image) any {
+					return chatImagePart{Type: "image_url", ImageURL: chatImageURL{URL: img.dataURL()}}
+				})
+		}
+		cms[i] = cachingMessage{Role: m.Role, Content: content, ToolCalls: m.ToolCalls, ToolCallID: m.ToolCallID}
+	}
+	return cms
+}
+
 // cachingToolDef extends ToolDef with optional cache control.
 type cachingToolDef struct {
 	Type         string        `json:"type"`
@@ -155,21 +190,7 @@ var ephemeralCache = &CacheControl{Type: "ephemeral"}
 //  2. The last tool definition (static within a mode)
 //  3. The second-to-last message (caches the growing conversation prefix)
 func annotateCacheBreakpoints(messages []Message, tools []ToolDef) ([]cachingMessage, []cachingToolDef) {
-	cms := make([]cachingMessage, len(messages))
-	for i, m := range messages {
-		// Convert empty content to nil so omitempty drops the field,
-		// matching Message's json:"content,omitempty" behavior.
-		var content any
-		if m.Content != "" {
-			content = m.Content
-		}
-		cms[i] = cachingMessage{
-			Role:       m.Role,
-			Content:    content,
-			ToolCalls:  m.ToolCalls,
-			ToolCallID: m.ToolCallID,
-		}
-	}
+	cms := chatMessages(messages)
 
 	// Breakpoint 1: system message → content blocks with cache_control.
 	if len(cms) > 0 && cms[0].Role == "system" {
@@ -254,6 +275,8 @@ func (a *AgentAPI) Stream(ctx context.Context, messages []Message, tools []ToolD
 
 	maxTokens := a.MaxTokens()
 	effort := openAIEffort(a.effort)
+	// A tool message is text here: a tool result's images follow in a user message.
+	messages = hoistToolImages(messages)
 
 	if a.promptCaching {
 		cms, cts := annotateCacheBreakpoints(messages, tools)
@@ -267,9 +290,13 @@ func (a *AgentAPI) Stream(ctx context.Context, messages []Message, tools []ToolD
 			ReasoningEffort: effort,
 		})
 	} else {
+		var wire any = messages
+		if hasImages(messages) {
+			wire = chatMessages(messages)
+		}
 		body, err = json.Marshal(chatRequest{
 			Model:           a.model,
-			Messages:        messages,
+			Messages:        wire,
 			Stream:          true,
 			Tools:           tools,
 			StreamOptions:   includeUsage,

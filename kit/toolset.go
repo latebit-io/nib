@@ -186,6 +186,10 @@ func chainAfterToolCall(fns []func(context.Context, AfterToolCallInput) (AfterTo
 				merged.IsError = res.IsError
 				c.Result.IsError = *res.IsError
 			}
+			if res.Media != nil {
+				merged.Media = res.Media
+				c.Result.Media = res.Media
+			}
 			if res.Terminate {
 				merged.Terminate = true
 			}

@@ -129,6 +129,9 @@ type AfterToolCallResult struct {
 	Content *string
 	// IsError overrides the error flag (when non-nil).
 	IsError *bool
+	// Media overrides what the result carries to look at, when non-nil: a
+	// hook that replaces the output can take its images out with &Media{}.
+	Media *Media
 	// Terminate signals the agent should stop after the current tool
 	// batch. Early termination only fires when every finalized tool
 	// result in the batch sets this to true.

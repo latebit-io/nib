@@ -19,8 +19,8 @@ import (
 const (
 	// outboxSize is how many messages may wait to be written.
 	outboxSize = 256
-	// MaxMessageSize bounds one message either way: the other side's
-	// framing is not trusted with memory.
+	// MaxMessageSize bounds one message either way unless [Options] says
+	// otherwise: the other side's framing is not trusted with memory.
 	MaxMessageSize = 10 << 20
 )
 
@@ -71,6 +71,9 @@ type Options struct {
 	// Block makes a send wait for room in a full write queue. Without
 	// it the send fails, so a caller holding a lock is never held up.
 	Block bool
+	// MaxMessageSize, when above zero, replaces the package's bound on
+	// one message, for a protocol that carries images.
+	MaxMessageSize int
 }
 
 // Conn is one connection. Writes are queued; a reader routes responses
@@ -309,6 +312,14 @@ func (c *Conn) encodeParams(params any) (json.RawMessage, error) {
 	return raw, nil
 }
 
+// maxSize is the bound on one message.
+func (c *Conn) maxSize() int {
+	if c.opts.MaxMessageSize > 0 {
+		return c.opts.MaxMessageSize
+	}
+	return MaxMessageSize
+}
+
 // errTooLarge is a message over [MaxMessageSize].
 var errTooLarge = errors.New("message over the size cap")
 
@@ -320,8 +331,8 @@ func (c *Conn) send(ctx context.Context, m message, reply bool) error {
 	if err != nil {
 		return fmt.Errorf("%s: encode: %w", c.opts.Name, err)
 	}
-	if len(body) > MaxMessageSize {
-		return fmt.Errorf("%s: %w: %d bytes, the cap is %d", c.opts.Name, errTooLarge, len(body), MaxMessageSize)
+	if len(body) > c.maxSize() {
+		return fmt.Errorf("%s: %w: %d bytes, the cap is %d", c.opts.Name, errTooLarge, len(body), c.maxSize())
 	}
 	framed := c.opts.Framing.frame(body)
 	// A call whose context has ended sends nothing; a reply still goes.
@@ -405,7 +416,7 @@ func (c *Conn) read() {
 	defer c.cancel()
 	defer c.drain()
 	for {
-		body, err := c.opts.Framing.read(c.r)
+		body, err := c.opts.Framing.read(c.r, c.maxSize())
 		if err != nil {
 			select {
 			case <-c.closed: // expected while closing

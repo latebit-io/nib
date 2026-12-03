@@ -238,3 +238,25 @@ func TestTruncateToolResult_UnknownTool(t *testing.T) {
 		t.Error("stub for unknown tool should use generic label")
 	}
 }
+
+// TestCompactMessages_Images: an old tool result loses its pictures, short
+// text or not, and says so; a recent one keeps them.
+func TestCompactMessages_Images(t *testing.T) {
+	shot := []Image{{MediaType: "image/png", Data: []byte("PNG")}}
+	msgs := []Message{
+		{Role: "system", Content: "sys"},
+		{Role: "user", Content: "one"},
+		{Role: "assistant", ToolCalls: []ToolCall{{ID: "a", Function: FunctionCall{Name: "shot"}}}},
+		{Role: "tool", ToolCallID: "a", Content: "a screenshot", Images: shot},
+		{Role: "user", Content: "two"},
+		{Role: "assistant", ToolCalls: []ToolCall{{ID: "b", Function: FunctionCall{Name: "shot"}}}},
+		{Role: "tool", ToolCallID: "b", Content: "a screenshot", Images: shot},
+	}
+	got, changed := CompactMessages(msgs, 1, 100)
+	if !changed || len(got[3].Images) != 0 || !strings.Contains(got[3].Content, "1 image(s) removed") {
+		t.Errorf("the old result = %+v, changed %v; want its image removed and said", got[3], changed)
+	}
+	if len(got[6].Images) != 1 || len(msgs[3].Images) != 1 {
+		t.Error("the recent result lost its image, or the input was changed")
+	}
+}

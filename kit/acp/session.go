@@ -12,11 +12,13 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/latebit-io/nib/ai/llm"
 	"github.com/latebit-io/nib/kit"
 	"github.com/latebit-io/nib/kit/command"
 	"github.com/latebit-io/nib/kit/event"
 	"github.com/latebit-io/nib/kit/internal/conversation"
 	"github.com/latebit-io/nib/kit/internal/jsonrpc"
+	"github.com/latebit-io/nib/kit/internal/picture"
 	"github.com/latebit-io/nib/kit/permission"
 )
 
@@ -152,7 +154,11 @@ func (s *Session) prompt(ctx context.Context, blocks []ContentBlock) (StopReason
 		return Cancelled, nil
 	}
 	text := promptText(blocks)
-	if text == "" {
+	images, err := promptImages(blocks)
+	switch {
+	case err != nil:
+		return "", invalid("%v", err)
+	case text == "" && len(images) == 0:
 		return "", invalid("the prompt has no text")
 	}
 
@@ -164,7 +170,7 @@ func (s *Session) prompt(ctx context.Context, blocks []ContentBlock) (StopReason
 		s.Display(s.notes)
 		s.notes = ""
 	}
-	if err := s.take(ctx, text); err != nil {
+	if err := s.take(ctx, text, images); err != nil {
 		s.Display("error: " + err.Error())
 		return EndTurn, nil
 	}
@@ -174,14 +180,18 @@ func (s *Session) prompt(ctx context.Context, blocks []ContentBlock) (StopReason
 
 // take hands the person's text to a slash command or to the agent. A
 // slash nobody registered is the agent's to read: a path starts with one.
-func (s *Session) take(ctx context.Context, text string) error {
+// A command takes text only: images sent with one are not used, and said so.
+func (s *Session) take(ctx context.Context, text string, images []llm.Image) error {
 	if s.commands != nil {
 		matched, err := s.commands.Dispatch(ctx, s, text)
 		if matched && !errors.Is(err, command.ErrUnknownCommand) {
+			if len(images) > 0 {
+				s.Display(fmt.Sprintf("(%d image(s) not sent: a command takes text only)", len(images)))
+			}
 			return err
 		}
 	}
-	return s.SubmitPrompt(ctx, text)
+	return s.send(ctx, text, images)
 }
 
 // pump shows the run's events until the agent stops for the person,
@@ -377,14 +387,18 @@ func (s *Session) Display(text string) {
 // SubmitPrompt sends text to the agent as the person's message: a new
 // run, or a reply to a parked one. It implements [command.Session], for
 // use inside a prompt.
-func (s *Session) SubmitPrompt(ctx context.Context, text string) error {
+func (s *Session) SubmitPrompt(ctx context.Context, text string) error { return s.send(ctx, text, nil) }
+
+// send gives the person's text and images to the agent, through the
+// prompt hook.
+func (s *Session) send(ctx context.Context, text string, images []llm.Image) error {
 	if s.onPrompt != nil {
 		var err error
 		if text, err = s.onPrompt(ctx, text); err != nil {
 			return err
 		}
 	}
-	return s.conv.Send(s.runs, text)
+	return s.conv.Send(s.runs, text, images...)
 }
 
 // Clear forgets the conversation, stopping any run first.
@@ -586,6 +600,23 @@ func (s *Session) Close() {
 	if s.onClose != nil {
 		s.onClose()
 	}
+}
+
+// promptImages decodes the images of a prompt. One that cannot be shown
+// to a model is an error: the person meant it to be seen.
+func promptImages(blocks []ContentBlock) ([]llm.Image, error) {
+	var images []llm.Image
+	for _, b := range blocks {
+		if b.Type != "image" {
+			continue
+		}
+		img, err := picture.New(b.Data)
+		if err != nil {
+			return nil, fmt.Errorf("an image (%s): %w", b.MimeType, err)
+		}
+		images = append(images, img)
+	}
+	return images, picture.Fits(images)
 }
 
 // promptText is the person's message as the agent reads it: the text,

@@ -1,9 +1,12 @@
 package files
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
@@ -511,4 +514,61 @@ func TestResolve(t *testing.T) {
 	if _, err := Resolve(root, root, "../outside"); err == nil {
 		t.Error("a path outside the project must be refused")
 	}
+}
+
+// TestRead_Image: an image file is returned as a picture for the model;
+// a file named like one that holds text is read as text.
+func TestRead_Image(t *testing.T) {
+	root, tools := workspace(t)
+	var shot bytes.Buffer
+	if err := png.Encode(&shot, image.NewGray(image.Rect(0, 0, 1, 1))); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{"shot.png": shot.String(), "fake.png": "not a picture\n"} {
+		if err := os.WriteFile(filepath.Join(root, "pkg", name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res := run(t, tools["read_file"], map[string]any{"path": "shot.png"})
+	if res.IsError || res.Media == nil || len(res.Media.Images) != 1 || res.Media.Images[0].MediaType != "image/png" {
+		t.Fatalf("read shot.png = %+v; want one PNG", res)
+	}
+	if !strings.Contains(res.Content, "image/png") {
+		t.Errorf("the text with the picture = %q; want its type", res.Content)
+	}
+	if got := ok(t, tools["read_file"], map[string]any{"path": "fake.png"}); !strings.Contains(got, "not a picture") {
+		t.Errorf("read fake.png = %q; want its text", got)
+	}
+	// A picture with no name to go by is known by its bytes.
+	if err := os.WriteFile(filepath.Join(root, "pkg", "Screenshot"), shot.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if res := run(t, tools["read_file"], map[string]any{"path": "Screenshot"}); res.IsError || res.Media == nil {
+		t.Errorf("read Screenshot = %+v; want the picture", res)
+	}
+	// One over the text reader's cap, still an image a model takes.
+	var big bytes.Buffer
+	if err := png.Encode(&big, noise(700, 700)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "pkg", "photo.raw"), big.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if res := run(t, tools["read_file"], map[string]any{"path": "photo.raw"}); res.IsError || res.Media == nil {
+		t.Errorf("read photo.raw (%d bytes) = %.80s; want the picture", big.Len(), res.Content)
+	}
+	if res := run(t, tools["read_file"], map[string]any{"path": "../../outside.png"}); !res.IsError {
+		t.Error("an image outside the project was read")
+	}
+}
+
+// noise is a w×h image that does not compress.
+func noise(w, h int) image.Image {
+	img := image.NewGray(image.Rect(0, 0, w, h))
+	seed := uint32(1)
+	for i := range img.Pix {
+		seed = seed*1664525 + 1013904223
+		img.Pix[i] = byte(seed >> 24)
+	}
+	return img
 }

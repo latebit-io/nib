@@ -16,7 +16,7 @@ const maxHeaderSize = 64 << 10
 // Framing says where one message ends and the next begins.
 type Framing interface {
 	// read returns the next message's body.
-	read(r *bufio.Reader) ([]byte, error)
+	read(r *bufio.Reader, max int) ([]byte, error)
 	// frame returns body as the wire carries it.
 	frame(body []byte) []byte
 }
@@ -34,7 +34,7 @@ func (headers) frame(body []byte) []byte {
 	return append([]byte("Content-Length: "+strconv.Itoa(len(body))+"\r\n\r\n"), body...)
 }
 
-func (headers) read(r *bufio.Reader) ([]byte, error) {
+func (headers) read(r *bufio.Reader, max int) ([]byte, error) {
 	length, header := -1, 0
 	for {
 		// ReadSlice stops at the buffer's size, so a line with no end
@@ -61,8 +61,8 @@ func (headers) read(r *bufio.Reader) ([]byte, error) {
 			length = n
 		}
 	}
-	if length < 0 || length > MaxMessageSize {
-		return nil, fmt.Errorf("Content-Length %d is missing or over %d", length, MaxMessageSize)
+	if length < 0 || length > max {
+		return nil, fmt.Errorf("Content-Length %d is missing or over %d", length, max)
 	}
 	body := make([]byte, length)
 	if _, err := io.ReadFull(r, body); err != nil {
@@ -75,7 +75,7 @@ type lines struct{}
 
 func (lines) frame(body []byte) []byte { return append(body, '\n') }
 
-func (lines) read(r *bufio.Reader) ([]byte, error) {
+func (lines) read(r *bufio.Reader, max int) ([]byte, error) {
 	for {
 		var line []byte
 		for {
@@ -83,8 +83,9 @@ func (lines) read(r *bufio.Reader) ([]byte, error) {
 			// parts, counted against the cap as they are joined.
 			part, err := r.ReadSlice('\n')
 			line = append(line, part...)
-			if len(line) > MaxMessageSize {
-				return nil, fmt.Errorf("a line over %d bytes", MaxMessageSize)
+			// Room for the line's own end, CRLF at most: it is not the message.
+			if len(line) > max+len("\r\n") {
+				return nil, fmt.Errorf("a line over %d bytes", max)
 			}
 			if err == nil {
 				break
@@ -95,7 +96,9 @@ func (lines) read(r *bufio.Reader) ([]byte, error) {
 			}
 		}
 		// A blank line between messages is not one.
-		if line = bytes.TrimSpace(line); len(line) > 0 {
+		if line = bytes.TrimSpace(line); len(line) > max {
+			return nil, fmt.Errorf("a line over %d bytes", max)
+		} else if len(line) > 0 {
 			return line, nil
 		}
 	}

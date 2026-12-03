@@ -6,6 +6,7 @@
 package filecap
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -63,11 +64,16 @@ func ReadRoot(root *os.Root, name string, max int64) ([]byte, error) {
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s: %w", name, ErrNotRegular)
 	}
-	// One byte past the cap: the size from Stat can be stale.
-	data, err := io.ReadAll(io.LimitReader(f, max+1))
-	if err != nil {
+	if info.Size() > max {
+		return nil, fmt.Errorf("%s: %w (%d bytes allowed)", name, ErrTooLarge, max)
+	}
+	// Read to one byte past the cap: the size from Stat can be stale.
+	// ReadFrom wants MinRead bytes free before each read: with less it grows the buffer.
+	buf := bytes.NewBuffer(make([]byte, 0, info.Size()+bytes.MinRead))
+	if _, err := buf.ReadFrom(io.LimitReader(f, max+1)); err != nil {
 		return nil, err
 	}
+	data := buf.Bytes()
 	if int64(len(data)) > max {
 		return nil, fmt.Errorf("%s: %w (%d bytes allowed)", name, ErrTooLarge, max)
 	}

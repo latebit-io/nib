@@ -116,7 +116,7 @@ type responsesReasoning struct {
 type responsesMessageItem struct {
 	Type    string `json:"type"` // "message"
 	Role    string `json:"role"`
-	Content any    `json:"content"` // string or []responsesContentBlock
+	Content any    `json:"content"` // a string, or text and image parts
 }
 
 // responsesFunctionCallItem is a tool call in the Responses API input.
@@ -138,6 +138,12 @@ type responsesFunctionOutputItem struct {
 type responsesContentBlock struct {
 	Type string `json:"type"`
 	Text string `json:"text"`
+}
+
+// responsesImageBlock is an image in a user message, as a data: URL.
+type responsesImageBlock struct {
+	Type     string `json:"type"` // "input_image"
+	ImageURL string `json:"image_url"`
 }
 
 type responsesTool struct {
@@ -204,7 +210,8 @@ func messagesToResponsesInput(messages []Message) (string, []any) {
 	var instructions string
 	var items []any
 
-	for _, m := range messages {
+	// A function output is text: a tool result's images follow in a message.
+	for _, m := range hoistToolImages(messages) {
 		switch m.Role {
 		case "system":
 			// First system message becomes top-level instructions.
@@ -218,14 +225,10 @@ func messagesToResponsesInput(messages []Message) (string, []any) {
 				})
 			}
 		case "user":
-			items = append(items, responsesMessageItem{
-				Type: "message",
-				Role: "user",
-				Content: []responsesContentBlock{{
-					Type: "input_text",
-					Text: m.Content,
-				}},
-			})
+			content := contentParts(m.Content, m.Images,
+				func(t string) any { return responsesContentBlock{Type: "input_text", Text: t} },
+				func(img Image) any { return responsesImageBlock{Type: "input_image", ImageURL: img.dataURL()} })
+			items = append(items, responsesMessageItem{Type: "message", Role: "user", Content: content})
 		case "assistant":
 			if m.Content != "" {
 				items = append(items, responsesMessageItem{

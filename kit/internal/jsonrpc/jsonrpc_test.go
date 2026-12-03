@@ -41,7 +41,7 @@ func (p *peer) say(body string) {
 // hear reads the next message.
 func (p *peer) hear() message {
 	p.t.Helper()
-	body, err := p.f.read(p.in)
+	body, err := p.f.read(p.in, MaxMessageSize)
 	if err != nil {
 		p.t.Fatal(err)
 	}
@@ -171,7 +171,7 @@ func answersAfterHalfClose(t *testing.T, block bool) {
 	}()
 	got := make(chan string, 1)
 	go func() {
-		body, err := Lines.read(bufio.NewReader(fromConn))
+		body, err := Lines.read(bufio.NewReader(fromConn), MaxMessageSize)
 		if err != nil {
 			body = []byte(err.Error())
 		}
@@ -199,11 +199,18 @@ func answersAfterHalfClose(t *testing.T, block bool) {
 // under it comes whole.
 func TestLines_Cap(t *testing.T) {
 	long := `{"x":"` + strings.Repeat("a", 200<<10) + `"}`
-	body, err := Lines.read(bufio.NewReaderSize(strings.NewReader(long+"\n"), 4<<10))
+	body, err := Lines.read(bufio.NewReaderSize(strings.NewReader(long+"\n"), 4<<10), MaxMessageSize)
 	if err != nil || string(body) != long {
 		t.Errorf("a %d-byte line: %d bytes, %v; want it whole", len(long), len(body), err)
 	}
-	if _, err := Lines.read(bufio.NewReader(strings.NewReader(strings.Repeat("a", MaxMessageSize+1) + "\n"))); err == nil {
+	if body, err := Lines.read(bufio.NewReader(strings.NewReader(strings.Repeat("a", 1024)+"\r\n")), 1024); err != nil || len(body) != 1024 {
+		t.Errorf("a line of exactly the cap: %d bytes, %v; want it read", len(body), err)
+	}
+	// Carriage returns count once past the line's end: a line cannot grow by them.
+	if _, err := Lines.read(bufio.NewReader(strings.NewReader("{}"+strings.Repeat("\r", 1024)+"\n")), 1024); err == nil {
+		t.Error("a line padded with carriage returns past the cap was read")
+	}
+	if _, err := Lines.read(bufio.NewReader(strings.NewReader(strings.Repeat("a", MaxMessageSize+1)+"\n")), MaxMessageSize); err == nil {
 		t.Error("a line over the cap was read")
 	}
 }

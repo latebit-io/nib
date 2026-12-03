@@ -23,10 +23,19 @@ type Tool = agent.Tool
 // ToolResult is the foundation [agent.ToolResult] re-exported under kit.
 type ToolResult = agent.ToolResult
 
+// Media is the foundation [agent.Media] re-exported under kit.
+type Media = agent.Media
+
 // NewTool is the foundation's [agent.NewTool] under kit: a tool whose
 // schema and argument decoding come from the struct A.
 func NewTool[A any](name, description string, run func(ctx context.Context, args A) (string, error)) Tool {
 	return agent.NewTool(name, description, run)
+}
+
+// NewResultTool is the foundation's [agent.NewResultTool] under kit: a
+// typed tool that returns a whole result, such as one with [Media].
+func NewResultTool[A any](name, description string, run func(ctx context.Context, args A) (ToolResult, error)) Tool {
+	return agent.NewResultTool(name, description, run)
 }
 
 // Hooks is the foundation [agent.Hooks] re-exported under kit.
@@ -264,6 +273,12 @@ func (a *Agent) Run(ctx context.Context, messages []llm.Message) (RunResult, err
 // capacity 1 inside the foundation.
 func (a *Agent) Reply(ctx context.Context, content string) bool {
 	return a.foundation.Reply(ctx, content)
+}
+
+// ReplyMessage is [Agent.Reply] with a whole message, such as one with
+// images the person attached. It is taken as the person's: role "user".
+func (a *Agent) ReplyMessage(ctx context.Context, msg llm.Message) bool {
+	return a.foundation.ReplyMessage(ctx, msg)
 }
 
 // Cancel stops the current run; a no-op when none is active. Subscribers

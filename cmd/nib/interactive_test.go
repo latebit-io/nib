@@ -29,6 +29,7 @@ import (
 	"github.com/latebit-io/nib/kit/pluginstore"
 	"github.com/latebit-io/nib/kit/repl"
 	"github.com/latebit-io/nib/kit/skill"
+	"github.com/latebit-io/nib/kit/tools/todo"
 )
 
 // isolate keeps the person's own config, trust store and skills out
@@ -166,8 +167,9 @@ func TestExtensionCommand_SwitchesTools(t *testing.T) {
 	if got := toolNames(reqs[0].Tools); !strings.Contains(got, "read_file") || !strings.Contains(got, "bash") {
 		t.Errorf("first request tools = %s, want the workspace tools", got)
 	}
-	if got := toolNames(reqs[1].Tools); got != "" {
-		t.Errorf("after switching off, tools = %s, want none", got)
+	// The to-do list is an extension of its own, still on.
+	if got := toolNames(reqs[1].Tools); got != todo.Name {
+		t.Errorf("after switching workspace off, tools = %s, want the to-do tool alone", got)
 	}
 	var said []string
 	for _, m := range reqs[1].Messages[1:] {

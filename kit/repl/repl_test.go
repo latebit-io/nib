@@ -17,6 +17,7 @@ import (
 	"github.com/latebit-io/nib/kit/command"
 	"github.com/latebit-io/nib/kit/elicit"
 	"github.com/latebit-io/nib/kit/permission"
+	"github.com/latebit-io/nib/kit/tools/todo"
 )
 
 // screen is the session's output, safe to read while it is written.
@@ -651,4 +652,42 @@ func TestRun_PromptAndStopHooks(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.ended()
+}
+
+// TestRun_Plan: a to-do list the model sets is printed whole, not as a
+// call.
+func TestRun_Plan(t *testing.T) {
+	list := `{"todos":[{"content":"read","status":"completed"},{"content":"fix","status":"in_progress"},{"content":"test","status":"pending"}]}`
+	provider := llmtest.NewScripted(llmtest.ToolCalls(llmtest.Call("p1", todo.Name, list)), llmtest.Text("on it"))
+	ag, err := kit.New(kit.Config{Provider: provider, SystemPrompt: "sys", Toolset: kit.Toolset{Tools: []kit.Tool{todo.Tool()}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(ag.Close)
+	h := start(t, ag, "sys", nil)
+	h.typeLine("go")
+	h.see("  [x] read\n  [>] fix\n  [ ] test\n")
+	h.see("on it\n> ")
+	if strings.Contains(h.out.String(), "· "+todo.Name) {
+		t.Errorf("the to-do call was printed as a call:\n%s", h.out.String())
+	}
+}
+
+// TestRun_PlanClearedAndRefused: a cleared list says so; a list the tool
+// refuses is shown as the call it is.
+func TestRun_PlanClearedAndRefused(t *testing.T) {
+	provider := llmtest.NewScripted(
+		llmtest.ToolCalls(llmtest.Call("p1", todo.Name, `{"todos":[]}`), llmtest.Call("p2", todo.Name, `{"todos":[{"content":"","status":"pending"}]}`)),
+		llmtest.Text("ok"))
+	ag, err := kit.New(kit.Config{Provider: provider, SystemPrompt: "sys", Toolset: kit.Toolset{Tools: []kit.Tool{todo.Tool()}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(ag.Close)
+	h := start(t, ag, "sys", nil)
+	h.typeLine("go")
+	h.see("(the to-do list is cleared)")
+	h.see("· " + todo.Name)
+	h.see("! " + todo.Name + " failed")
+	h.see("ok\n> ")
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/latebit-io/nib/kit/extension"
 	"github.com/latebit-io/nib/kit/extension/code"
 	"github.com/latebit-io/nib/kit/extension/patch"
+	"github.com/latebit-io/nib/kit/extension/todo"
 	"github.com/latebit-io/nib/kit/extension/workspace"
 	"github.com/latebit-io/nib/kit/mcp"
 	"github.com/latebit-io/nib/kit/nib"
@@ -67,7 +68,7 @@ func providerFor(current func() *llmconfig.Resolved) func(model, effort string) 
 // run, a session and `--plugins` all use, so the manifest cannot drift
 // from the run. Warnings go to stderr. The caller closes the result.
 func assemble(ctx context.Context, root, prompt string, chosen choices) (*nib.Assembly, error) {
-	registry, err := extension.NewRegistry(workspace.Spec(), code.Spec(), patch.Spec())
+	registry, err := extension.NewRegistry(workspace.Spec(), code.Spec(), patch.Spec(), todo.Spec())
 	if err != nil {
 		return nil, err
 	}

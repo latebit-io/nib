@@ -1631,11 +1631,15 @@ func TestBeforeToolCall_RewritesArguments(t *testing.T) {
 		t.Fatal(err)
 	}
 	deadline := time.After(2 * time.Second)
+	var ended string
 	for turnEnds := 0; turnEnds < 2; {
 		select {
 		case ev := <-events:
 			if _, ok := ev.(event.TurnEnd); ok {
 				turnEnds++
+			}
+			if end, ok := ev.(event.ToolEnd); ok {
+				ended = end.Args
 			}
 		case <-deadline:
 			t.Fatalf("timed out after %d turns", turnEnds)
@@ -1647,6 +1651,9 @@ func TestBeforeToolCall_RewritesArguments(t *testing.T) {
 	calls := tool.Calls()
 	if len(calls) != 1 || calls[0].Function.Arguments != stamped || after != stamped {
 		t.Errorf("the tool ran with %+v and AfterToolCall saw %q; want both the hook's arguments", calls, after)
+	}
+	if ended != stamped {
+		t.Errorf("ToolEnd carried %q; want the arguments the call ran with", ended)
 	}
 	var written string
 	for _, m := range provider.Requests()[1].Messages {

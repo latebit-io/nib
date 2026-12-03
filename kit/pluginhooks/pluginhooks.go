@@ -25,6 +25,7 @@ import (
 	"github.com/latebit-io/nib/kit/internal/filecap"
 	"github.com/latebit-io/nib/kit/pluginstore"
 	"github.com/latebit-io/nib/kit/tools/files"
+	"github.com/latebit-io/nib/kit/tools/todo"
 )
 
 // promptTimeout bounds a UserPromptSubmit hook that sets no timeout, as
@@ -433,7 +434,7 @@ func (d *Dispatcher) after(ctx context.Context, c kit.AfterToolCallInput) (kit.A
 	for _, input := range ccInputs(c.Name, c.Args) {
 		results = append(results, d.run(ctx, hookspec.PostToolUse, c.Name, 0, func(in *hookrun.Input) {
 			in.ToolName, in.ToolInput, in.ToolUseID = ccName(c.Name), input, c.CallID
-			in.ToolResponse = ccResponse(c.Name, c.Result.Content)
+			in.ToolResponse = ccResponse(c.Name, c.Args, c.Result.Content)
 		})...)
 	}
 	var added []string
@@ -559,14 +560,20 @@ func (d *Dispatcher) SubagentStop(ctx context.Context, agentType, last string) {
 	})
 }
 
-// ccResponse shapes a tool's result as a hook expects it: Claude Code
-// gives a shell result as an object with its stdout. nib's shell has one
-// stream, and other tools' results stay text.
-func ccResponse(tool, content string) any {
-	if ccName(tool) != "Bash" {
-		return content
+// ccResponse shapes a tool's result as a hook expects it: a shell result
+// as an object with its stdout (nib's shell has one stream), a to-do list
+// as the list set; other tools' results stay text.
+func ccResponse(tool, args, content string) any {
+	switch ccName(tool) {
+	case "Bash":
+		return map[string]any{"stdout": content, "stderr": "", "interrupted": false, "isImage": false}
+	case "TodoWrite":
+		// The list as set; the one before is not kept, so it is not given.
+		if items, err := todo.Parse(args); err == nil {
+			return map[string]any{"newTodos": items}
+		}
 	}
-	return map[string]any{"stdout": content, "stderr": "", "interrupted": false, "isImage": false}
+	return content
 }
 
 // ccName is the name a hook knows a tool by: Claude Code's, where nib's

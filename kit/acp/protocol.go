@@ -216,6 +216,7 @@ const (
 	updateMode     = "current_mode_update"
 	updateConfig   = "config_option_update"
 	updateUsage    = "usage_update"
+	updatePlan     = "plan"
 )
 
 type chunkUpdate struct {
@@ -241,6 +242,12 @@ type modeUpdate struct {
 type configUpdate struct {
 	SessionUpdate string         `json:"sessionUpdate"`
 	ConfigOptions []configOption `json:"configOptions"`
+}
+
+// planUpdate is the agent's plan, whole, as its to-do list stands.
+type planUpdate struct {
+	SessionUpdate string      `json:"sessionUpdate"`
+	Entries       []PlanEntry `json:"entries"`
 }
 
 type usageUpdate struct {

@@ -15,6 +15,7 @@ var pairs = []struct{ nib, cc string }{
 	{"list_dir", "LS"},
 	// The nearest Claude Code has to several edits in one call.
 	{"apply_patch", "MultiEdit"},
+	{"todo_write", "TodoWrite"},
 }
 
 // nibToCC and ccToNib are derived from pairs, so the two directions

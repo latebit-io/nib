@@ -531,3 +531,12 @@ func TestToolHooks_PatchFiles(t *testing.T) {
 		}
 	}
 }
+
+// TestCCResponse_TodoWrite: a hook on TodoWrite reads the list set where
+// Claude Code puts it.
+func TestCCResponse_TodoWrite(t *testing.T) {
+	got, err := json.Marshal(ccResponse("todo_write", `{"todos":[{"content":"fix","status":"pending"}]}`, "The list is set."))
+	if err != nil || string(got) != `{"newTodos":[{"content":"fix","status":"pending"}]}` {
+		t.Errorf("tool_response = %s, %v", got, err)
+	}
+}

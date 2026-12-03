@@ -533,6 +533,10 @@ func TestServe_CommandsAndModes(t *testing.T) {
 	if got := e.prompt(id, "/note this"); got != EndTurn || e.said() != "noted this\n\n" {
 		t.Errorf("/note = %s, said %q; want it shown without the model", got, e.said())
 	}
+	// A command runs with an image attached; the image is not used, and said so.
+	if got := e.promptBlocks(id, []ContentBlock{*textBlock("/note pic"), {Type: "image", MimeType: "image/png", Data: tinyPNG(t)}}); got != EndTurn || !strings.Contains(e.said(), "noted pic") || !strings.Contains(e.said(), "1 image(s) not sent") {
+		t.Errorf("/note with an image = %s, said %q; want the command run and the image named as not sent", got, e.said())
+	}
 	if got := e.prompt(id, "/note bad"); got != EndTurn || !strings.Contains(e.said(), `error: command "note": no such note`) {
 		t.Errorf("a failing command = %s, said %q; want its error shown", got, e.said())
 	}

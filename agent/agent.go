@@ -359,9 +359,9 @@ func (a *Agent) ReplaceMessages(msgs []llm.Message) error {
 	return nil
 }
 
-// State returns a read-only snapshot of the agent's current state.
-// Slices and maps in the result are safe to read without further
-// synchronization; modifying them does NOT affect the agent.
+// State returns a read-only snapshot of the agent's current state, safe
+// to read without further synchronization. Its slices and maps are copies;
+// what the messages hold (tool calls, images) is shared: not to be changed.
 func (a *Agent) State() State {
 	a.mu.Lock()
 	defer a.mu.Unlock()

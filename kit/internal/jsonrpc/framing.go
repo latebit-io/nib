@@ -84,7 +84,7 @@ func (lines) read(r *bufio.Reader, max int) ([]byte, error) {
 			part, err := r.ReadSlice('\n')
 			line = append(line, part...)
 			// Room for the line's own end, CRLF at most: it is not the message.
-			if len(bytes.TrimRight(line, "\r\n")) > max {
+			if len(line) > max+len("\r\n") {
 				return nil, fmt.Errorf("a line over %d bytes", max)
 			}
 			if err == nil {
@@ -96,7 +96,9 @@ func (lines) read(r *bufio.Reader, max int) ([]byte, error) {
 			}
 		}
 		// A blank line between messages is not one.
-		if line = bytes.TrimSpace(line); len(line) > 0 {
+		if line = bytes.TrimSpace(line); len(line) > max {
+			return nil, fmt.Errorf("a line over %d bytes", max)
+		} else if len(line) > 0 {
 			return line, nil
 		}
 	}

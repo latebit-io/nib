@@ -180,18 +180,18 @@ func (s *Session) prompt(ctx context.Context, blocks []ContentBlock) (StopReason
 
 // take hands the person's text to a slash command or to the agent. A
 // slash nobody registered is the agent's to read: a path starts with one.
-// A prompt with images is the model's: commands take text only.
+// A command takes text only: images sent with one are not used, and said so.
 func (s *Session) take(ctx context.Context, text string, images []llm.Image) error {
-	if len(images) > 0 {
-		return s.send(ctx, text, images)
-	}
 	if s.commands != nil {
 		matched, err := s.commands.Dispatch(ctx, s, text)
 		if matched && !errors.Is(err, command.ErrUnknownCommand) {
+			if len(images) > 0 {
+				s.Display(fmt.Sprintf("(%d image(s) not sent: a command takes text only)", len(images)))
+			}
 			return err
 		}
 	}
-	return s.SubmitPrompt(ctx, text)
+	return s.send(ctx, text, images)
 }
 
 // pump shows the run's events until the agent stops for the person,

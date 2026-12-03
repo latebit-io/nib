@@ -206,6 +206,10 @@ func TestLines_Cap(t *testing.T) {
 	if body, err := Lines.read(bufio.NewReader(strings.NewReader(strings.Repeat("a", 1024)+"\r\n")), 1024); err != nil || len(body) != 1024 {
 		t.Errorf("a line of exactly the cap: %d bytes, %v; want it read", len(body), err)
 	}
+	// Carriage returns count once past the line's end: a line cannot grow by them.
+	if _, err := Lines.read(bufio.NewReader(strings.NewReader("{}"+strings.Repeat("\r", 1024)+"\n")), 1024); err == nil {
+		t.Error("a line padded with carriage returns past the cap was read")
+	}
 	if _, err := Lines.read(bufio.NewReader(strings.NewReader(strings.Repeat("a", MaxMessageSize+1)+"\n")), MaxMessageSize); err == nil {
 		t.Error("a line over the cap was read")
 	}

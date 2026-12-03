@@ -83,7 +83,8 @@ func (lines) read(r *bufio.Reader, max int) ([]byte, error) {
 			// parts, counted against the cap as they are joined.
 			part, err := r.ReadSlice('\n')
 			line = append(line, part...)
-			if len(line) > max {
+			// Room for the line's own end, CRLF at most: it is not the message.
+			if len(bytes.TrimRight(line, "\r\n")) > max {
 				return nil, fmt.Errorf("a line over %d bytes", max)
 			}
 			if err == nil {

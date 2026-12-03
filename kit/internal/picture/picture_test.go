@@ -42,8 +42,13 @@ func TestNew(t *testing.T) {
 			t.Errorf("New(%s) = %q, %v", format, img.MediaType, err)
 		}
 	}
-	if img, err := New([]byte("RIFF\x00\x00\x00\x00WEBPVP8 ")); err != nil || img.MediaType != "image/webp" {
+	// A one-pixel lossless WebP, and the header of one with no picture.
+	webp := []byte("RIFF\x1a\x00\x00\x00WEBPVP8L\x0d\x00\x00\x00\x2f\x00\x00\x00\x10\x07\x10\x11\x11\x88\x88\xfe\x07\x00")
+	if img, err := New(webp); err != nil || img.MediaType != "image/webp" {
 		t.Errorf("New(webp) = %q, %v", img.MediaType, err)
+	}
+	if _, err := New([]byte("RIFF\x00\x00\x00\x00WEBP")); !errors.Is(err, ErrNotImage) {
+		t.Errorf("a WebP header alone = %v; want ErrNotImage", err)
 	}
 	for name, data := range map[string]string{"text": "hello", "cut png": "\x89PNG\r\n\x1a\n", "bmp": "BM\x00\x00"} {
 		if _, err := New([]byte(data)); !errors.Is(err, ErrNotImage) {

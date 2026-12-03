@@ -12,6 +12,8 @@ import (
 	_ "image/png"
 	"slices"
 
+	_ "golang.org/x/image/webp" // likewise
+
 	"github.com/latebit-io/nib/ai/llm"
 )
 
@@ -46,10 +48,6 @@ func New(data []byte) (llm.Image, error) {
 		return llm.Image{}, errors.New("the image is empty")
 	case len(data) > MaxBytes:
 		return llm.Image{}, fmt.Errorf("the image is %d bytes, over the %d a model takes", len(data), MaxBytes)
-	}
-	// The standard library has no WebP decoder: its header is checked here.
-	if len(data) >= 12 && bytes.Equal(data[:4], []byte("RIFF")) && bytes.Equal(data[8:12], []byte("WEBP")) {
-		return llm.Image{MediaType: "image/webp", Data: data}, nil
 	}
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil || !Allowed("image/"+format) {

@@ -168,14 +168,12 @@ func ContinueNote(sent string) string {
 	return "(a hook asks the agent to go on: " + strings.Join(strings.Fields(sent), " ") + ")"
 }
 
-// ended records the end of a run. A request the provider refused as it
-// was, in a run that added images, has its images taken out: a model
-// that cannot take them would refuse every later turn.
+// ended records the end of a run. After a request the provider refused as
+// it was, the images the transcript keeps are taken out: whatever turn
+// brought them, they would be sent, and refused, at every later turn.
 func (c *Conversation) ended(done event.AgentDone) {
-	before := len(c.history)
 	c.finish()
-	added := c.history[min(before, len(c.history)):]
-	if refusedRequest(done) && slices.ContainsFunc(added, func(m llm.Message) bool { return len(m.Images) > 0 }) {
+	if refusedRequest(done) {
 		c.dropImages()
 	}
 }

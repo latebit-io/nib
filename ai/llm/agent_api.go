@@ -156,10 +156,10 @@ type chatImageURL struct {
 func chatMessages(messages []Message) []cachingMessage {
 	cms := make([]cachingMessage, len(messages))
 	for i, m := range messages {
-		// Convert empty content to nil so omitempty drops the field,
-		// matching Message's json:"content,omitempty" behavior.
+		// Empty content is nil so omitempty drops the field, as Message's tag
+		// does; a tool message must have it, even empty (an image-only result).
 		var content any
-		if m.Content != "" {
+		if m.Content != "" || m.Role == "tool" {
 			content = m.Content
 		}
 		if len(m.Images) > 0 {

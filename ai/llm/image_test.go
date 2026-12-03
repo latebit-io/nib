@@ -103,3 +103,19 @@ func TestToolImagesNote(t *testing.T) {
 		t.Errorf("note = %q; want %q", got, want)
 	}
 }
+
+// TestImages_ChatImageOnlyToolResult: a tool result of pictures alone
+// still has the content a tool message must have.
+func TestImages_ChatImageOnlyToolResult(t *testing.T) {
+	msgs := []Message{
+		{Role: "assistant", ToolCalls: []ToolCall{{ID: "c1", Type: "function", Function: FunctionCall{Name: "shot", Arguments: "{}"}}}},
+		{Role: "tool", ToolCallID: "c1", Images: []Image{{MediaType: "image/png", Data: []byte("PNG")}}},
+	}
+	got := body(t, chatMessages(hoistToolImages(msgs)))
+	if !strings.Contains(got, `{"role":"tool","content":"","tool_call_id":"c1"}`) {
+		t.Errorf("the tool message lacks its content:\n%s", got)
+	}
+	if strings.Contains(got, `{"role":"assistant","content"`) {
+		t.Errorf("the assistant's tool call gained a content field:\n%s", got)
+	}
+}

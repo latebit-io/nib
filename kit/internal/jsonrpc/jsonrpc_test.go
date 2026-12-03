@@ -203,6 +203,9 @@ func TestLines_Cap(t *testing.T) {
 	if err != nil || string(body) != long {
 		t.Errorf("a %d-byte line: %d bytes, %v; want it whole", len(long), len(body), err)
 	}
+	if body, err := Lines.read(bufio.NewReader(strings.NewReader(strings.Repeat("a", 1024)+"\r\n")), 1024); err != nil || len(body) != 1024 {
+		t.Errorf("a line of exactly the cap: %d bytes, %v; want it read", len(body), err)
+	}
 	if _, err := Lines.read(bufio.NewReader(strings.NewReader(strings.Repeat("a", MaxMessageSize+1)+"\n")), MaxMessageSize); err == nil {
 		t.Error("a line over the cap was read")
 	}

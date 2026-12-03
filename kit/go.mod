@@ -10,6 +10,7 @@ require (
 	github.com/latebit-io/nib/agent v0.24.0
 	github.com/latebit-io/nib/ai v0.24.0
 	github.com/modelcontextprotocol/go-sdk v1.8.0
+	golang.org/x/image v0.20.0
 	golang.org/x/mod v0.41.0
 	golang.org/x/oauth2 v0.35.0
 	gopkg.in/yaml.v3 v3.0.1

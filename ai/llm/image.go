@@ -11,7 +11,8 @@ import (
 type Image struct {
 	// MediaType is its type, such as "image/png".
 	MediaType string
-	// Data is the file's bytes, not encoded.
+	// Data is the file's bytes, not encoded. They are shared, not copied,
+	// by every message and snapshot that holds the image: not changed once given.
 	Data []byte
 }
 

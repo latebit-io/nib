@@ -186,7 +186,7 @@ func (t *Tools) readAny(ctx context.Context, args readArgs) (agent.ToolResult, e
 		}
 	}
 	text, err := t.read(ctx, args)
-	if errors.Is(err, errBinary) {
+	if errors.Is(err, errBinary) || errors.Is(err, filecap.ErrTooLarge) {
 		// An image with an unknown name: shown if it is one, else the error stands.
 		if res, ok, imgErr := t.readPicture(args.Path); ok && imgErr == nil {
 			return res, nil

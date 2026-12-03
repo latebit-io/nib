@@ -290,6 +290,8 @@ func (a *Agent) Reply(ctx context.Context, content string) bool {
 // images the person attached. It is taken as the person's: role "user".
 func (a *Agent) ReplyMessage(_ context.Context, msg llm.Message) bool {
 	msg.Role = "user"
+	// The caller's slice is theirs to change; the images it holds are not.
+	msg.Images = slices.Clone(msg.Images)
 	a.mu.Lock()
 	ch := a.inputCh
 	running := a.running

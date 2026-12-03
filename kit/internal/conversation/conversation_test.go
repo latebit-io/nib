@@ -114,3 +114,35 @@ func imagesKeptAfter(t *testing.T, failure error) {
 		t.Errorf("the retry was sent %+v; want the picture still in it", reqs)
 	}
 }
+
+// TestSend_ImagesFromAnEarlierTurnAreDropped: a refusal on a turn that
+// brought no image still takes out the images an earlier turn kept.
+func TestSend_ImagesFromAnEarlierTurnAreDropped(t *testing.T) {
+	after := llmtest.NewScripted(llmtest.Text("ok"))
+	quota := &llm.StatusError{StatusCode: 429}
+	refusal := &llm.StatusError{StatusCode: 400, Detail: "image too large"}
+	ag, err := kit.New(kit.Config{Provider: llmtest.FailingFirst(1, quota, llmtest.FailingFirst(1, refusal, after)), SystemPrompt: "sys"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(ag.Close)
+	c, err := New(ag, "sys")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	for _, send := range []func() error{
+		func() error { return c.Send(ctx, "look", llm.Image{MediaType: "image/png", Data: []byte("PNG")}) },
+		func() error { return c.Send(ctx, "again") },
+		func() error { return c.Send(ctx, "and now?") },
+	} {
+		if err := send(); err != nil {
+			t.Fatal(err)
+		}
+		untilDone(t, c)
+	}
+	reqs := after.Requests()
+	if len(reqs) != 1 || slices.ContainsFunc(reqs[0].Messages, func(m llm.Message) bool { return len(m.Images) > 0 }) {
+		t.Errorf("after the refusal the request was %+v; want no image in it", reqs)
+	}
+}

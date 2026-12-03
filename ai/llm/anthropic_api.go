@@ -154,18 +154,19 @@ type anthropicMessage struct {
 
 // anthropicContent is a typed content block in the Anthropic format.
 type anthropicContent struct {
-	Type         string        `json:"type"`
-	Text         string        `json:"text,omitempty"`
-	ID           string        `json:"id,omitempty"`
-	Name         string        `json:"name,omitempty"`
-	Input        any           `json:"input,omitempty"`       // json.RawMessage for tool_use
-	ToolUseID    string        `json:"tool_use_id,omitempty"` // tool_result only
-	Content      any           `json:"content,omitempty"`     // tool_result content (string or []anthropicContent)
-	IsError      bool          `json:"is_error,omitempty"`    // tool_result only
-	Thinking     *string       `json:"thinking,omitempty"`    // "thinking" block text; non-nil keeps "" (omitted display)
-	Signature    string        `json:"signature,omitempty"`   // "thinking" block signature
-	Data         string        `json:"data,omitempty"`        // "redacted_thinking" opaque payload
-	CacheControl *CacheControl `json:"cache_control,omitempty"`
+	Type         string           `json:"type"`
+	Text         string           `json:"text,omitempty"`
+	ID           string           `json:"id,omitempty"`
+	Name         string           `json:"name,omitempty"`
+	Input        any              `json:"input,omitempty"`       // json.RawMessage for tool_use
+	ToolUseID    string           `json:"tool_use_id,omitempty"` // tool_result only
+	Content      any              `json:"content,omitempty"`     // tool_result content (string or []anthropicContent)
+	IsError      bool             `json:"is_error,omitempty"`    // tool_result only
+	Thinking     *string          `json:"thinking,omitempty"`    // "thinking" block text; non-nil keeps "" (omitted display)
+	Signature    string           `json:"signature,omitempty"`   // "thinking" block signature
+	Data         string           `json:"data,omitempty"`        // "redacted_thinking" opaque payload
+	Source       *anthropicSource `json:"source,omitempty"`      // "image" block
+	CacheControl *CacheControl    `json:"cache_control,omitempty"`
 }
 
 // anthropicToolDef is the tool definition format for the Anthropic API.
@@ -293,6 +294,24 @@ func parseToolInput(args string) any {
 	return input
 }
 
+// anthropicSource is where an image block's picture comes from: here
+// always the bytes themselves.
+type anthropicSource struct {
+	Type      string `json:"type"` // "base64"
+	MediaType string `json:"media_type"`
+	Data      []byte `json:"data"` // base64 in JSON, written straight into the body
+}
+
+// anthropicBlocks is a message's text and images as content blocks. The
+// text is left out when images stand alone: an empty text block is refused.
+func anthropicBlocks(text string, images []Image) []anthropicContent {
+	return contentParts(text, images,
+		func(t string) anthropicContent { return anthropicContent{Type: "text", Text: t} },
+		func(img Image) anthropicContent {
+			return anthropicContent{Type: "image", Source: &anthropicSource{Type: "base64", MediaType: img.MediaType, Data: img.Data}}
+		})
+}
+
 // batchToolResult appends a tool_result block to the message list, batching
 // consecutive tool results into a single user message.
 func batchToolResult(msgs []anthropicMessage, block anthropicContent) []anthropicMessage {
@@ -343,15 +362,20 @@ func (a *AnthropicAPI) buildAnthropicRequest(messages []Message, tools []ToolDef
 		case "user":
 			anthropicMsgs = append(anthropicMsgs, anthropicMessage{
 				Role:    "user",
-				Content: []anthropicContent{{Type: "text", Text: m.Content}},
+				Content: anthropicBlocks(m.Content, m.Images),
 			})
 		case "assistant":
 			anthropicMsgs = append(anthropicMsgs, convertAssistantMessage(m))
 		case "tool":
+			// A result with images is a list of blocks; one without stays text.
+			var content any = m.Content
+			if len(m.Images) > 0 {
+				content = anthropicBlocks(m.Content, m.Images)
+			}
 			anthropicMsgs = batchToolResult(anthropicMsgs, anthropicContent{
 				Type:      "tool_result",
 				ToolUseID: m.ToolCallID,
-				Content:   m.Content,
+				Content:   content,
 			})
 		}
 	}

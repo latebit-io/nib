@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"unicode/utf8"
 
@@ -95,23 +96,28 @@ func (t *Trimmer) apply(msgs []llm.Message, seen int) []llm.Message {
 		if m.Role != "tool" {
 			continue
 		}
-		var content string
+		content, images := m.Content, m.Images
 		switch {
 		case i < t.reduced && len(m.Content) > stubMinBytes:
 			content = fmt.Sprintf("[%d bytes of output removed to save context; call the tool again if you need it]", len(m.Content))
 		case len(m.Content) > capBytes:
 			content = cut(m.Content)
-		default:
+		}
+		// An image costs as much as pages of text, at every later request.
+		if i < t.reduced && len(images) > 0 {
+			content += fmt.Sprintf("\n[%d image(s) removed to save context; call the tool again if you need them]", len(images))
+			images = nil
+		}
+		if content == m.Content {
 			continue
 		}
 		if t.exempt != nil && t.exempt(toolOf(msgs[:i], m.ToolCallID)) {
 			continue
 		}
 		if out == nil {
-			out = make([]llm.Message, len(msgs))
-			copy(out, msgs)
+			out = slices.Clone(msgs)
 		}
-		out[i].Content = content
+		out[i].Content, out[i].Images = content, images
 	}
 	if out == nil {
 		return msgs

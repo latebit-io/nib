@@ -459,7 +459,12 @@ func (d *Dispatcher) after(ctx context.Context, c kit.AfterToolCallInput) (kit.A
 	if len(added) > 0 {
 		output += "\n\n" + strings.Join(added, "\n")
 	}
-	return kit.AfterToolCallResult{Content: &output}, nil
+	res := kit.AfterToolCallResult{Content: &output}
+	// A hook's output replaces the tool's whole: its pictures go with its text.
+	if replaced {
+		res.Media = &kit.Media{}
+	}
+	return res, nil
 }
 
 // replacement returns the output a hook gave for the tool's own, as text;

@@ -4,19 +4,36 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/latebit-io/nib/ai/llm"
+	"github.com/latebit-io/nib/kit/internal/picture"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// renderContent turns content blocks into text for the model. Binary
-// content is named, not included: the model reads text.
-func renderContent(blocks []sdk.Content) string {
+// renderResult turns a tool result's blocks into text and the images a
+// model can be shown. An image that cannot be shown stays a note.
+func renderResult(blocks []sdk.Content) (string, []llm.Image) {
+	var images []llm.Image
 	parts := make([]string, 0, len(blocks))
 	for _, block := range blocks {
+		if b, ok := block.(*sdk.ImageContent); ok {
+			img, err := picture.New(b.Data)
+			if err == nil {
+				err = picture.Fits(append(images[:len(images):len(images)], img))
+			}
+			if err != nil {
+				// Said to the model: it knows a picture is missing, and why.
+				parts = append(parts, fmt.Sprintf("[image, %s, %d bytes, not shown: %v]", b.MIMEType, len(b.Data), err))
+				continue
+			}
+			images = append(images, img)
+			parts = append(parts, fmt.Sprintf("[image %d, %s, %d bytes]", len(images), img.MediaType, len(img.Data)))
+			continue
+		}
 		if text := renderBlock(block); text != "" {
 			parts = append(parts, text)
 		}
 	}
-	return strings.Join(parts, "\n")
+	return strings.Join(parts, "\n"), images
 }
 
 // renderBlock renders one content block.

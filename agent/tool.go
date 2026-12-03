@@ -33,6 +33,24 @@ type ToolResult struct {
 	// IsError flags that the tool execution failed. The LLM still sees
 	// Content; frontends can render the failure distinctively.
 	IsError bool
+
+	// Media is what the tool returns for the model to look at beside the
+	// text, or nil. A pointer, so that results can still be compared.
+	Media *Media
+}
+
+// Media is what a tool returns for the model to look at.
+type Media struct {
+	// Images are pictures, sent to the model with the result.
+	Images []llm.Image
+}
+
+// images returns the pictures of the result, if it has any.
+func (r ToolResult) images() []llm.Image {
+	if r.Media == nil {
+		return nil
+	}
+	return r.Media.Images
 }
 
 // toolError is the error result the model reads and can react to.

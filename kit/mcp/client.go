@@ -19,6 +19,7 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/latebit-io/nib/ai/brand"
+	"github.com/latebit-io/nib/ai/llm"
 	"github.com/latebit-io/nib/kit/elicit"
 )
 
@@ -47,10 +48,11 @@ type ToolInfo struct {
 }
 
 // ToolResult is the outcome of a tool invocation. Text is the content
-// rendered as text; IsError is the server's isError flag, set when the
-// tool reports a failure the transport did not have.
+// rendered as text and Images the pictures in it; IsError is the server's
+// isError flag, set when the tool reports a failure the transport did not have.
 type ToolResult struct {
 	Text    string
+	Images  []llm.Image
 	IsError bool
 }
 
@@ -273,7 +275,8 @@ func collect[P, T, U any](ctx context.Context, c *Client, list func(*sdk.ClientS
 }
 
 // CallTool invokes a tool and returns its text. The isError flag is
-// dropped; callers that need it use [Client.CallToolResult].
+// dropped and images are only named in the text; callers that need
+// either use [Client.CallToolResult].
 func (c *Client) CallTool(ctx context.Context, name string, args map[string]any) (string, error) {
 	r, err := c.CallToolResult(ctx, name, args)
 	if err != nil {
@@ -282,7 +285,7 @@ func (c *Client) CallTool(ctx context.Context, name string, args map[string]any)
 	return r.Text, nil
 }
 
-// CallToolResult invokes a tool and returns its text and isError flag.
+// CallToolResult invokes a tool and returns its text, images and isError flag.
 // isError means the tool reported a failure; err means the call failed.
 // A question the server asks on the way goes to the asker ([Client.SetAsker]).
 func (c *Client) CallToolResult(ctx context.Context, name string, args map[string]any) (ToolResult, error) {
@@ -294,7 +297,7 @@ func (c *Client) CallToolResult(ctx context.Context, name string, args map[strin
 	if err != nil {
 		return ToolResult{}, wrap(err)
 	}
-	text := renderContent(res.Content)
+	text, images := renderResult(res.Content)
 	if text == "" && res.StructuredContent != nil {
 		data, err := json.Marshal(res.StructuredContent)
 		if err != nil {
@@ -302,7 +305,7 @@ func (c *Client) CallToolResult(ctx context.Context, name string, args map[strin
 		}
 		text = string(data)
 	}
-	return ToolResult{Text: text, IsError: res.IsError}, nil
+	return ToolResult{Text: text, Images: images, IsError: res.IsError}, nil
 }
 
 // Close ends the connection: a stdio server is stopped (killed after a

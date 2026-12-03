@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/latebit-io/nib/ai/llm"
@@ -78,37 +80,39 @@ func (c *Conversation) Phase() Phase { return c.phase }
 // Agent returns the agent the conversation is with now.
 func (c *Conversation) Agent() *kit.Agent { return c.agent }
 
-// Send gives text to the agent as the person's message: a new run when
-// none is active, a reply to a parked one. During a run, use Reply.
-func (c *Conversation) Send(ctx context.Context, text string) error {
+// Send gives text to the agent as the person's message, with any images
+// they attached: a new run when none is active, a reply to a parked one.
+// During a run, use Reply.
+func (c *Conversation) Send(ctx context.Context, text string, images ...llm.Image) error {
 	if c.phase == Idle {
-		return c.start(ctx, text)
+		return c.start(ctx, text, images)
 	}
-	if !c.Reply(ctx, text) {
+	if !c.Reply(ctx, text, images...) {
 		return errors.New("the agent did not take the reply")
 	}
 	return nil
 }
 
-// Reply offers text to a run that is parked or working, and reports
-// whether the agent took it: a full queue or a run just ended does not.
-func (c *Conversation) Reply(ctx context.Context, text string) bool {
-	if !c.agent.Reply(ctx, text) {
+// Reply offers text, with any images, to a run that is parked or working,
+// and reports whether the agent took it: a full queue or a run just ended
+// does not.
+func (c *Conversation) Reply(ctx context.Context, text string, images ...llm.Image) bool {
+	if !c.agent.ReplyMessage(ctx, llm.Message{Content: text, Images: images}) {
 		return false
 	}
 	c.phase = Running
 	return true
 }
 
-// start begins a run with the conversation so far and text. A new run
-// starts with no transcript, so the earlier exchange is sent again.
-func (c *Conversation) start(ctx context.Context, text string) error {
+// start begins a run with the conversation so far, text and images. A new
+// run starts with no transcript, so the earlier exchange is sent again.
+func (c *Conversation) start(ctx context.Context, text string, images []llm.Image) error {
 	msgs := make([]llm.Message, 0, len(c.history)+2)
 	if c.system != "" {
 		msgs = append(msgs, llm.Message{Role: "system", Content: c.system})
 	}
 	msgs = append(msgs, c.history...)
-	msgs = append(msgs, llm.Message{Role: "user", Content: text})
+	msgs = append(msgs, llm.Message{Role: "user", Content: text, Images: images})
 	if err := c.agent.PromptWithMessages(ctx, msgs); err != nil {
 		return err
 	}
@@ -120,11 +124,11 @@ func (c *Conversation) start(ctx context.Context, text string) error {
 // waits, and a finished one leaves its transcript for the next message.
 // The frontend hands it every event before acting on it.
 func (c *Conversation) Observe(ev event.Event) {
-	switch ev.(type) {
+	switch done := ev.(type) {
 	case event.AgentWaiting:
 		c.phase = Waiting
 	case event.AgentDone:
-		c.finish()
+		c.ended(done)
 	}
 }
 
@@ -162,6 +166,45 @@ func (c *Conversation) Continue(ctx context.Context, stop func(ctx context.Conte
 // ContinueNote tells the person a hook sent the agent back to work.
 func ContinueNote(sent string) string {
 	return "(a hook asks the agent to go on: " + strings.Join(strings.Fields(sent), " ") + ")"
+}
+
+// ended records the end of a run. A request the provider refused as it
+// was, in a run that added images, has its images taken out: a model
+// that cannot take them would refuse every later turn.
+func (c *Conversation) ended(done event.AgentDone) {
+	before := len(c.history)
+	c.finish()
+	added := c.history[min(before, len(c.history)):]
+	if refusedRequest(done) && slices.ContainsFunc(added, func(m llm.Message) bool { return len(m.Images) > 0 }) {
+		c.dropImages()
+	}
+}
+
+// refusals are how a provider says the request itself was wrong: the
+// HTTP status, as some relays stream it, or the error's type.
+var refusals = []string{"400", "413", "invalid_request_error", "request_too_large"}
+
+// refusedRequest reports whether a run ended on a provider refusing the
+// request as it was. A rate limit, a lost connection or a quota is not.
+func refusedRequest(done event.AgentDone) bool {
+	if done.Reason != event.EndError {
+		return false
+	}
+	if status, ok := errors.AsType[*llm.StatusError](done.Err); ok {
+		return slices.Contains(refusals, strconv.Itoa(status.StatusCode))
+	}
+	stream, ok := errors.AsType[*llm.StreamError](done.Err)
+	return ok && slices.Contains(refusals, stream.Code)
+}
+
+// dropImages takes the images out of the transcript, saying where they were.
+func (c *Conversation) dropImages() {
+	for i := range c.history {
+		if n := len(c.history[i].Images); n > 0 {
+			c.history[i].Images = nil
+			c.history[i].Content = strings.TrimSpace(c.history[i].Content + fmt.Sprintf("\n[%d image(s) not kept: the model refused the request]", n))
+		}
+	}
 }
 
 // finish records the end of a run and keeps its transcript.
@@ -206,7 +249,7 @@ func (c *Conversation) Stop() (event.AgentDone, bool) {
 	c.agent.Cancel()
 	for {
 		if done, ok := (<-c.sub.Events()).(event.AgentDone); ok {
-			c.finish()
+			c.ended(done)
 			return done, true
 		}
 	}

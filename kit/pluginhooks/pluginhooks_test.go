@@ -434,8 +434,8 @@ func TestToolHooks_UpdatedOutput(t *testing.T) {
 			t.Fatal(err)
 		}
 		res, err := h.AfterToolCall(ctx, kit.AfterToolCallInput{CallID: tool, Name: tool, Args: `{}`, Result: agent.ToolResult{Content: "the secret"}})
-		if err != nil || res.Content == nil || *res.Content != want {
-			t.Errorf("%s: after = %+v, %v; want %q", tool, res, err, want)
+		if err != nil || res.Content == nil || *res.Content != want || res.Media == nil || len(res.Media.Images) != 0 {
+			t.Errorf("%s: after = %+v, %v; want %q and the tool's pictures gone", tool, res, err, want)
 		}
 	}
 	res, err := h.BeforeToolCall(ctx, kit.BeforeToolCallInput{CallID: "9", Name: "list_dir", Args: `{}`})

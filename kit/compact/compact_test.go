@@ -135,3 +135,26 @@ func TestNow(t *testing.T) {
 		t.Error("the mark must stay where Now moved it")
 	}
 }
+
+// TestHooks_ReducesOlderImages: once older output is reduced, an old
+// result's pictures go with its text; the latest round keeps its own.
+func TestHooks_ReducesOlderImages(t *testing.T) {
+	big := strings.Repeat("line of output\n", 400)
+	bodies := make([]string, 40)
+	for i := range bodies {
+		bodies[i] = big
+	}
+	msgs := run([]string{"read_file"}, bodies...)
+	shot := []llm.Image{{MediaType: "image/png", Data: []byte("PNG")}}
+	msgs[3].Images, msgs[len(msgs)-1].Images = shot, shot
+	out := transform(t, New(nil).Hooks().TransformContext, msgs)
+	if len(out[3].Images) != 0 || !strings.Contains(out[3].Content, "1 image(s) removed") {
+		t.Errorf("the oldest result = %d images, %.80q; want them removed and said", len(out[3].Images), out[3].Content)
+	}
+	if len(out[len(out)-1].Images) != 1 {
+		t.Error("the latest round lost its picture")
+	}
+	if len(msgs[3].Images) != 1 {
+		t.Error("the history the hook was given was changed")
+	}
+}

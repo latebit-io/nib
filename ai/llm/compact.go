@@ -54,13 +54,16 @@ func CompactMessages(messages []Message, keepTurns, minBytes int) ([]Message, bo
 			continue
 		}
 		m := messages[i]
-		if m.Role == "tool" && len(m.Content) > minBytes {
-			name := toolNames[m.ToolCallID]
-			m = Message{
-				Role:       "tool",
-				ToolCallID: m.ToolCallID,
-				Content:    truncateToolResult(name, m.Content),
+		if m.Role == "tool" && (len(m.Content) > minBytes || len(m.Images) > 0) {
+			content := m.Content
+			if len(content) > minBytes {
+				content = truncateToolResult(toolNames[m.ToolCallID], content)
 			}
+			// An image costs as much as pages of text, at every request.
+			if n := len(m.Images); n > 0 {
+				content += fmt.Sprintf("\n[%d image(s) removed to save context]", n)
+			}
+			m = Message{Role: "tool", ToolCallID: m.ToolCallID, Content: content}
 			compacted = true
 		}
 		result[i] = m

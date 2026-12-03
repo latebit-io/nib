@@ -98,6 +98,7 @@ func findNewContentStart(messages []Message, start int) int {
 func estimateMessage(m Message) int {
 	tokens := 4 // per-message overhead (role, separators)
 	tokens += EstimateTokens(m.Content)
+	tokens += len(m.Images) * imageTokens
 	for _, tc := range m.ToolCalls {
 		tokens += EstimateTokens(tc.Function.Name)
 		tokens += EstimateTokens(tc.Function.Arguments)

@@ -146,7 +146,7 @@ func (a *Agent) loop(ctx context.Context, end *event.AgentEnd, oneShot bool) eve
 		if !ok {
 			return event.EndAborted
 		}
-		a.appendMessage(llm.Message{Role: "user", Content: input})
+		a.appendMessage(input)
 		// Fresh user input re-arms the turn cap: MaxTurns bounds
 		// autonomous turns, not the run's total. It also starts a new
 		// exchange, so the earlier answer is no longer the final text.
@@ -439,7 +439,7 @@ func (a *Agent) executeSegment(ctx context.Context, calls []llm.ToolCall) (bool,
 		settled[i], kept[i], results[i] = true, err == nil, result
 		for ; next < len(calls) && settled[next]; next++ {
 			if kept[next] {
-				a.appendMessage(llm.Message{Role: "tool", ToolCallID: calls[next].ID, Content: results[next].Content})
+				a.appendMessage(llm.Message{Role: "tool", ToolCallID: calls[next].ID, Content: results[next].Content, Images: results[next].images()})
 			}
 		}
 		if err != nil {
@@ -606,6 +606,9 @@ func (a *Agent) afterTool(ctx context.Context, call llm.ToolCall, result ToolRes
 	if res.IsError != nil {
 		result.IsError = *res.IsError
 	}
+	if res.Media != nil {
+		result.Media = res.Media
+	}
 	return result, res.Terminate, nil
 }
 
@@ -667,22 +670,22 @@ func (a *Agent) callBeforePark(ctx context.Context) (event.AgentParked, error) {
 }
 
 // awaitReply blocks until [Agent.Reply] delivers a message or ctx is
-// cancelled. Returns (input, true) on a delivered message,
-// ("", false) when ctx is cancelled. The inputCh is allocated per
+// cancelled. Returns (message, true) on a delivered one, and false when
+// ctx is cancelled. The inputCh is allocated per
 // run, so a Reply that arrives after the loop exits cannot leak into
 // the next run.
-func (a *Agent) awaitReply(ctx context.Context) (string, bool) {
+func (a *Agent) awaitReply(ctx context.Context) (llm.Message, bool) {
 	a.mu.Lock()
 	ch := a.inputCh
 	a.mu.Unlock()
 	if ch == nil {
-		return "", false
+		return llm.Message{}, false
 	}
 	select {
 	case input := <-ch:
 		return input, true
 	case <-ctx.Done():
-		return "", false
+		return llm.Message{}, false
 	}
 }
 

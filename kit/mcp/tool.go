@@ -165,7 +165,11 @@ func (t *tool) Execute(ctx context.Context, call llm.ToolCall) agent.ToolResult 
 	if err != nil {
 		return agent.ToolResult{Content: fmt.Sprintf("Error: %v", err), IsError: true}
 	}
-	return agent.ToolResult{Content: capText(result.Text), IsError: result.IsError}
+	out := agent.ToolResult{Content: capText(result.Text), IsError: result.IsError}
+	if len(result.Images) > 0 {
+		out.Media = &agent.Media{Images: result.Images}
+	}
+	return out
 }
 
 // capText cuts a reply to [maxResultBytes].

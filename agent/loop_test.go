@@ -1658,3 +1658,62 @@ func TestBeforeToolCall_RewritesArguments(t *testing.T) {
 		t.Errorf("the model's own call reads %q in the next request; want it as the model wrote it", written)
 	}
 }
+
+// TestToolResult_Images: the pictures a tool returns reach the model on
+// the tool's message; a hook that rewrites the text keeps them, and one
+// that gives other media replaces them.
+func TestToolResult_Images(t *testing.T) {
+	t.Parallel()
+	for _, drop := range []bool{false, true} {
+		got := toolImagesSent(t, drop)
+		if want := map[bool]int{false: 1, true: 0}[drop]; got.Role != "tool" || got.Content != "redacted" || len(got.Images) != want {
+			t.Errorf("dropping %v: the model was sent %+v; want the hook's text and %d image(s)", drop, got, want)
+		}
+	}
+}
+
+// toolImagesSent runs a tool that returns a picture under a hook that
+// rewrites its text, and drops its media when asked; it returns the tool
+// message the model was sent.
+func toolImagesSent(t *testing.T, drop bool) llm.Message {
+	t.Helper()
+	shot := llm.Image{MediaType: "image/png", Data: []byte("PNG")}
+	tool := &recordingTool{
+		def:    llm.ToolDef{Type: "function", Function: llm.FunctionDef{Name: "shot"}},
+		result: ToolResult{Content: "a screenshot", Media: &Media{Images: []llm.Image{shot}}},
+	}
+	provider := llmtest.NewScripted(llmtest.ToolCalls(llmtest.Call("call_1", "shot", `{}`)), llmtest.Done())
+	events := make(chan event.Event, 64)
+	hooks := Hooks{AfterToolCall: func(context.Context, AfterToolCallInput) (AfterToolCallResult, error) {
+		text := "redacted"
+		res := AfterToolCallResult{Content: &text}
+		if drop {
+			res.Media = &Media{}
+		}
+		return res, nil
+	}}
+	a, err := New(Options{Provider: provider, Events: events, Tools: []Tool{tool}, Hooks: hooks})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Prompt(context.Background(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.After(2 * time.Second)
+	for turnEnds := 0; turnEnds < 2; {
+		select {
+		case ev := <-events:
+			if _, ok := ev.(event.TurnEnd); ok {
+				turnEnds++
+			}
+		case <-deadline:
+			t.Fatalf("timed out after %d turns", turnEnds)
+		}
+	}
+	a.Abort()
+	a.WaitForIdle()
+
+	requests := provider.Requests()
+	last := requests[len(requests)-1].Messages
+	return last[len(last)-1]
+}

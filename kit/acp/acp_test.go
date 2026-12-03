@@ -1,9 +1,12 @@
 package acp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"image"
+	"image/png"
 	"io"
 	"io/fs"
 	"path/filepath"
@@ -170,8 +173,14 @@ func (e *client) open(dir string) string {
 // prompt sends text and returns why the turn stopped.
 func (e *client) prompt(session, text string) StopReason {
 	e.t.Helper()
+	return e.promptBlocks(session, []ContentBlock{*textBlock(text)})
+}
+
+// promptBlocks sends blocks and returns why the turn stopped.
+func (e *client) promptBlocks(session string, blocks []ContentBlock) StopReason {
+	e.t.Helper()
 	var res promptResult
-	e.call("session/prompt", promptParams{SessionID: session, Prompt: []ContentBlock{*textBlock(text)}}, &res)
+	e.call("session/prompt", promptParams{SessionID: session, Prompt: blocks}, &res)
 	return res.StopReason
 }
 
@@ -278,6 +287,9 @@ func TestServe_Handshake(t *testing.T) {
 	}
 	var plain, terminal initializeResult
 	e.call("initialize", json.RawMessage(`{"protocolVersion":7,"clientCapabilities":{}}`), &plain)
+	if caps := plain.AgentCapabilities.PromptCapabilities; !caps.Image || !caps.EmbeddedContext {
+		t.Errorf("prompt capabilities = %+v; want images and embedded context", caps)
+	}
 	if plain.ProtocolVersion != ProtocolVersion || plain.AuthMethods == nil || len(plain.AuthMethods) != 0 || plain.AgentInfo.Name != "nib" {
 		t.Errorf("initialize = %+v; want version 1, no sign-in methods, the agent's name", plain)
 	}
@@ -300,11 +312,21 @@ func TestServe_Handshake(t *testing.T) {
 	}
 }
 
+// tinyPNG is a one-pixel PNG.
+func tinyPNG(t *testing.T) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	if err := png.Encode(&b, image.NewGray(image.Rect(0, 0, 1, 1))); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
 // TestServe_Conversation: a prompt streams the answer and ends the
 // turn; the next one continues the conversation; what the editor
-// attached is part of the message; a closed session is gone.
+// attached, images included, is part of the message; a closed session is gone.
 func TestServe_Conversation(t *testing.T) {
-	provider := llmtest.NewScripted(llmtest.Text("hel", "lo"), llmtest.Text("again"))
+	provider := llmtest.NewScripted(llmtest.Text("hel", "lo"), llmtest.Text("again"), llmtest.Text("seen"))
 	closed := 0
 	h := &host{t: t, agent: newAgent(t, provider, kit.Toolset{}), opts: SessionOptions{OnClose: func() { closed++ }}}
 	e := connect(t, Config{Open: h.open}, "{}")
@@ -316,7 +338,9 @@ func TestServe_Conversation(t *testing.T) {
 	var res promptResult
 	e.call("session/prompt", promptParams{SessionID: id, Prompt: []ContentBlock{
 		*textBlock("look at"), {Type: "resource_link", URI: "file:///p/a.go", Name: "a.go"},
-		{Type: "resource", Resource: &Resource{URI: "file:///p/b.go", Text: "package b"}}, {Type: "image"},
+		{Type: "resource", Resource: &Resource{URI: "file:///p/b.go", Text: "package b"}},
+		// Labelled as editors sometimes do; the bytes say what it is.
+		{Type: "image", MimeType: "image/jpg", Data: tinyPNG(t)},
 	}}, &res)
 	if res.StopReason != EndTurn || e.said() != "helloagain" {
 		t.Errorf("second prompt = %s, said %q", res.StopReason, e.said())
@@ -333,8 +357,21 @@ func TestServe_Conversation(t *testing.T) {
 	if got := strings.Join(said, " | "); got != want {
 		t.Errorf("second request = %s\nwant %s", got, want)
 	}
-	if err := e.try("session/prompt", promptParams{SessionID: id, Prompt: []ContentBlock{{Type: "image"}}}, nil); code(err) != jsonrpc.CodeInvalidParams {
-		t.Errorf("a prompt with no text: %v; want invalid params", err)
+	if sent := reqs[1].Messages[len(reqs[1].Messages)-1]; len(sent.Images) != 1 || sent.Images[0].MediaType != "image/png" {
+		t.Errorf("the image was sent as %+v; want the editor's PNG", sent.Images)
+	}
+	// A picture alone is a prompt; one that cannot be shown is refused.
+	if got := e.promptBlocks(id, []ContentBlock{{Type: "image", MimeType: "image/png", Data: tinyPNG(t)}}); got != EndTurn {
+		t.Errorf("a prompt of an image alone = %s; want end_turn", got)
+	}
+	for name, block := range map[string]ContentBlock{
+		"no data":        {Type: "image", MimeType: "image/png"},
+		"not an image":   {Type: "image", MimeType: "image/png", Data: []byte("%PDF-1.4")},
+		"no text at all": *textBlock(""),
+	} {
+		if err := e.try("session/prompt", promptParams{SessionID: id, Prompt: []ContentBlock{block}}, nil); code(err) != jsonrpc.CodeInvalidParams {
+			t.Errorf("%s: %v; want invalid params", name, err)
+		}
 	}
 
 	e.call("session/close", sessionParams{SessionID: id}, nil)

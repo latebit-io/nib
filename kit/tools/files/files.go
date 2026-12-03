@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"mime"
 	"os"
 	"path"
 	"path/filepath"
@@ -21,8 +22,10 @@ import (
 	"time"
 
 	"github.com/latebit-io/nib/agent"
+	"github.com/latebit-io/nib/ai/llm"
 	"github.com/latebit-io/nib/kit/editor"
 	"github.com/latebit-io/nib/kit/internal/filecap"
+	"github.com/latebit-io/nib/kit/internal/picture"
 )
 
 // maxReadBytes caps one file read into the conversation.
@@ -128,8 +131,8 @@ func (t *Tools) Close() error { return t.root.Close() }
 // Tools returns the five tools, in a stable order.
 func (t *Tools) Tools() []agent.Tool {
 	return []agent.Tool{
-		agent.NewTool(ReadName, "Read a text file. Returns its lines prefixed with line numbers. "+
-			"Use offset and limit for a large file.", t.read),
+		agent.NewResultTool(ReadName, "Read a text file. Returns its lines prefixed with line numbers. "+
+			"Use offset and limit for a large file. An image (PNG, JPEG, GIF, WebP) is returned as a picture to look at.", t.readAny),
 		agent.NewTool(WriteName, "Create a file or replace its whole content, creating parent directories. "+
 			"To change part of an existing file, use edit_file.", t.write),
 		agent.NewTool(EditName, "Replace an exact string in a file. old_string must match the file exactly, "+
@@ -168,6 +171,59 @@ type readArgs struct {
 	Path   string `json:"path" desc:"File to read, relative to the working directory or absolute inside the project."`
 	Offset int    `json:"offset,omitempty" desc:"First line to return, starting at 1. Default 1." min:"1"`
 	Limit  int    `json:"limit,omitempty" desc:"Number of lines to return. Default 2000." min:"1"`
+}
+
+// errBinary is a file the text reader refuses.
+var errBinary = errors.New("is a binary file")
+
+// readAny is read_file: a file that holds an image is returned as the
+// picture, which the text reader refuses as binary. The name is a hint of
+// which to try first; the bytes decide.
+func (t *Tools) readAny(ctx context.Context, args readArgs) (agent.ToolResult, error) {
+	if picture.Allowed(mime.TypeByExtension(filepath.Ext(args.Path))) {
+		if res, ok, err := t.readPicture(args.Path); ok || err != nil {
+			return res, err
+		}
+	}
+	text, err := t.read(ctx, args)
+	if errors.Is(err, errBinary) {
+		// An image with an unknown name: shown if it is one, else the error stands.
+		if res, ok, imgErr := t.readPicture(args.Path); ok && imgErr == nil {
+			return res, nil
+		}
+	}
+	return agent.ToolResult{Content: text}, err
+}
+
+// readPicture returns the image in a file as a result; ok is false for a
+// file that does not hold one.
+func (t *Tools) readPicture(name string) (res agent.ToolResult, ok bool, err error) {
+	img, ok, err := t.readImage(name)
+	if !ok || err != nil {
+		return agent.ToolResult{}, false, err
+	}
+	return agent.ToolResult{
+		Content: fmt.Sprintf("%s: %s, %d bytes. The picture follows.", name, img.MediaType, len(img.Data)),
+		Media:   &agent.Media{Images: []llm.Image{img}},
+	}, true, nil
+}
+
+// readImage reads an image file from the disk: an editor's buffers hold
+// text only. ok is false for a file that does not hold an image.
+func (t *Tools) readImage(name string) (img llm.Image, ok bool, err error) {
+	p, err := t.rel(name)
+	if err != nil {
+		return llm.Image{}, false, err
+	}
+	data, err := filecap.ReadRoot(t.root, p, picture.MaxBytes)
+	if err != nil {
+		return llm.Image{}, false, err
+	}
+	img, err = picture.New(data)
+	if errors.Is(err, picture.ErrNotImage) {
+		return llm.Image{}, false, nil
+	}
+	return img, err == nil, err
 }
 
 // defaultReadLines is how many lines a read returns when no limit is given.
@@ -252,7 +308,7 @@ func (t *Tools) readFile(ctx context.Context, name string) ([]byte, error) {
 		return nil, err
 	}
 	if bytes.IndexByte(data, 0) >= 0 {
-		return nil, fmt.Errorf("%s is a binary file", name)
+		return nil, fmt.Errorf("%s %w", name, errBinary)
 	}
 	return data, nil
 }

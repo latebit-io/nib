@@ -28,6 +28,7 @@ func TestTool(t *testing.T) {
 	for name, bad := range map[string]string{
 		"an unknown status": `{"todos":[{"content":"x","status":"later"}]}`,
 		"no content":        `{"todos":[{"content":"  ","status":"pending"}]}`,
+		"a step too long":   `{"todos":[{"content":"` + strings.Repeat("x", maxStep+1) + `","status":"pending"}]}`,
 		"too many steps":    `{"todos":[` + strings.Repeat(`{"content":"x","status":"pending"},`, maxItems) + `{"content":"x","status":"pending"}]}`,
 		"not json":          `{`,
 	} {

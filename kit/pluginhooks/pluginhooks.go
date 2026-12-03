@@ -434,7 +434,7 @@ func (d *Dispatcher) after(ctx context.Context, c kit.AfterToolCallInput) (kit.A
 	for _, input := range ccInputs(c.Name, c.Args) {
 		results = append(results, d.run(ctx, hookspec.PostToolUse, c.Name, 0, func(in *hookrun.Input) {
 			in.ToolName, in.ToolInput, in.ToolUseID = ccName(c.Name), input, c.CallID
-			in.ToolResponse = ccResponse(c.Name, c.Args, c.Result.Content)
+			in.ToolResponse = ccResponse(c.Name, c.Args, c.Result)
 		})...)
 	}
 	var added []string
@@ -562,12 +562,16 @@ func (d *Dispatcher) SubagentStop(ctx context.Context, agentType, last string) {
 
 // ccResponse shapes a tool's result as a hook expects it: a shell result
 // as an object with its stdout (nib's shell has one stream), a to-do list
-// as the list set; other tools' results stay text.
-func ccResponse(tool, args, content string) any {
+// that was set as that list; other results, and failures, stay text.
+func ccResponse(tool, args string, result kit.ToolResult) any {
+	content := result.Content
 	switch ccName(tool) {
 	case "Bash":
 		return map[string]any{"stdout": content, "stderr": "", "interrupted": false, "isImage": false}
 	case "TodoWrite":
+		if result.IsError {
+			return content
+		}
 		// The list as set; the one before is not kept, so it is not given.
 		if items, err := todo.Parse(args); err == nil {
 			return map[string]any{"newTodos": items}

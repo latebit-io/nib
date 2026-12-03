@@ -805,3 +805,27 @@ func TestServe_PlanBlockedAndCleared(t *testing.T) {
 		t.Errorf("after /clear the plan was not emptied:\n%s", raw)
 	}
 }
+
+// TestServe_PlanApproved: a plan call the person was asked about, and
+// allowed, ends completed as well as setting the plan.
+func TestServe_PlanApproved(t *testing.T) {
+	provider := llmtest.NewScripted(
+		llmtest.ToolCalls(llmtest.Call("p1", todo.Name, `{"todos":[{"content":"fix","status":"pending"}]}`)),
+		llmtest.Text("working"),
+	)
+	gate := permission.New() // the tool has no policy: asked about
+	gate.SetMode(permission.Approve)
+	h := &host{t: t, agent: newAgent(t, provider, kit.Toolset{Tools: []kit.Tool{todo.Tool()}, Hooks: gate.Hooks()}),
+		opts:  SessionOptions{Describe: Tools(t.TempDir())},
+		setup: func(s *Session) { gate.SetAsker(s.Ask) }}
+	e := connect(t, Config{Open: h.open}, "{}")
+	id := e.open(t.TempDir())
+	if got := e.prompt(id, "go"); got != EndTurn {
+		t.Fatalf("prompt = %s", got)
+	}
+	updates, raw := e.snapshot()
+	done, ok := find(updates, updateToolDone, "p1")
+	if !strings.Contains(raw, `"sessionUpdate":"plan"`) || !ok || done.Status != statusCompleted {
+		t.Errorf("the approved plan call = %+v, %v; want the plan sent and the call completed\n%s", done, ok, raw)
+	}
+}

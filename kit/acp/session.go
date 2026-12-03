@@ -309,6 +309,8 @@ func (s *Session) endPlan(e event.AgentToolResult) bool {
 	if plan := s.describe.view(e.Name, e.Args).Plan; plan != nil && !e.IsError {
 		s.planShown = len(plan) > 0
 		s.client.update(planUpdate{SessionUpdate: updatePlan, Entries: plan})
+		// A permission question announced it: that announcement is closed too.
+		s.settle(e.CallID, statusCompleted, "")
 		return true
 	}
 	s.announce(s.describe.call(e.CallID, e.Name, e.Args))

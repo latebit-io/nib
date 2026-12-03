@@ -40,8 +40,12 @@ type args struct {
 	Todos []Item `json:"todos" desc:"The whole list, in order. Send it complete each time."`
 }
 
-// maxItems bounds the list: a plan is a few steps, not a backlog.
-const maxItems = 50
+// maxItems and maxStep bound the list: a plan is a few short steps, and
+// an editor is sent it whole, in one message.
+const (
+	maxItems = 50
+	maxStep  = 500
+)
 
 // Tool returns the tool that sets the list. It keeps nothing: a front end
 // reads the list from the call, and the model from its own history.
@@ -71,8 +75,11 @@ func check(items []Item) error {
 		return fmt.Errorf("%d steps; a list takes at most %d", len(items), maxItems)
 	}
 	for i, item := range items {
-		if strings.TrimSpace(item.Content) == "" {
+		switch {
+		case strings.TrimSpace(item.Content) == "":
 			return fmt.Errorf("step %d has no content", i+1)
+		case len(item.Content) > maxStep:
+			return fmt.Errorf("step %d is %d bytes; a step takes at most %d: say it in a few words", i+1, len(item.Content), maxStep)
 		}
 	}
 	return nil

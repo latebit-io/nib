@@ -1,6 +1,6 @@
-// Package herdr shows nib's state in its pane of Herdr, the terminal
-// multiplexer: an extension that reports through Herdr's command line.
-// Outside a Herdr pane it does nothing.
+// Package herdr shows nib's state in Herdr: in a Herdr Core terminal (the
+// desktop app's) by the escape sequence its programs write, in the older
+// multiplexer's pane through its command line; elsewhere, nothing.
 package herdr
 
 import (
@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,32 +32,42 @@ const (
 	ownerEnv = "NIB_HERDR_OWNER"
 )
 
-// states are Herdr's names for the states it shows.
+// states are the multiplexer's names for the states it shows; it has no
+// done, so a finished turn is idle.
 var states = map[presence.State]string{
 	presence.Idle:    "idle",
+	presence.Done:    "idle",
 	presence.Working: "working",
 	presence.Blocked: "blocked",
 }
 
-// Spec returns the herdr extension. It is on by default: outside a
-// Herdr pane it adds nothing.
+// Spec returns the herdr extension. It is on by default: outside Herdr
+// it adds nothing.
 func Spec() extension.Spec {
 	return extension.Spec{
 		Name:        "herdr",
-		Description: "Shows whether nib is working, blocked or idle in its Herdr pane.",
+		Description: "Shows whether nib is working, blocked or idle in Herdr.",
 		Default:     true,
 		New:         open,
 	}
 }
 
-// here is what the sessions of this process show in its pane.
+// here is what the sessions of this process show in Herdr: the
+// environment picks one place for all of them.
 var here = newSessions()
 
-// open brings the reporter for the pane nib runs in, from what Herdr sets
-// in it; outside Herdr, or inside a nib that reports for it, nothing.
+// open brings the reporter for where in Herdr nib runs, from what Herdr
+// sets there; outside Herdr, or inside a nib that reports for it, nothing.
 func open(context.Context, extension.Env) (extension.Extension, error) {
 	bin, pane := os.Getenv("HERDR_BIN_PATH"), os.Getenv("HERDR_PANE_ID")
-	if os.Getenv("HERDR_ENV") != "1" || bin == "" || pane == "" {
+	var r presence.Reporter
+	switch {
+	// Windows has no /dev/tty for the terminal's escape sequences.
+	case os.Getenv("HC_TERMINAL_ID") != "" && runtime.GOOS != "windows":
+		r = &terminal{path: tty, in: here}
+	case os.Getenv("HERDR_ENV") == "1" && bin != "" && pane != "":
+		r = &reporter{bin: bin, pane: pane, in: here}
+	default:
 		return extension.Extension{}, nil
 	}
 	self := strconv.Itoa(os.Getpid())
@@ -66,17 +77,17 @@ func open(context.Context, extension.Env) (extension.Extension, error) {
 	if err := os.Setenv(ownerEnv, self); err != nil {
 		return extension.Extension{}, fmt.Errorf("herdr: %w", err)
 	}
-	return extension.Extension{Reporter: &reporter{bin: bin, pane: pane, in: here}}, nil
+	return extension.Extension{Reporter: r}, nil
 }
 
-// sessions is what the sessions of one process show in their pane. Herdr
-// keeps one state a pane: it shows the one that needs the person soonest,
-// and is released once the last session leaves.
+// sessions is what the sessions of one process show in their pane or
+// terminal. Herdr keeps one state for it: it shows the one that needs the
+// person soonest, and is released once the last session leaves.
 type sessions struct {
 	mu    sync.Mutex
 	seq   int64  // the last sequence number sent: Herdr ignores a lower one
 	n     uint64 // counts what the sessions say
-	said  map[*reporter]said
+	said  map[presence.Reporter]said
 	shown presence.Status
 }
 
@@ -87,7 +98,24 @@ type said struct {
 	n uint64
 }
 
-func newSessions() *sessions { return &sessions{said: map[*reporter]said{}} }
+func newSessions() *sessions { return &sessions{said: map[presence.Reporter]said{}} }
+
+// record keeps r's status and returns what should show now. Under the lock.
+func (in *sessions) record(r presence.Reporter, s presence.Status) presence.Status {
+	in.n++
+	in.said[r] = said{s: s, n: in.n}
+	return in.top()
+}
+
+// leave forgets r and returns what should show now, zero once nobody is
+// left; ok is false when r never said anything. Under the lock.
+func (in *sessions) leave(r presence.Reporter) (top presence.Status, ok bool) {
+	if _, ok := in.said[r]; !ok {
+		return presence.Status{}, false
+	}
+	delete(in.said, r)
+	return in.top(), true
+}
 
 // reporter runs Herdr's command line for one session in a pane.
 type reporter struct {
@@ -147,9 +175,7 @@ func (r *reporter) Release() error {
 func (r *reporter) say(s presence.Status) ([]string, int64) {
 	r.in.mu.Lock()
 	defer r.in.mu.Unlock()
-	r.in.n++
-	r.in.said[r] = said{s: s, n: r.in.n}
-	if top := r.in.top(); top != r.in.shown {
+	if top := r.in.record(r, s); top != r.in.shown {
 		return r.show(top), r.in.seq
 	}
 	return nil, 0
@@ -161,17 +187,17 @@ func (r *reporter) say(s presence.Status) ([]string, int64) {
 func (r *reporter) leave() ([]string, int64) {
 	r.in.mu.Lock()
 	defer r.in.mu.Unlock()
-	if _, ok := r.in.said[r]; !ok {
+	top, ok := r.in.leave(r)
+	switch {
+	case !ok:
 		return nil, 0
-	}
-	delete(r.in.said, r)
-	if len(r.in.said) == 0 {
+	case top.State == 0:
 		r.in.shown = presence.Status{}
 		return r.args("release-agent"), r.in.seq
 	}
 	// Even if unchanged: the call that showed it may have been killed
 	// with r's session.
-	return r.show(r.in.top()), r.in.seq
+	return r.show(top), r.in.seq
 }
 
 // unshow forgets what the failed call numbered seq showed, so the next

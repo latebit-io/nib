@@ -51,7 +51,7 @@ func (r *reporter) await(want string) []string {
 }
 
 // TestPresence_Run: an extension's reporter hears the agent blocked
-// while the gate asks and while a server's question waits, idle at the
+// while the gate asks and while a server's question waits, done at the
 // end, and released when the extension is switched off.
 func TestPresence_Run(t *testing.T) {
 	_, sub := project(t)
@@ -86,8 +86,8 @@ func TestPresence_Run(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Only the latest status is sent: the working between may be skipped.
-	if log := r.await("idle"); slices.Index(log, asked) < 1 {
-		t.Errorf("told %q; want idle, blocked on the gate, then idle", log)
+	if log := r.await("done"); slices.Index(log, asked) < 1 {
+		t.Errorf("told %q; want idle, blocked on the gate, then done", log)
 	}
 
 	// The server's own words stay with the asker.
@@ -98,7 +98,7 @@ func TestPresence_Run(t *testing.T) {
 	if _, err := a.ask(context.Background(), elicit.Request{From: "docs", Message: "Your token, please"}); err != nil {
 		t.Fatal(err)
 	}
-	r.await("idle")
+	r.await("done")
 
 	if _, err := a.Switch(context.Background(), extension.Switches{Disable: []string{"pane"}}); err != nil {
 		t.Fatal(err)

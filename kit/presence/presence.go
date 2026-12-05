@@ -17,8 +17,10 @@ import (
 type State int
 
 const (
-	// Idle is an agent waiting for the person's next message.
+	// Idle is an agent that has not yet run, waiting for a first message.
 	Idle State = iota + 1
+	// Done is an agent whose run has ended, waiting for the next message.
+	Done
 	// Working is an agent at work on a run.
 	Working
 	// Blocked is a run waiting on the person to answer a question.
@@ -30,6 +32,8 @@ func (s State) String() string {
 	switch s {
 	case Idle:
 		return "idle"
+	case Done:
+		return "done"
 	case Working:
 		return "working"
 	case Blocked:
@@ -90,8 +94,8 @@ type Tracker struct {
 
 	mu        sync.Mutex
 	started   bool
-	following uint64 // the agent whose events count, numbered by Follow
-	working   bool
+	following uint64   // the agent whose events count, numbered by Follow
+	state     State    // the followed agent's
 	asks      []Status // the questions waiting, oldest first
 	asked     uint64   // the last question's number
 	entries   []*entry
@@ -108,7 +112,7 @@ type entry struct {
 // New returns a Tracker with no reporters, the agent idle.
 func New() *Tracker {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Tracker{ctx: ctx, cancel: cancel}
+	return &Tracker{ctx: ctx, cancel: cancel, state: Idle}
 }
 
 // Add reports to r from now on, starting with the status as it is. The
@@ -142,27 +146,28 @@ func (t *Tracker) Add(r Reporter) (remove func()) {
 func (t *Tracker) Start() { t.update(func() { t.started = true }) }
 
 // Follow returns what feeds the tracker an agent's events, in place of
-// the agent followed before: that one's late events change nothing. A
-// turn starting means working, a wait for a reply or the run's end idle.
+// the agent followed before: that one's late events change nothing. The
+// agent starts idle; a turn starting means working, a wait for a reply or
+// the run's end done.
 func (t *Tracker) Follow() (observe func(event.Event)) {
 	var mine uint64
 	t.update(func() {
 		t.following++
-		mine, t.working = t.following, false
+		mine, t.state = t.following, Idle
 	})
-	set := func(working bool) {
+	set := func(s State) {
 		t.update(func() {
 			if t.following == mine {
-				t.working = working
+				t.state = s
 			}
 		})
 	}
 	return func(ev event.Event) {
 		switch ev.(type) {
 		case event.AgentTurnStart:
-			set(true)
+			set(Working)
 		case event.AgentWaiting, event.AgentDone:
-			set(false)
+			set(Done)
 		}
 	}
 }
@@ -238,10 +243,8 @@ func (t *Tracker) status() Status {
 		return Status{}
 	case n > 0:
 		return t.asks[n-1]
-	case t.working:
-		return Status{State: Working}
 	}
-	return Status{State: Idle}
+	return Status{State: t.state}
 }
 
 // serve tells e's reporter each question, then each status that differs

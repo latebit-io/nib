@@ -35,6 +35,8 @@ func (a *Agent) translate(ev agentevent.Event) {
 	switch e := ev.(type) {
 	case agentevent.MessageUpdate:
 		a.bus.Publish(event.AgentToken{Text: e.Delta})
+	case agentevent.ThinkingUpdate:
+		a.bus.Publish(event.AgentThought{Text: e.Delta})
 	case agentevent.TurnUsage:
 		a.bus.Publish(event.AgentTurnUsage{
 			Turn:             e.Turn,

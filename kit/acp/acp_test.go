@@ -193,11 +193,14 @@ func (e *client) snapshot() ([]seen, string) {
 }
 
 // said is the text of the agent's message chunks so far.
-func (e *client) said() string {
+func (e *client) said() string { return e.streamed(updateMessage) }
+
+// streamed is the text of the chunks of one kind so far.
+func (e *client) streamed(kind string) string {
 	updates, _ := e.snapshot()
 	var b strings.Builder
 	for _, u := range updates {
-		if c, ok := u.Content.(map[string]any); ok && u.SessionUpdate == updateMessage {
+		if c, ok := u.Content.(map[string]any); ok && u.SessionUpdate == kind {
 			text, _ := c["text"].(string) // not a text block: nothing to add
 			b.WriteString(text)
 		}
@@ -827,5 +830,20 @@ func TestServe_PlanApproved(t *testing.T) {
 	done, ok := find(updates, updateToolDone, "p1")
 	if !strings.Contains(raw, `"sessionUpdate":"plan"`) || !ok || done.Status != statusCompleted {
 		t.Errorf("the approved plan call = %+v, %v; want the plan sent and the call completed\n%s", done, ok, raw)
+	}
+}
+
+// TestServe_Thoughts: the model's reasoning reaches the editor as thought
+// chunks, apart from the answer.
+func TestServe_Thoughts(t *testing.T) {
+	provider := llmtest.NewScripted([]llm.StreamEvent{{Thinking: "weighing "}, {Thinking: "it"}, {Token: "answer"}, {Done: true}})
+	h := &host{t: t, agent: newAgent(t, provider, kit.Toolset{})}
+	e := connect(t, Config{Open: h.open}, "{}")
+	id := e.open(t.TempDir())
+	if got := e.prompt(id, "go"); got != EndTurn || e.said() != "answer" {
+		t.Fatalf("prompt = %s, said %q; want the answer alone in the message", got, e.said())
+	}
+	if got := e.streamed(updateThought); got != "weighing it" {
+		t.Errorf("thoughts = %q; want weighing it", got)
 	}
 }

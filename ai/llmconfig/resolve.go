@@ -110,46 +110,52 @@ func ResolveProfile(cfg *Config, name string) *Resolved {
 	if !ok {
 		return nil
 	}
-	r := &Resolved{
-		BaseURL:       p.BaseURL,
-		Model:         p.Model,
-		APIKeyEnv:     p.APIKeyEnv,
-		Profile:       name,
-		OAuthProvider: p.OAuthProvider,
-		API:           p.API,
+	r := &Resolved{BaseURL: DefaultBaseURL, Model: DefaultModel}
+	applyProfile(r, p, name)
+	signIn := p.signInOnly()
+	if !signIn {
+		resolveKey(r)
 	}
-	if p.PromptCaching != nil {
-		r.PromptCaching = *p.PromptCaching
-	}
-	if r.BaseURL == "" {
-		r.BaseURL = DefaultBaseURL
-	}
-	if r.Model == "" {
-		r.Model = DefaultModel
-	}
-	// OAuth-only profiles (no APIKeyEnv, e.g. chatgpt, copilot) use
-	// token-based auth exclusively — skip key resolution and env overrides
-	// so ambient LLM_API_KEY can't leak into an OAuth endpoint.
-	oauthOnly := r.OAuthProvider != "" && p.APIKeyEnv == ""
-	if !oauthOnly {
-		if r.APIKeyEnv == "" {
-			r.APIKeyEnv = DefaultKeyEnv
-		}
-		if r.APIKeyEnv != "" {
-			r.apiKey = os.Getenv(r.APIKeyEnv)
-		}
-		if v := os.Getenv("LLM_BASE_URL"); v != "" {
-			r.BaseURL = v
-		}
-		if v := os.Getenv("LLM_MODEL"); v != "" {
-			r.Model = v
-		}
-		if v := os.Getenv("LLM_API_KEY"); v != "" {
-			r.APIKeyEnv = DefaultKeyEnv
-			r.apiKey = v
-		}
-	}
+	applyEnv(r, signIn)
 	return r
+}
+
+// signInOnly reports a profile that authenticates by sign-in alone (e.g.
+// chatgpt, copilot): no key is resolved for it, so an ambient LLM_API_KEY
+// cannot leak into its endpoint.
+func (p Profile) signInOnly() bool {
+	return p.OAuthProvider != "" && p.APIKeyEnv == ""
+}
+
+// resolveKey reads the key from the profile's variable, or from
+// LLM_API_KEY, which wins.
+func resolveKey(r *Resolved) {
+	if r.APIKeyEnv == "" {
+		r.APIKeyEnv = DefaultKeyEnv
+	}
+	r.apiKey = os.Getenv(r.APIKeyEnv)
+	if v := os.Getenv("LLM_API_KEY"); v != "" {
+		r.APIKeyEnv = DefaultKeyEnv
+		r.apiKey = v
+	}
+}
+
+// applyEnv applies the environment's overrides, last so nothing clobbers
+// them. A sign-in profile keeps its endpoint and model, which belong to
+// its backend; the effort means the same everywhere.
+func applyEnv(r *Resolved, signIn bool) {
+	if v := os.Getenv("LLM_EFFORT"); v != "" {
+		r.Effort = v
+	}
+	if signIn {
+		return
+	}
+	if v := os.Getenv("LLM_BASE_URL"); v != "" {
+		r.BaseURL = v
+	}
+	if v := os.Getenv("LLM_MODEL"); v != "" {
+		r.Model = v
+	}
 }
 
 // applyProfile copies non-zero fields from a Profile into a Resolved.
@@ -168,6 +174,7 @@ func applyProfile(r *Resolved, p Profile, name string) {
 	}
 	r.PromptCaching = p.PromptCaching != nil && *p.PromptCaching
 	r.OAuthProvider = p.OAuthProvider
+	r.Effort = p.Effort
 	r.API = p.API
 }
 
@@ -181,61 +188,36 @@ func resolve(cfg *Config) *Resolved {
 		Profile:   "env",
 	}
 
-	// Look up active profile. Determine oauthOnly from the profile definition
-	// before applyProfile runs — applyProfile doesn't clear APIKeyEnv, so
-	// checking r.APIKeyEnv after would always see the DefaultKeyEnv default.
-	oauthOnly := false
+	signIn := false
 	if cfg.Active != "" {
 		if p, ok := cfg.Profiles[cfg.Active]; ok {
-			oauthOnly = p.OAuthProvider != "" && p.APIKeyEnv == ""
+			signIn = p.signInOnly()
 			applyProfile(r, p, cfg.Active)
 		} else {
 			slog.Warn("llmconfig: active profile not found", "profile", cfg.Active)
 		}
 	}
 
-	// OAuth-only profiles (no APIKeyEnv, e.g. chatgpt, copilot) use
-	// token-based auth exclusively — skip key resolution and env overrides.
-	if oauthOnly {
-		return r
-	}
-
-	// Resolve API key from the named env var.
-	if r.APIKeyEnv != "" {
-		r.apiKey = os.Getenv(r.APIKeyEnv)
-	}
-
-	// Resolve API key from LLM_API_KEY override.
-	if v := os.Getenv("LLM_API_KEY"); v != "" {
-		r.APIKeyEnv = DefaultKeyEnv
-		r.apiKey = v
-	}
-
-	// Auto-fallback: if no API key yet and no OAuth available, try built-in
-	// profiles in priority order. Uses cfg.Profiles (not builtinProfiles)
-	// so file overrides are respected.
-	if r.apiKey == "" && r.OAuthProvider == "" {
-		for _, name := range builtinFallbackOrder {
-			p, ok := cfg.Profiles[name]
-			if !ok {
-				continue
-			}
-			if key := os.Getenv(p.APIKeyEnv); key != "" {
-				applyProfile(r, p, name)
-				r.apiKey = key
-				break
+	if !signIn {
+		resolveKey(r)
+		// Auto-fallback: if no API key yet and no OAuth available, try built-in
+		// profiles in priority order. Uses cfg.Profiles (not builtinProfiles)
+		// so file overrides are respected.
+		if r.apiKey == "" && r.OAuthProvider == "" {
+			for _, name := range builtinFallbackOrder {
+				p, ok := cfg.Profiles[name]
+				if !ok {
+					continue
+				}
+				if key := os.Getenv(p.APIKeyEnv); key != "" {
+					applyProfile(r, p, name)
+					r.apiKey = key
+					break
+				}
 			}
 		}
 	}
-
-	// Environment variable overrides (highest priority) — applied after
-	// fallback so they can't be clobbered by it.
-	if v := os.Getenv("LLM_BASE_URL"); v != "" {
-		r.BaseURL = v
-	}
-	if v := os.Getenv("LLM_MODEL"); v != "" {
-		r.Model = v
-	}
+	applyEnv(r, signIn)
 
 	return r
 }
@@ -290,6 +272,9 @@ func mergeConfigs(dst, src *Config) {
 		}
 		if sp.API != "" {
 			dp.API = sp.API
+		}
+		if sp.Effort != "" {
+			dp.Effort = sp.Effort
 		}
 		dst.Profiles[name] = dp
 	}

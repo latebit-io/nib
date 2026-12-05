@@ -28,10 +28,13 @@ type responses struct {
 	endpoint string
 	provider string // labels errors and [AuthError.Provider]
 	model    string
-	effort   Effort // reasoning effort; "" omits the reasoning field
+	effort   Effort // reasoning effort; "" leaves the provider default
 	client   *http.Client
 	// instructions is sent when a conversation has no system message.
 	instructions string
+	// summary asks for a summary of the reasoning ("auto"), streamed for
+	// display. Not for every account: OpenAI's API refuses an unverified one.
+	summary string
 
 	// maxTokensState's zero value omits max_output_tokens so the
 	// provider default applies until the agent escalates.
@@ -50,6 +53,16 @@ func newResponses(endpoint, provider, model string, auth Auth, effort Effort) *r
 		client: apiClient()}
 }
 
+// reasoning is the request's reasoning control, or nil to leave the
+// provider's defaults.
+func (r *responses) reasoning() *responsesReasoning {
+	rs := responsesReasoning{Effort: openAIEffort(r.effort), Summary: r.summary}
+	if rs == (responsesReasoning{}) {
+		return nil
+	}
+	return &rs
+}
+
 // Stream sends a request to the endpoint and returns a channel of
 // streaming events. Nothing is stored on the server: every request
 // carries the whole conversation.
@@ -62,11 +75,9 @@ func (r *responses) Stream(ctx context.Context, messages []Message, tools []Tool
 		Tools:           toolsToResponsesTools(tools),
 		Stream:          true,
 		MaxOutputTokens: r.MaxTokens(),
+		Reasoning:       r.reasoning(),
 	}
-	if eff := openAIEffort(r.effort); eff != "" {
-		request.Reasoning = &responsesReasoning{Effort: eff}
-	}
-	slog.Debug("responses request", "provider", r.provider, "model", r.model,
+	slog.Debug("responses request", "provider", r.provider, "model", r.model, "reasoning", request.Reasoning,
 		"instructions_len", len(request.Instructions), "input_items", len(input), "tools", len(tools))
 	body, err := json.Marshal(request)
 	if err != nil {
@@ -107,9 +118,10 @@ type responsesRequest struct {
 }
 
 // responsesReasoning carries the Responses-API reasoning control. Effort is
-// one of low|medium|high.
+// one of low|medium|high; Summary asks for the reasoning's summary.
 type responsesReasoning struct {
-	Effort string `json:"effort"`
+	Effort  string `json:"effort,omitempty"`
+	Summary string `json:"summary,omitempty"`
 }
 
 // responsesMessageItem is a role-based message in the Responses API input.
@@ -283,6 +295,8 @@ type pendingCall struct {
 // responsesStreamState accumulates state across a Codex SSE stream.
 type responsesStreamState struct {
 	calls map[int]*pendingCall
+	// thought is set once a summary has streamed: later parts get a break.
+	thought bool
 }
 
 // handleEvent processes a single Codex SSE event. Returns a StreamEvent to
@@ -293,6 +307,16 @@ func (s *responsesStreamState) handleEvent(evt responsesSSEEvent, raw []byte) (*
 		// A refusal is the model's answer too: dropping it would end the turn empty.
 		if evt.Delta != "" {
 			return &StreamEvent{Token: evt.Delta}, nil
+		}
+	case "response.reasoning_summary_text.delta":
+		if evt.Delta != "" {
+			s.thought = true
+			return &StreamEvent{Thinking: evt.Delta}, nil
+		}
+	case "response.reasoning_summary_part.added":
+		// A new paragraph of the summary.
+		if s.thought {
+			return &StreamEvent{Thinking: "\n\n"}, nil
 		}
 	case "response.output_item.added":
 		if err := s.handleItemAdded(evt); err != nil {
@@ -350,7 +374,11 @@ func incompleteReason(evt responsesSSEEvent) (reason string, incomplete bool) {
 // other items take them too, so the bound is on how many calls there are.
 func (s *responsesStreamState) handleItemAdded(evt responsesSSEEvent) error {
 	var item responsesOutputItem
-	if err := json.Unmarshal(evt.Item, &item); err != nil || item.Type != "function_call" {
+	if err := json.Unmarshal(evt.Item, &item); err != nil {
+		slog.Warn("responses: unmarshal output item", "err", err)
+		return nil
+	}
+	if item.Type != "function_call" {
 		return nil
 	}
 	if _, known := s.calls[evt.OutputIndex]; !known && len(s.calls) >= maxToolCalls {

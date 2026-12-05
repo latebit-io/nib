@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/latebit-io/nib/ai/llm"
 	"github.com/latebit-io/nib/kit/frontmatter"
 	"github.com/latebit-io/nib/kit/internal/filecap"
 	"github.com/latebit-io/nib/kit/toolperm"
@@ -53,11 +54,6 @@ const (
 	// IsolationWorktree runs the child in a dedicated git worktree.
 	IsolationWorktree Isolation = "worktree"
 )
-
-// validEfforts is the set of accepted effort levels (empty = inherit).
-var validEfforts = map[string]bool{
-	"": true, "low": true, "medium": true, "high": true, "xhigh": true, "max": true,
-}
 
 // Definition is a parsed, validated subagent specification.
 type Definition struct {
@@ -170,7 +166,7 @@ func Parse(path string, source Source) (Definition, error) {
 	if _, err := toolperm.ParseField([]string(m.DisallowedTools)); err != nil {
 		return Definition{}, fmt.Errorf("parse %s: invalid disallowedTools: %w", path, err)
 	}
-	if !validEfforts[strings.ToLower(strings.TrimSpace(m.Effort))] {
+	if !llm.Effort(strings.ToLower(strings.TrimSpace(m.Effort))).IsValid() {
 		return Definition{}, fmt.Errorf("parse %s: invalid effort %q (low|medium|high|xhigh|max)", path, m.Effort)
 	}
 	if m.MaxTurns < 0 {

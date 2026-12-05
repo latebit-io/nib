@@ -56,7 +56,8 @@ func IsTemporary(err error) bool {
 
 // WithRetry retries, under policy, a failure before any event is forwarded:
 // an error from Stream, or one its first event carries. So Stream returns at
-// that event, the last one for a turn of tool calls alone. Panics on an invalid policy.
+// that event, the last one for a turn of tool calls alone. Streamed thinking
+// is an event too: a failure after it is not retried. Panics on an invalid policy.
 func WithRetry(inner Provider, policy RetryPolicy) Provider {
 	if err := policy.Validate(); err != nil {
 		panic(err)

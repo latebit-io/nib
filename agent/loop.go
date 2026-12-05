@@ -274,8 +274,8 @@ func (a *Agent) endOn(ctx context.Context, err error) event.EndReason {
 // finalized assistant message plus the truncation signal the loop
 // dispatches on.
 //
-// Streaming events ([event.MessageStart], [event.MessageUpdate],
-// [event.MessageEnd]) are emitted as the stream progresses. A truncated
+// Streaming events ([event.MessageStart], [event.ThinkingUpdate],
+// [event.MessageUpdate], [event.MessageEnd]) are emitted as the stream progresses. A truncated
 // terminal event is reported via [turnResult.Truncated] (NOT as an
 // error) so the loop can route it to the [Hooks.OnTruncated] hook.
 func (a *Agent) processTurn(ctx context.Context, msgs []llm.Message, tools []llm.ToolDef, turn int) (turnResult, error) {
@@ -317,6 +317,9 @@ func (a *Agent) processTurn(ctx context.Context, msgs []llm.Message, tools []llm
 				// payload-limit breach, mid-stream stall): surface the
 				// real cause instead of the opaque errProviderClosedEarly.
 				return broken(ev.Err)
+			}
+			if ev.Thinking != "" {
+				a.send(ctx, event.ThinkingUpdate{Delta: ev.Thinking})
 			}
 			if ev.Token != "" {
 				content.WriteString(ev.Token)
@@ -806,7 +809,7 @@ func (a *Agent) send(ctx context.Context, ev event.Event) {
 		return
 	}
 	switch ev.(type) {
-	case event.MessageUpdate, event.TurnUsage:
+	case event.MessageUpdate, event.ThinkingUpdate, event.TurnUsage:
 		a.offer(ev)
 	case event.AgentEnd:
 		// Consumers end their read loop on this, so it is never dropped

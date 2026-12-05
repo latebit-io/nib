@@ -109,9 +109,11 @@ Resolved via `ai/llmconfig`:
 1. Hardcoded defaults
 2. `~/.nib/llm.json` (global)
 3. `<root>/.project/llm.json` (project-local)
-4. Env vars (`LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL`, or profile-specific keys)
+4. Env vars (`LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL`, `LLM_EFFORT`, or profile-specific keys)
 
 A profile with `oauth_provider` (the built-in `chatgpt` and `copilot`) signs in instead of taking a key: `nib login <profile>` runs the provider's sign-in (ChatGPT in the browser, Copilot with a code to enter on GitHub) and keeps the token in `~/.nib/auth.json` for later sessions, which refresh it. A key saved by an earlier nib-code in `keys.json` is used when the environment has none.
+
+A profile's `effort` (or `LLM_EFFORT`, which also applies to a sign-in profile) sets how hard the model reasons: `low`, `medium`, `high`, `xhigh` or `max`; any other value is refused. Unset, the provider decides, and some models then do not reason at all. Where the provider shows its model's reasoning, an editor shows it as the agent's thoughts (ACP's `agent_thought_chunk`), apart from the answer: a summary of Anthropic's thinking, which nib asks for when an effort is set, the reasoning some Chat Completions providers stream (`reasoning_content` or `reasoning`), and on the ChatGPT backend a summary of the reasoning, which nib asks for. The terminal does not print it.
 
 A profile's `api` names the wire format: `chat` (OpenAI-compatible chat completions), `messages` (Anthropic) or `responses` (Open Responses, `<base_url>/responses`). Without it, an `anthropic.com` base URL speaks `messages` and anything else `chat`.
 

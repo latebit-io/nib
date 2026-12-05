@@ -71,7 +71,8 @@ func SignIns(dir string) []string {
 
 // Login signs the person in to the OAuth provider of the model profile
 // named profile, as resolved for dir, and keeps the token where
-// [ResolveProvider] finds it. A profile that uses an API key is an error.
+// [ResolveProvider] finds it. A profile that uses an API key, or one a
+// session would refuse, is an error.
 func Login(ctx context.Context, dir, profile string, opts LoginOptions) error {
 	cfg, _ := llmconfig.Resolve(dir)
 	r := llmconfig.ResolveProfile(cfg, profile)
@@ -80,6 +81,11 @@ func Login(ctx context.Context, dir, profile string, opts LoginOptions) error {
 	}
 	if r.OAuthProvider == "" {
 		return fmt.Errorf("nib: profile %s uses an API key, not a sign-in: set %s", profile, r.APIKeyEnv)
+	}
+	// Refused before the flow: a sign-in replaces the saved one, and a
+	// session would refuse this profile anyway.
+	if err := r.Validate(); err != nil {
+		return fmt.Errorf("nib: %w", err)
 	}
 	store, err := oauthStore()
 	if err != nil {

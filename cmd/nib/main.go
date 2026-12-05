@@ -8,7 +8,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -261,7 +260,7 @@ func warn(what string, err error) {
 // closed: process lifetime is the only meaningful scope for a
 // single-shot CLI.
 func setupLogging(debug bool) {
-	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	slog.SetDefault(slog.New(slog.DiscardHandler))
 	if !debug {
 		return
 	}

@@ -70,6 +70,15 @@ func TestResponsesRequest_ReasoningSerialization(t *testing.T) {
 	if strings.Contains(string(data), "reasoning") {
 		t.Errorf("nil reasoning must be omitted; got %s", data)
 	}
+	// Only the ChatGPT backend asks for a summary: OpenAI's API refuses one
+	// to an unverified account.
+	data = mustJSON(t, responsesRequest{Model: "m", Reasoning: NewCodexAPI("m", nil, "").reasoning()})
+	if !strings.Contains(string(data), `"reasoning":{"summary":"auto"}`) {
+		t.Errorf("Codex: want a summary asked for, no effort; got %s", data)
+	}
+	if r := NewResponsesAPI("https://x", "m", nil, "").reasoning(); r != nil {
+		t.Errorf("Responses: reasoning = %+v; want none", r)
+	}
 }
 
 // TestOpenAIProviders_StoreEffort locks the constructor wiring: the effort

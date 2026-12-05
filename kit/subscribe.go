@@ -7,7 +7,8 @@ import (
 
 // DropPolicy says what the bus does when a subscriber's inbox is full:
 // [Block] applies backpressure, [Drop] discards and counts the loss in
-// [Subscription.Drops]. Zero is Drop for tokens and usage, else Block.
+// [Subscription.Drops]. Zero is Drop for tokens, thoughts and usage, else
+// Block.
 type DropPolicy int
 
 const (
@@ -32,8 +33,8 @@ type SubscribeOptions struct {
 	// BufferSize is the subscriber inbox capacity. Values below one use 64.
 	BufferSize int
 
-	// OnStreamingFull controls delivery when AgentToken or AgentTurnUsage
-	// would block. Zero resolves to Drop.
+	// OnStreamingFull controls delivery when AgentToken, AgentThought or
+	// AgentTurnUsage would block. Zero resolves to Drop.
 	OnStreamingFull DropPolicy
 
 	// OnControlFull controls delivery for every other event. Zero resolves
@@ -78,7 +79,7 @@ func toEventBusOptions(opts SubscribeOptions) eventbus.SubscribeOptions {
 
 func isStreamingEvent(ev event.Event) bool {
 	switch ev.(type) {
-	case event.AgentToken, event.AgentTurnUsage:
+	case event.AgentToken, event.AgentThought, event.AgentTurnUsage:
 		return true
 	default:
 		return false

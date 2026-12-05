@@ -16,6 +16,7 @@ func TestIsStreamingEvent(t *testing.T) {
 	}{
 		{event.AgentToken{}, true},
 		{event.AgentTurnUsage{}, true},
+		{event.AgentThought{}, true},
 		{event.AgentError{}, false},
 		{event.AgentDone{}, false},
 	}

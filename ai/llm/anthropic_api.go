@@ -93,6 +93,9 @@ type anthropicRequest struct {
 type anthropicThinking struct {
 	Type         string `json:"type"`
 	BudgetTokens int    `json:"budget_tokens,omitempty"`
+	// Display "summarized" streams a summary of the thinking; current
+	// models default to "omitted", which streams empty thinking text.
+	Display string `json:"display,omitempty"`
 }
 
 // anthropicOutputConfig carries the effort level for adaptive thinking.
@@ -408,7 +411,7 @@ func (a *AnthropicAPI) buildAnthropicRequest(messages []Message, tools []ToolDef
 		if anthropicBudgetThinking(a.model) {
 			req.Thinking = &anthropicThinking{Type: "enabled", BudgetTokens: budget}
 		} else {
-			req.Thinking = &anthropicThinking{Type: "adaptive"}
+			req.Thinking = &anthropicThinking{Type: "adaptive", Display: "summarized"}
 			req.OutputConfig = &anthropicOutputConfig{Effort: anthropicEffort(a.model, a.effort)}
 		}
 	}
@@ -464,6 +467,10 @@ type anthropicStreamState struct {
 	// truncated is set when the Anthropic message_delta reports
 	// stop_reason="max_tokens", i.e., the model hit the output cap.
 	truncated bool
+	// thought is set once thinking has streamed, from block thoughtIn: a
+	// later block's thinking opens with a break, or the two run together.
+	thought   bool
+	thoughtIn int
 }
 
 // handleBlockStart processes a content_block_start event. A non-nil error
@@ -494,43 +501,52 @@ func (s *anthropicStreamState) handleBlockStart(data string) error {
 	return nil
 }
 
-// handleBlockDelta processes a content_block_delta event. It returns a
-// token string for text deltas and a non-nil error when a size limit is
-// exceeded — the caller ends the stream with it.
-func (s *anthropicStreamState) handleBlockDelta(data string) (token string, err error) {
+// handleBlockDelta processes a content_block_delta event. It returns the
+// event to stream for a text or thinking delta, else nil, and a non-nil
+// error when a size limit is exceeded — the caller ends the stream with it.
+func (s *anthropicStreamState) handleBlockDelta(data string) (*StreamEvent, error) {
 	var evt anthropicContentBlockDelta
 	if err := json.Unmarshal([]byte(data), &evt); err != nil {
 		slog.Warn("anthropic: unmarshal content_block_delta", "err", err, "data", data[:min(len(data), 200)])
-		return "", nil
+		return nil, nil
 	}
 	block, ok := s.blocks[evt.Index]
 	if !ok {
 		slog.Warn("anthropic: delta for unknown block", "index", evt.Index)
-		return "", nil
+		return nil, nil
 	}
 	switch evt.Delta.Type {
 	case "text_delta":
-		return evt.Delta.Text, nil
+		if evt.Delta.Text != "" {
+			return &StreamEvent{Token: evt.Delta.Text}, nil
+		}
 	case "input_json_delta":
 		if block.args.Len()+len(evt.Delta.PartialJSON) > maxToolArgBytes {
-			return "", fmt.Errorf("tool arguments exceeded %d bytes", maxToolArgBytes)
+			return nil, fmt.Errorf("tool arguments exceeded %d bytes", maxToolArgBytes)
 		}
 		block.args.WriteString(evt.Delta.PartialJSON)
 	case "thinking_delta":
-		// Reasoning text is captured for replay, NOT surfaced as a token —
-		// it is internal reasoning, not assistant output. Abort on overflow
-		// rather than silently truncate: a capped thinking text would no
-		// longer match the provider-issued signature, so a later replay /
-		// tool-result turn would 400 even though this turn looked clean.
+		// Kept for replay and shown apart from the answer. Overflow aborts: a
+		// truncated text would no longer match its signature, and the next
+		// turn would 400.
 		if block.thinking.Len()+len(evt.Delta.Thinking) > maxThinkingBytes {
-			return "", fmt.Errorf("thinking exceeded %d bytes", maxThinkingBytes)
+			return nil, fmt.Errorf("thinking exceeded %d bytes", maxThinkingBytes)
 		}
 		block.thinking.WriteString(evt.Delta.Thinking)
+		if evt.Delta.Thinking == "" {
+			break
+		}
+		text := evt.Delta.Thinking
+		if s.thought && s.thoughtIn != evt.Index {
+			text = "\n\n" + text
+		}
+		s.thought, s.thoughtIn = true, evt.Index
+		return &StreamEvent{Thinking: text}, nil
 	case "signature_delta":
 		// The signature must be preserved verbatim for replay.
 		block.signature += evt.Delta.Signature
 	}
-	return "", nil
+	return nil, nil
 }
 
 // handleMessageDelta processes a message_delta event.
@@ -576,11 +592,11 @@ func (s *anthropicStreamState) dispatchEvent(ctx context.Context, eventType, dat
 	case "content_block_delta":
 		// Terminal on tool-arg or thinking-text overflow, rather than
 		// persist a signature-mismatched trace that 400s on the next turn.
-		token, err := s.handleBlockDelta(data)
-		if err != nil || token == "" {
+		ev, err := s.handleBlockDelta(data)
+		if err != nil || ev == nil {
 			return false, err
 		}
-		return !trySend(ctx, ch, StreamEvent{Token: token}), nil
+		return !trySend(ctx, ch, *ev), nil
 	case "message_delta":
 		s.handleMessageDelta(data)
 	case "message_stop":

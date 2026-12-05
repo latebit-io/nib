@@ -754,3 +754,32 @@ func TestSSE_ToolArgOverflowEmitsError(t *testing.T) {
 		t.Fatalf("handleChunk err = %v; want the tool-call limit error", err)
 	}
 }
+
+// TestAgentStream_Thinking: the reasoning relays stream, under either
+// name, is thinking, beside the answer's own text.
+func TestAgentStream_Thinking(t *testing.T) {
+	for _, field := range []string{"reasoning_content", "reasoning"} {
+		s := &sseStreamState{}
+		ch := make(chan StreamEvent, 1)
+		stop, err := s.handleChunk(context.Background(), `{"choices":[{"delta":{"content":"","`+field+`":"hmm"}}]}`, ch)
+		if err != nil || stop {
+			t.Fatalf("%s: handleChunk = %v, %v", field, stop, err)
+		}
+		if ev := <-ch; ev.Thinking != "hmm" || ev.Token != "" {
+			t.Errorf("%s: event = %+v; want thinking only", field, ev)
+		}
+	}
+}
+
+// TestAgentStream_ReasoningNotText: reasoning in another shape than text
+// is left out, and the chunk's answer text still streams.
+func TestAgentStream_ReasoningNotText(t *testing.T) {
+	s := &sseStreamState{}
+	ch := make(chan StreamEvent, 1)
+	if _, err := s.handleChunk(context.Background(), `{"choices":[{"delta":{"content":"hi","reasoning":{"text":"x"}}}]}`, ch); err != nil {
+		t.Fatal(err)
+	}
+	if ev := <-ch; ev.Token != "hi" || ev.Thinking != "" {
+		t.Errorf("event = %+v; want the text alone", ev)
+	}
+}

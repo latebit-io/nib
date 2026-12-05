@@ -24,6 +24,8 @@ func NewCodexAPI(model string, auth Auth, effort Effort) *CodexAPI {
 	r := newResponses(codexEndpoint, codexProviderName, model, auth, effort)
 	// The ChatGPT backend refuses a request without instructions.
 	r.instructions = "You are a helpful coding assistant."
+	// The ChatGPT backend gives every account a summary of the reasoning.
+	r.summary = "auto"
 	return &CodexAPI{r}
 }
 

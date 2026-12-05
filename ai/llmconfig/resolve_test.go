@@ -649,7 +649,7 @@ func TestSaveSelection_RoundtripWithResolve(t *testing.T) {
 // setupResolveTest creates temp config files and sets env vars for a resolve test.
 func setupResolveTest(t *testing.T, globalJSON, projectJSON string, env map[string]string) (globalPath, projectRoot string) {
 	t.Helper()
-	for _, key := range []string{"LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL"} {
+	for _, key := range []string{"LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL", "LLM_EFFORT"} {
 		t.Setenv(key, "")
 	}
 	// Clear built-in profile env vars so auto-fallback doesn't trigger unexpectedly.
@@ -762,6 +762,14 @@ func TestValidate(t *testing.T) {
 	if r := (&Resolved{Profile: "p", BaseURL: "https://x/v1", Model: "m", API: "carrier-pigeon", apiKey: "k"}); r.HasProvider() {
 		t.Error("an unknown api must not count as a provider")
 	}
+	// A misspelt effort is refused, not run at the provider's default; the
+	// case and spacing it was written with do not matter.
+	if r := (&Resolved{Profile: "p", BaseURL: "https://x/v1", Model: "m", Effort: "hihg", apiKey: "k"}); r.Validate() == nil {
+		t.Error("an unknown effort must be refused")
+	}
+	if r := (&Resolved{Profile: "p", BaseURL: "https://x/v1", Model: "m", Effort: " High ", apiKey: "k"}); r.Validate() != nil {
+		t.Errorf("effort High: %v", r.Validate())
+	}
 }
 
 // TestCleartext keeps the cases of kit/internal/httporigin's
@@ -780,5 +788,32 @@ func TestCleartext(t *testing.T) {
 	// The origin is what gets logged: no password, path or key.
 	if origin, _ := cleartext("http://user:secret@api.example:8080/v1?key=k"); origin != "http://api.example:8080" {
 		t.Errorf("cleartext origin = %q; want http://api.example:8080", origin)
+	}
+}
+
+// TestResolve_Effort: a profile sets the effort, by either path, and
+// LLM_EFFORT overrides it, for a sign-in profile as well as a keyed one.
+// A profile without one does not inherit another's.
+func TestResolve_Effort(t *testing.T) {
+	for _, c := range []struct {
+		name, global string
+		env          map[string]string
+		want         string
+	}{
+		{"sign-in profile", `{"active":"chatgpt","profiles":{"chatgpt":{"oauth_provider":"openai","model":"m","effort":"low"}}}`, nil, "low"},
+		{"LLM_EFFORT on a sign-in profile", `{"active":"chatgpt","profiles":{"chatgpt":{"oauth_provider":"openai","model":"m","effort":"low"}}}`, map[string]string{"LLM_EFFORT": "high"}, "high"},
+		{"fallback does not inherit", `{"active":"bare","profiles":{"bare":{"effort":"low"}}}`, map[string]string{"ANTHROPIC_API_KEY": "k"}, ""},
+		{"LLM_EFFORT survives fallback", `{"active":"bare","profiles":{"bare":{}}}`, map[string]string{"ANTHROPIC_API_KEY": "k", "LLM_EFFORT": "high"}, "high"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			global, _ := setupResolveTest(t, c.global, "", c.env)
+			cfg, r := resolveWithPaths(global, "")
+			if r.Effort != c.want {
+				t.Errorf("Resolve: effort = %q; want %q", r.Effort, c.want)
+			}
+			if p := ResolveProfile(cfg, cfg.Active); c.want != "" && p.Effort != c.want {
+				t.Errorf("ResolveProfile: effort = %q; want %q", p.Effort, c.want)
+			}
+		})
 	}
 }

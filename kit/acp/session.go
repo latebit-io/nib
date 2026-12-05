@@ -265,6 +265,10 @@ func (s *Session) show(ev event.Event) {
 		if e.Text != "" {
 			s.client.update(chunkUpdate{SessionUpdate: updateMessage, Content: textBlock(e.Text)})
 		}
+	case event.AgentThought:
+		if e.Text != "" {
+			s.client.update(chunkUpdate{SessionUpdate: updateThought, Content: textBlock(e.Text)})
+		}
 	case event.AgentToolCall:
 		// A plan is not a tool call: the editor is sent it once it is set.
 		if s.describe.view(e.Name, e.Args).Plan != nil {

@@ -38,6 +38,9 @@ type Profile struct {
 	// API is the wire format the endpoint speaks: [APIChat], [APIMessages]
 	// or [APIResponses]. Empty picks one from the base URL and sign-in.
 	API string `json:"api,omitempty"`
+	// Effort is the reasoning effort (low|medium|high|xhigh|max). Empty is
+	// the provider's default, which for some models is no reasoning at all.
+	Effort string `json:"effort,omitempty"`
 }
 
 // Wire formats a [Profile] can name in API.
@@ -116,17 +119,26 @@ func (r *Resolved) HasProvider() bool {
 }
 
 // Validate reports what keeps the profile from building a provider other
-// than missing credentials: an api nib does not know, or a ChatGPT
-// sign-in pointed away from its backend.
+// than missing credentials: an api or effort nib does not know, or a
+// ChatGPT sign-in pointed away from its backend.
 func (r *Resolved) Validate() error {
 	if _, ok := r.wireAPI(); !ok {
 		return fmt.Errorf("profile %s: unknown api %q (use %s, %s or %s)", r.Profile, r.API, APIChat, APIMessages, APIResponses)
+	}
+	if !r.effort().IsValid() {
+		return fmt.Errorf("profile %s: unknown effort %q (use low, medium, high, xhigh or max)", r.Profile, r.Effort)
 	}
 	// A ChatGPT token is for the Codex backend alone, whatever base_url says.
 	if r.chatGPT() && r.API != "" && r.API != APIResponses {
 		return fmt.Errorf("profile %s: a ChatGPT sign-in works only with the Codex backend, not api %q", r.Profile, r.API)
 	}
 	return nil
+}
+
+// effort is the reasoning effort as the provider takes it, whatever the
+// case and spacing it was written with.
+func (r *Resolved) effort() llm.Effort {
+	return llm.Effort(strings.ToLower(strings.TrimSpace(r.Effort)))
 }
 
 // chatGPT reports whether the profile signs in with ChatGPT rather than
@@ -188,17 +200,11 @@ func (r *Resolved) SetAPIKey(key string) {
 func (r *Resolved) NewProvider() llm.Provider {
 	// Try API key first — works for both pure API-key profiles and
 	// dual-mode profiles (like anthropic) where the key takes priority.
-	effort := llm.Effort(r.Effort)
-	if !effort.IsValid() {
-		// A typo would otherwise silently degrade to the provider default
-		// inside the adapter; log it so the misconfiguration is visible.
-		slog.Warn("llmconfig: unknown effort, using provider default", "effort", r.Effort)
-		effort = ""
-	}
 	if err := r.Validate(); err != nil {
 		slog.Warn("llmconfig: no provider built", "err", err)
 		return nil
 	}
+	effort := r.effort()
 	api, _ := r.wireAPI() // Validate accepted it
 	var auth llm.Auth
 	switch {

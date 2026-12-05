@@ -2,6 +2,7 @@ package llm
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -236,6 +237,10 @@ type sseChunk struct {
 		Delta struct {
 			Content   string         `json:"content"`
 			ToolCalls []sseDeltaCall `json:"tool_calls"`
+			// The reasoning some providers stream: DeepSeek, and relays such as
+			// OpenRouter, each under its own name.
+			ReasoningContent looseText `json:"reasoning_content"`
+			Reasoning        looseText `json:"reasoning"`
 		} `json:"delta"`
 		FinishReason *string `json:"finish_reason"`
 	} `json:"choices"`
@@ -243,6 +248,20 @@ type sseChunk struct {
 	// Error is a failure streamed inside an HTTP-200 response (OpenAI,
 	// OpenRouter); it ends the stream.
 	Error *apiError `json:"error,omitempty"`
+}
+
+// looseText is a string field that providers do not agree on the shape
+// of: anything but a string is left empty rather than failing the chunk
+// that carries it, with its answer text and tool calls.
+type looseText string
+
+// UnmarshalJSON implements [json.Unmarshaler].
+func (t *looseText) UnmarshalJSON(data []byte) error {
+	var s string
+	if json.Unmarshal(data, &s) == nil {
+		*t = looseText(s)
+	}
+	return nil
 }
 
 // sseUsage is the token consumption data from the provider.
@@ -444,8 +463,9 @@ func (s *sseStreamState) handleChunk(ctx context.Context, data string, ch chan<-
 	}
 
 	choice := chunk.Choices[0]
-	if delta := choice.Delta.Content; delta != "" {
-		if !trySend(ctx, ch, StreamEvent{Token: delta}) {
+	thinking := string(cmp.Or(choice.Delta.ReasoningContent, choice.Delta.Reasoning))
+	if delta := choice.Delta.Content; delta != "" || thinking != "" {
+		if !trySend(ctx, ch, StreamEvent{Token: delta, Thinking: thinking}) {
 			return true, nil
 		}
 	}

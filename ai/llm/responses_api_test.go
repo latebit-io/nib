@@ -189,3 +189,29 @@ func TestResponsesAPI_RedirectStaysOnOrigin(t *testing.T) {
 		t.Error("the request reached the other origin")
 	}
 }
+
+// TestResponsesStream_Thinking: a reasoning summary streams as thinking,
+// and a later part opens with a paragraph break, the first one with none.
+func TestResponsesStream_Thinking(t *testing.T) {
+	s := &responsesStreamState{calls: map[int]*pendingCall{}}
+	for _, c := range []struct{ typ, delta, want string }{
+		{"response.reasoning_summary_part.added", "", ""},
+		{"response.reasoning_summary_text.delta", "checking the file", "checking the file"},
+		{"response.reasoning_summary_part.added", "", "\n\n"},
+	} {
+		ev, err := s.handleEvent(responsesSSEEvent{Type: c.typ, Delta: c.delta}, nil)
+		if err != nil {
+			t.Fatalf("%s: %v", c.typ, err)
+		}
+		var got string
+		if ev != nil {
+			got = ev.Thinking
+			if ev.Token != "" {
+				t.Errorf("%s streamed a token %q", c.typ, ev.Token)
+			}
+		}
+		if got != c.want {
+			t.Errorf("%s = %q; want %q", c.typ, got, c.want)
+		}
+	}
+}

@@ -210,6 +210,7 @@ type updateParams struct {
 // The kinds of update nib sends.
 const (
 	updateMessage  = "agent_message_chunk"
+	updateThought  = "agent_thought_chunk"
 	updateToolCall = "tool_call"
 	updateToolDone = "tool_call_update"
 	updateCommands = "available_commands_update"

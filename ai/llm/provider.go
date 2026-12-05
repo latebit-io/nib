@@ -118,8 +118,12 @@ type Usage struct {
 
 // StreamEvent is one chunk from the LLM stream.
 type StreamEvent struct {
-	// Token is the text delta (may be empty on the final event).
+	// Token is the text delta, empty on the final event and on one that
+	// carries only Thinking.
 	Token string
+	// Thinking is a delta of the model's reasoning, as far as the provider
+	// shows it, for a person to follow: it is not part of the answer.
+	Thinking string
 	// ToolCalls are the accumulated tool calls (populated when Done is true).
 	ToolCalls []ToolCall
 	// Reasoning is the assistant turn's reasoning trace, populated when Done

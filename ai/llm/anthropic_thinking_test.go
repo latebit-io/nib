@@ -19,13 +19,16 @@ func feedStart(t *testing.T, s *anthropicStreamState, data string) {
 	}
 }
 
-func feedDelta(t *testing.T, s *anthropicStreamState, data string) string {
+func feedDelta(t *testing.T, s *anthropicStreamState, data string) StreamEvent {
 	t.Helper()
-	tok, err := s.handleBlockDelta(data)
+	ev, err := s.handleBlockDelta(data)
 	if err != nil {
 		t.Fatalf("handleBlockDelta(%s): %v", data, err)
 	}
-	return tok
+	if ev == nil {
+		return StreamEvent{}
+	}
+	return *ev
 }
 
 // mustJSON marshals v, failing the test on an error.
@@ -44,11 +47,12 @@ func TestAnthropicStream_CapturesThinking(t *testing.T) {
 	// A thinking block, then a tool_use block — reasoning must be captured
 	// alongside the tool call, in order.
 	feedStart(t, s, `{"index":0,"content_block":{"type":"thinking"}}`)
-	if tok := feedDelta(t, s, `{"index":0,"delta":{"type":"thinking_delta","thinking":"step one "}}`); tok != "" {
-		t.Errorf("thinking_delta surfaced a token %q; reasoning must not be streamed as output", tok)
+	// Thinking streams apart from the answer, never as a token.
+	if ev := feedDelta(t, s, `{"index":0,"delta":{"type":"thinking_delta","thinking":"step one "}}`); ev.Token != "" || ev.Thinking != "step one " {
+		t.Errorf("thinking_delta streamed %+v; want it as thinking only", ev)
 	}
-	if tok := feedDelta(t, s, `{"index":0,"delta":{"type":"thinking_delta","thinking":"step two"}}`); tok != "" {
-		t.Errorf("thinking_delta surfaced a token %q", tok)
+	if ev := feedDelta(t, s, `{"index":0,"delta":{"type":"thinking_delta","thinking":"step two"}}`); ev.Token != "" || ev.Thinking != "step two" {
+		t.Errorf("thinking_delta streamed %+v; want it as thinking only", ev)
 	}
 	feedDelta(t, s, `{"index":0,"delta":{"type":"signature_delta","signature":"SIG=="}}`)
 	feedStart(t, s, `{"index":1,"content_block":{"type":"tool_use","id":"t1","name":"bash"}}`)
@@ -227,7 +231,8 @@ func TestAnthropicRequest_BudgetThinkingOnPre46Models(t *testing.T) {
 }
 
 // Current models reject budget_tokens with a 400; effort must go through
-// adaptive thinking and output_config.effort.
+// adaptive thinking and output_config.effort. The thinking is asked for as
+// a summary: current models stream it empty by default.
 func TestAnthropicRequest_AdaptiveThinkingOnCurrentModels(t *testing.T) {
 	a := NewAnthropicAPI("https://x", "claude-sonnet-5-5", AnthropicKeyAuth("k"), false, EffortHigh)
 	req := a.buildAnthropicRequest([]Message{{Role: "user", Content: "hi"}}, nil)
@@ -237,7 +242,7 @@ func TestAnthropicRequest_AdaptiveThinkingOnCurrentModels(t *testing.T) {
 		t.Fatalf("marshal: %v", err)
 	}
 	body := string(data)
-	for _, want := range []string{`"thinking":{"type":"adaptive"}`, `"output_config":{"effort":"high"}`} {
+	for _, want := range []string{`"thinking":{"type":"adaptive","display":"summarized"}`, `"output_config":{"effort":"high"}`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("request JSON missing %s; got %s", want, body)
 		}
@@ -297,5 +302,24 @@ func TestAnthropicRequest_ThinkingDisabledByDefault(t *testing.T) {
 	data := mustJSON(t, req)
 	if strings.Contains(string(data), "thinking") || strings.Contains(string(data), "output_config") {
 		t.Errorf("request JSON must omit thinking and output_config when effort is unset; got %s", data)
+	}
+}
+
+// TestAnthropicStream_ThinkingBlocksApart: the thinking of a later block,
+// as interleaved between tool calls, opens with a break.
+func TestAnthropicStream_ThinkingBlocksApart(t *testing.T) {
+	s := newAnthropicState()
+	feedStart(t, s, `{"index":0,"content_block":{"type":"thinking"}}`)
+	feedStart(t, s, `{"index":2,"content_block":{"type":"thinking"}}`)
+	var got strings.Builder
+	for _, d := range []string{
+		`{"index":0,"delta":{"type":"thinking_delta","thinking":"read main.go"}}`,
+		`{"index":0,"delta":{"type":"thinking_delta","thinking":" first."}}`,
+		`{"index":2,"delta":{"type":"thinking_delta","thinking":"Now the tests."}}`,
+	} {
+		got.WriteString(feedDelta(t, s, d).Thinking)
+	}
+	if want := "read main.go first.\n\nNow the tests."; got.String() != want {
+		t.Errorf("thoughts = %q; want %q", got.String(), want)
 	}
 }

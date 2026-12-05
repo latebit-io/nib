@@ -104,6 +104,13 @@ type MessageUpdate struct {
 	Delta string
 }
 
+// ThinkingUpdate carries a delta of the model's reasoning, as far as the
+// provider shows it: for a person to follow, not part of the message.
+type ThinkingUpdate struct {
+	// Delta is the reasoning text newly streamed.
+	Delta string
+}
+
 // MessageEnd signals the assistant message has finished streaming and the
 // final content + tool calls are now available.
 type MessageEnd struct {
@@ -207,6 +214,9 @@ func (MessageStart) agentEvent() {}
 
 // agentEvent satisfies [Event].
 func (MessageUpdate) agentEvent() {}
+
+// agentEvent satisfies [Event].
+func (ThinkingUpdate) agentEvent() {}
 
 // agentEvent satisfies [Event].
 func (MessageEnd) agentEvent() {}

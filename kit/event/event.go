@@ -28,6 +28,13 @@ type AgentToken struct {
 	Text string
 }
 
+// AgentThought delivers the model's reasoning as it streams, as far as
+// the provider shows it: for a person to follow, not part of the answer.
+type AgentThought struct {
+	// Text is the reasoning text delta.
+	Text string
+}
+
 // AgentDone signals the agent loop has finished.
 type AgentDone struct {
 	// Success is true when the run completed or stopped by policy (turn
@@ -157,6 +164,9 @@ type AgentTurnUsage struct {
 
 // Event marks AgentToken as a kit agent event.
 func (AgentToken) Event() {}
+
+// Event marks AgentThought as a kit agent event.
+func (AgentThought) Event() {}
 
 // Event marks AgentDone as a kit agent event.
 func (AgentDone) Event() {}

@@ -140,6 +140,27 @@ func TestReporter_Sessions(t *testing.T) {
 	}
 }
 
+// TestReporter_Retry: a status whose call failed is not taken as shown:
+// the next session to report it sends it again.
+func TestReporter_Retry(t *testing.T) {
+	broken, _ := fakeHerdr(t, true)
+	bin, calls := fakeHerdr(t, false)
+	in := newSessions()
+	a, b := &reporter{bin: broken, pane: "p7", in: in}, &reporter{bin: bin, pane: "p7", in: in}
+	ctx := context.Background()
+	working := presence.Status{State: presence.Working}
+	if a.Report(ctx, working) == nil {
+		t.Fatal("broken Herdr: no error")
+	}
+	if in.shown != (presence.Status{}) {
+		t.Fatalf("after a failed call, shown = %+v; want nothing", in.shown)
+	}
+	if err := b.Report(ctx, working); err != nil {
+		t.Fatal(err)
+	}
+	expecter(t, calls)("pane report-agent " + pane + " --state working")
+}
+
 // TestReporter_Fails: a failed call is an error carrying what Herdr said.
 func TestReporter_Fails(t *testing.T) {
 	bin, _ := fakeHerdr(t, true)

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/latebit-io/nib/kit/extension"
+	"github.com/latebit-io/nib/kit/presence"
 )
 
 // TestOpen: in a Herdr pane it can name, the extension brings the pane's
@@ -36,6 +37,24 @@ func TestOpen(t *testing.T) {
 				t.Errorf("%+v, %v; want nothing", ext, err)
 			}
 		})
+	}
+}
+
+// TestUnshow: a failed call is forgotten only while it is the newest; one
+// a newer call overtook leaves that call's status shown.
+func TestUnshow(t *testing.T) {
+	in := newSessions()
+	a, b := &reporter{pane: "p7", in: in}, &reporter{pane: "p7", in: in}
+	_, older := a.say(presence.Status{State: presence.Working})
+	blocked := presence.Status{State: presence.Blocked, Message: "approve bash"}
+	_, newer := b.say(blocked)
+	a.unshow(older)
+	if in.shown != blocked {
+		t.Errorf("after the older call failed, shown = %+v; want %+v", in.shown, blocked)
+	}
+	b.unshow(newer)
+	if in.shown != (presence.Status{}) {
+		t.Errorf("after the newest call failed, shown = %+v; want nothing", in.shown)
 	}
 }
 

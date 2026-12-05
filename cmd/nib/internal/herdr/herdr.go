@@ -100,7 +100,7 @@ func (r *reporter) Report(ctx context.Context, s presence.Status) error {
 	if _, ok := states[s.State]; !ok {
 		return fmt.Errorf("herdr: no state for %v", s.State)
 	}
-	args := r.say(s)
+	args, seq := r.say(s)
 	if args == nil {
 		return nil
 	}
@@ -110,6 +110,7 @@ func (r *reporter) Report(ctx context.Context, s presence.Status) error {
 	cmd.WaitDelay = time.Second
 	out, err := cmd.CombinedOutput()
 	if err != nil {
+		r.unshow(seq)
 		out = bytes.TrimSpace(out)
 		if len(out) > maxOutput {
 			out = out[:maxOutput]
@@ -123,16 +124,18 @@ func (r *reporter) Report(ctx context.Context, s presence.Status) error {
 // sessions, or is released with the last. It does not wait for Herdr,
 // which may hang, as nib is leaving; Herdr clears a pane once nib quits.
 func (r *reporter) Release() error {
-	args := r.leave()
+	args, seq := r.leave()
 	if args == nil {
 		return nil
 	}
 	cmd := exec.Command(r.bin, args...)
 	if err := cmd.Start(); err != nil {
+		r.unshow(seq)
 		return fmt.Errorf("herdr %s: %w", args[1], err)
 	}
 	go func() {
 		if err := cmd.Wait(); err != nil {
+			r.unshow(seq)
 			slog.Debug("herdr: "+args[1], "err", err)
 		}
 	}()
@@ -140,38 +143,50 @@ func (r *reporter) Release() error {
 }
 
 // say records r's status and returns the call showing what the pane
-// should now, or nil when it shows that already.
-func (r *reporter) say(s presence.Status) []string {
+// should now, and its number; nil when it shows that already.
+func (r *reporter) say(s presence.Status) ([]string, int64) {
 	r.in.mu.Lock()
 	defer r.in.mu.Unlock()
 	r.in.n++
 	r.in.said[r] = said{s: s, n: r.in.n}
 	if top := r.in.top(); top != r.in.shown {
-		return r.show(top)
+		return r.show(top), r.in.seq
 	}
-	return nil
+	return nil, 0
 }
 
-// leave forgets r and returns the call showing what the pane should now:
-// the other sessions' status, or none. Nil when r never said anything.
-func (r *reporter) leave() []string {
+// leave forgets r and returns the call showing what the pane should now,
+// the other sessions' status or none, and its number. Nil when r never
+// said anything.
+func (r *reporter) leave() ([]string, int64) {
 	r.in.mu.Lock()
 	defer r.in.mu.Unlock()
 	if _, ok := r.in.said[r]; !ok {
-		return nil
+		return nil, 0
 	}
 	delete(r.in.said, r)
 	if len(r.in.said) == 0 {
 		r.in.shown = presence.Status{}
-		return r.args("release-agent")
+		return r.args("release-agent"), r.in.seq
 	}
 	// Even if unchanged: the call that showed it may have been killed
 	// with r's session.
-	return r.show(r.in.top())
+	return r.show(r.in.top()), r.in.seq
 }
 
-// show records s as shown and returns the call that shows it. Under the
-// lock, as args numbers it.
+// unshow forgets what the failed call numbered seq showed, so the next
+// report sends it again; not once a newer call is made, as Herdr keeps
+// that one.
+func (r *reporter) unshow(seq int64) {
+	r.in.mu.Lock()
+	defer r.in.mu.Unlock()
+	if r.in.seq == seq {
+		r.in.shown = presence.Status{}
+	}
+}
+
+// show records s as shown, until its call fails, and returns that call.
+// Under the lock, as args numbers it.
 func (r *reporter) show(s presence.Status) []string {
 	r.in.shown = s
 	extra := []string{"--state", states[s.State]}

@@ -3,6 +3,7 @@ package permission
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -218,5 +219,37 @@ func TestGate_Ask(t *testing.T) {
 	}
 	if _, _, err := g.Ask(context.Background(), Request{Tool: "bash", CallID: "7", Args: `{"command":"rm x"}`}); err != nil || !g.Approved(call) {
 		t.Errorf("the call the person said yes to is not approved (%v)", err)
+	}
+}
+
+// TestGate_OnAsk: the watcher hears of each question while it waits,
+// the gate's own and one put through Ask, and of nothing answered unasked.
+func TestGate_OnAsk(t *testing.T) {
+	g := New()
+	g.SetMode(Approve)
+	var log []string
+	g.OnAsk(func(r Request) func() {
+		log = append(log, "ask "+r.Tool)
+		return func() { log = append(log, "answered "+r.Tool) }
+	})
+	g.SetAsker(func(_ context.Context, r Request) (Decision, error) {
+		log = append(log, "asking "+r.Tool)
+		return Allow, nil
+	})
+	call(t, g, "1", "bash", `{"command":"ls"}`)
+	if _, _, err := g.Ask(context.Background(), Request{Tool: "edit"}); err != nil {
+		t.Fatal(err)
+	}
+	g.Register("read", Unasked)
+	call(t, g, "2", "read", `{}`)
+	want := []string{"ask bash", "asking bash", "answered bash", "ask edit", "asking edit", "answered edit"}
+	if !slices.Equal(log, want) {
+		t.Errorf("log = %q; want %q", log, want)
+	}
+	// An overlay shares the session's watcher.
+	log = nil
+	call(t, g.Overlay(), "3", "bash", `{"command":"pwd"}`)
+	if len(log) != 3 {
+		t.Errorf("overlay log = %q; want the question watched", log)
 	}
 }

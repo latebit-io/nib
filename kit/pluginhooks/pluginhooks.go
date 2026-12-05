@@ -218,7 +218,8 @@ type job struct {
 
 // jobs are the runnable hooks of ev whose matcher fits subject: a tool
 // name (matched by Claude Code's names too), why a session starts or
-// ends, or a subagent's type. Events without one ignore the matcher.
+// ends, a subagent's type, or a notification's type. Events without one
+// ignore the matcher.
 func (d *Dispatcher) jobs(ev hookspec.Event, subject string) []job {
 	if d == nil {
 		return nil
@@ -231,7 +232,7 @@ func (d *Dispatcher) jobs(ev hookspec.Event, subject string) []job {
 				if !hookmap.Matches(g, subject) {
 					continue
 				}
-			case hookspec.SessionStart, hookspec.SessionEnd, hookspec.SubagentStop:
+			case hookspec.SessionStart, hookspec.SessionEnd, hookspec.SubagentStop, hookspec.Notification:
 				if !g.Matches(subject) {
 					continue
 				}
@@ -557,6 +558,14 @@ func (d *Dispatcher) Stop(ctx context.Context, last string, active bool) string 
 func (d *Dispatcher) SubagentStop(ctx context.Context, agentType, last string) {
 	d.run(ctx, hookspec.SubagentStop, agentType, 0, func(in *hookrun.Input) {
 		in.AgentType, in.LastAssistantMessage = agentType, last
+	})
+}
+
+// Notification runs the Notification hooks of kind, such as
+// permission_prompt, for their side effects: they cannot block anything.
+func (d *Dispatcher) Notification(ctx context.Context, kind, message string) {
+	d.run(ctx, hookspec.Notification, kind, 0, func(in *hookrun.Input) {
+		in.NotificationType, in.Message = kind, message
 	})
 }
 

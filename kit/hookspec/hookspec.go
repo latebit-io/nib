@@ -32,6 +32,17 @@ const (
 	PreCompact Event = "PreCompact"
 	// SessionEnd fires once when a session ends.
 	SessionEnd Event = "SessionEnd"
+	// Notification fires when the agent waits on the person; the matcher
+	// matches the notification type, such as [PermissionPrompt].
+	Notification Event = "Notification"
+)
+
+// Notification types, as Claude Code names them.
+const (
+	// PermissionPrompt is a tool call waiting for the person's approval.
+	PermissionPrompt = "permission_prompt"
+	// ElicitationDialog is an MCP server's question waiting for an answer.
+	ElicitationDialog = "elicitation_dialog"
 )
 
 // known is the set of events the engine can emit. Others parse fine but
@@ -39,6 +50,7 @@ const (
 var known = map[Event]bool{
 	PreToolUse: true, PostToolUse: true, UserPromptSubmit: true,
 	SessionStart: true, Stop: true, SubagentStop: true, PreCompact: true, SessionEnd: true,
+	Notification: true,
 }
 
 // Known reports whether the engine recognizes (and can emit) the event.

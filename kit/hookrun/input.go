@@ -27,6 +27,10 @@ type Input struct {
 	StopHookActive       *bool  `json:"stop_hook_active,omitempty"`
 	LastAssistantMessage string `json:"last_assistant_message,omitempty"`
 	AgentType            string `json:"agent_type,omitempty"`
+
+	// Message is what a Notification says; NotificationType its kind.
+	Message          string `json:"message,omitempty"`
+	NotificationType string `json:"notification_type,omitempty"`
 }
 
 func (in Input) encode() ([]byte, error) { return json.Marshal(in) }

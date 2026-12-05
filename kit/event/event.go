@@ -22,6 +22,10 @@ type Event interface {
 
 // --- Streaming + lifecycle events ---
 
+// AgentTurnStart signals the agent is starting a model turn: the run is
+// at work, after a prompt, a reply to a waiting run or a tool batch.
+type AgentTurnStart struct{}
+
 // AgentToken delivers streaming text from the LLM.
 type AgentToken struct {
 	// Text is the text delta from the LLM stream.
@@ -161,6 +165,9 @@ type AgentTurnUsage struct {
 }
 
 // --- Marker method implementations ---
+
+// Event marks AgentTurnStart as a kit agent event.
+func (AgentTurnStart) Event() {}
 
 // Event marks AgentToken as a kit agent event.
 func (AgentToken) Event() {}

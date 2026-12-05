@@ -82,25 +82,35 @@ func (s *Subscription) policy(streaming bool) DropPolicy {
 	return s.controlPolicy
 }
 
-func (s *Subscription) deliverContext(ctx context.Context, ev event.Event, streaming bool) error {
-	defer s.deliverWG.Done()
-	if s.policy(streaming) == Block {
-		select {
-		case s.inbox <- ev:
-			return nil
-		case <-s.done:
-			return nil
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
+// offer delivers ev if the inbox takes it now, or drops it under Drop,
+// and ends the delivery. False means a Block send must wait: [wait] then
+// owns the delivery.
+func (s *Subscription) offer(ev event.Event, streaming bool) bool {
 	select {
 	case s.inbox <- ev:
 	case <-s.done:
 	default:
+		if s.policy(streaming) == Block {
+			return false
+		}
 		s.drops.Add(1)
 	}
-	return nil
+	s.deliverWG.Done()
+	return true
+}
+
+// wait delivers ev once the inbox has room, the subscription closes or
+// ctx ends, and ends the delivery. It fails only with ctx.Err().
+func (s *Subscription) wait(ctx context.Context, ev event.Event) error {
+	defer s.deliverWG.Done()
+	select {
+	case s.inbox <- ev:
+		return nil
+	case <-s.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (s *Subscription) signalDone() {

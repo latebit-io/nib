@@ -12,6 +12,7 @@ import (
 	"github.com/latebit-io/nib/kit"
 	"github.com/latebit-io/nib/kit/editor"
 	"github.com/latebit-io/nib/kit/permission"
+	"github.com/latebit-io/nib/kit/presence"
 	"github.com/latebit-io/nib/kit/toolperm"
 )
 
@@ -24,6 +25,9 @@ type Extension struct {
 	Toolset kit.Toolset
 	// Prompt is added to the system prompt. Empty adds nothing.
 	Prompt string
+	// Reporter, when set, is told what the session's agent is doing, such
+	// as for a terminal multiplexer, while the extension is on.
+	Reporter presence.Reporter
 	// Close releases what the extension holds. Nil when it holds nothing.
 	Close func() error
 }

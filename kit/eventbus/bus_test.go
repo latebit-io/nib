@@ -455,3 +455,46 @@ func TestSubscribeRacingCloseIsSafe(t *testing.T) {
 	b.Close()
 	wg.Wait()
 }
+
+// TestPublishWaitsOnFullInboxesApart: two full Block inboxes wait side
+// by side, so one draining gets the event while the other stays full.
+func TestPublishWaitsOnFullInboxesApart(t *testing.T) {
+	b := newTestBus()
+	t.Cleanup(b.Close)
+	first := mustSubscribe(t, b, SubscribeOptions{BufferSize: 1})
+	second := mustSubscribe(t, b, SubscribeOptions{BufferSize: 1})
+	b.Publish(controlEvent{sequence: 1})
+
+	done := make(chan struct{})
+	go func() {
+		b.Publish(controlEvent{sequence: 2})
+		close(done)
+	}()
+	if got := receive(t, second); got != (controlEvent{sequence: 1}) {
+		t.Fatalf("second's first event = %#v", got)
+	}
+	if got := receive(t, second); got != (controlEvent{sequence: 2}) {
+		t.Errorf("second got %#v while first was still full; want event 2", got)
+	}
+	select {
+	case <-done:
+		t.Fatal("publication returned while first's inbox was full")
+	default:
+	}
+	receive(t, first)
+	receive(t, first)
+	<-done
+}
+
+// TestPublishToInboxesWithRoomAllocatesOnce: fan-out to inboxes with room
+// starts no goroutine; the one allocation is the subscriber snapshot.
+func TestPublishToInboxesWithRoomAllocatesOnce(t *testing.T) {
+	b := newTestBus()
+	t.Cleanup(b.Close)
+	mustSubscribe(t, b, SubscribeOptions{BufferSize: 1000})
+	mustSubscribe(t, b, SubscribeOptions{BufferSize: 1000})
+	var ev event.Event = controlEvent{sequence: 1}
+	if allocs := testing.AllocsPerRun(100, func() { b.Publish(ev) }); allocs > 1 {
+		t.Errorf("Publish to two subscribers allocates %.0f times; want at most 1", allocs)
+	}
+}

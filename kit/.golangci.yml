@@ -74,6 +74,17 @@ linters:
             - $gostd
             - "github.com/latebit-io/nib/kit/event"
 
+        # The presence port knows the event vocabulary and nothing of the
+        # tools it reports to: a multiplexer's adapter lives outside kit.
+        presence-isolation:
+          list-mode: strict
+          files:
+            - "**/kit/presence/*.go"
+            - "!$test"
+          allow:
+            - $gostd
+            - "github.com/latebit-io/nib/kit/event$"
+
         # Process execution is confined to the enumerated packages. A new
         # package is denied until listed here (fail-closed).
         exec-allowlist:

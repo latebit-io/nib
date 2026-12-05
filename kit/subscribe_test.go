@@ -19,6 +19,7 @@ func TestIsStreamingEvent(t *testing.T) {
 		{event.AgentThought{}, true},
 		{event.AgentError{}, false},
 		{event.AgentDone{}, false},
+		{event.AgentTurnStart{}, false},
 	}
 	for _, test := range tests {
 		if got := isStreamingEvent(test.ev); got != test.want {

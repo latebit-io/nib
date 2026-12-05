@@ -87,6 +87,10 @@ type Request struct {
 // not provide one cannot leave the run hanging.
 type Asker func(ctx context.Context, r Request) (Decision, error)
 
+// Watcher is told of each question as it goes to the person, and calls
+// the func it returns once the question is answered or given up.
+type Watcher func(r Request) (answered func())
+
 const (
 	// rejected is what the model reads when the person says no.
 	rejected = "The person rejected this call. Try a different approach or move on."
@@ -111,6 +115,7 @@ type session struct {
 	mu       sync.Mutex
 	mode     Mode
 	asker    Asker
+	watch    Watcher
 	always   map[string]bool  // tool + "\x00" + scope
 	approved map[string]grant // calls the person allowed, by ID, until they end
 }
@@ -134,6 +139,14 @@ func (g *Gate) Overlay() *Gate {
 func (g *Gate) SetAsker(a Asker) {
 	g.s.mu.Lock()
 	g.s.asker = a
+	g.s.mu.Unlock()
+}
+
+// OnAsk sets who is told while a question waits on the person, such as
+// a status shown outside the session. Nil tells nobody.
+func (g *Gate) OnAsk(w Watcher) {
+	g.s.mu.Lock()
+	g.s.watch = w
 	g.s.mu.Unlock()
 }
 
@@ -223,8 +236,7 @@ func (g *Gate) after(_ context.Context, c kit.AfterToolCallInput) (kit.AfterTool
 }
 
 func (g *Gate) before(ctx context.Context, c kit.BeforeToolCallInput) (kit.BeforeToolCallResult, error) {
-	mode, asker := g.Mode(), g.asker()
-	if mode == Autonomous {
+	if g.Mode() == Autonomous {
 		return kit.BeforeToolCallResult{}, nil
 	}
 	g.mu.Lock()
@@ -244,7 +256,9 @@ func (g *Gate) before(ctx context.Context, c kit.BeforeToolCallInput) (kit.Befor
 		return kit.BeforeToolCallResult{}, nil
 	case known:
 		return g.allow(c), nil
-	case asker == nil:
+	}
+	asker := g.asker()
+	if asker == nil {
 		return kit.BeforeToolCallResult{Block: true, Reason: nobody}, nil
 	}
 	req := Request{Tool: c.Name, CallID: c.CallID, Args: c.Args, Detail: check.Detail, Reason: check.Reason}
@@ -267,11 +281,18 @@ func (g *Gate) before(ctx context.Context, c kit.BeforeToolCallInput) (kit.Befor
 	return kit.BeforeToolCallResult{Block: true, Reason: rejected}, nil
 }
 
-// asker returns who is asked now.
+// asker returns who is asked now, with the watcher told while it waits.
 func (g *Gate) asker() Asker {
 	g.s.mu.Lock()
-	defer g.s.mu.Unlock()
-	return g.s.asker
+	ask, watch := g.s.asker, g.s.watch
+	g.s.mu.Unlock()
+	if ask == nil || watch == nil {
+		return ask
+	}
+	return func(ctx context.Context, r Request) (Decision, error) {
+		defer watch(r)()
+		return ask(ctx, r)
+	}
 }
 
 // allow lets the call run and records the approval for [Gate.Approved].

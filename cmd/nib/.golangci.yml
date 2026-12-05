@@ -3,6 +3,7 @@ version: "2"
 # nib is the base agent and proves the kit boundary: it builds on kit/,
 # ai/ and stdlib only. If nib needs the loop itself, or a library kit
 # wraps, kit is missing something: extend kit rather than reach past it.
+# Its own adapters to third-party tools sit in internal/, outside kit.
 linters:
   enable:
     - depguard
@@ -18,6 +19,7 @@ linters:
             - $gostd
             - github.com/latebit-io/nib/kit
             - github.com/latebit-io/nib/ai
+            - github.com/latebit-io/nib/cmd/nib/internal
         # Tests also stand up a real MCP server to talk to.
         kit-boundary-tests:
           list-mode: strict
@@ -27,4 +29,15 @@ linters:
             - $gostd
             - github.com/latebit-io/nib/kit
             - github.com/latebit-io/nib/ai
+            - github.com/latebit-io/nib/cmd/nib/internal
             - github.com/modelcontextprotocol/go-sdk/mcp
+        # A third-party adapter is an extension over the presence port:
+        # it knows those two and nothing else of nib.
+        adapters-are-extensions:
+          list-mode: strict
+          files:
+            - "**/cmd/nib/internal/**/*.go"
+          allow:
+            - $gostd
+            - github.com/latebit-io/nib/kit/extension$
+            - github.com/latebit-io/nib/kit/presence$

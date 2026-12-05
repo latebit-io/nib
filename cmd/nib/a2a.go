@@ -108,7 +108,7 @@ func runServe(args []string) error {
 		return setupErr("%v", err)
 	}
 	defer closeAssembly(assembly)
-	defer assembly.Hooks.SessionEnd(context.WithoutCancel(ctx), "other")
+	defer assembly.EndSession(context.WithoutCancel(ctx), "other")
 	assembly.StartSession(ctx, "startup")
 
 	handler, err := a2a.NewServer(a2a.ServerConfig{

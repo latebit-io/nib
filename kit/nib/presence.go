@@ -23,17 +23,14 @@ func watchQuestions(gate *permission.Gate, tracker *presence.Tracker) {
 }
 
 // watchForms is ask, marking the agent blocked while a server's question
-// waits on the person. Nil stays nil: nobody is asked.
+// waits on the person. Nil stays nil: nobody is asked. The status names
+// the server, never its text: reporters may pass it where others see it.
 func watchForms(ask elicit.Asker, tracker *presence.Tracker) elicit.Asker {
 	if ask == nil {
 		return nil
 	}
 	return func(ctx context.Context, r elicit.Request) (elicit.Result, error) {
-		what := r.From
-		if r.Message != "" {
-			what += ": " + r.Message
-		}
-		defer tracker.Ask(presence.Input, termsafe.Line(what, maxWait))()
+		defer tracker.Ask(presence.Input, termsafe.Line(brand.Name+" needs your input for "+r.From, maxWait))()
 		return ask(ctx, r)
 	}
 }

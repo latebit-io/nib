@@ -40,7 +40,7 @@ func runAgent(ctx context.Context, root string, message string, chosen choices, 
 		return setupErr("%v", err)
 	}
 	defer closeAssembly(assembly)
-	defer assembly.Hooks.SessionEnd(context.WithoutCancel(ctx), "other")
+	defer assembly.EndSession(context.WithoutCancel(ctx), "other")
 	assembly.StartSession(ctx, "startup")
 	prompt, err := assembly.Hooks.Prompt(ctx, message)
 	if err != nil {

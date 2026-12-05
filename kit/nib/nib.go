@@ -691,6 +691,14 @@ func (a *Assembly) StartSession(ctx context.Context, source string) {
 	}
 }
 
+// EndSession runs the SessionEnd hooks; reason says why, such as
+// "other". The reporters are released first, a question being told
+// finished, so no Notification hook runs after the plugins' cleanup.
+func (a *Assembly) EndSession(ctx context.Context, reason string) {
+	a.presence.Close()
+	a.Hooks.SessionEnd(ctx, reason)
+}
+
 // Close releases every block. A second call does nothing.
 func (a *Assembly) Close() error {
 	// First: the reporters are told the agent is gone while all they

@@ -98,7 +98,7 @@ func (s *session) attach(f frontend, own []command.Command, approve bool) error 
 // SessionEnd hooks are told.
 func (s *session) close(reason string) {
 	s.agent.Close()
-	s.assembly.Hooks.SessionEnd(context.Background(), reason)
+	s.assembly.EndSession(context.Background(), reason)
 	closeAssembly(s.assembly)
 }
 

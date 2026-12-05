@@ -90,11 +90,12 @@ func TestPresence_Run(t *testing.T) {
 		t.Errorf("told %q; want idle, blocked on the gate, then idle", log)
 	}
 
+	// The server's own words stay with the asker.
 	a.SetAsker(func(context.Context, elicit.Request) (elicit.Result, error) {
-		r.await("blocked docs: Pick a branch, main or dev")
+		r.await("blocked nib needs your input for docs")
 		return elicit.Result{Action: elicit.Accept}, nil
 	})
-	if _, err := a.ask(context.Background(), elicit.Request{From: "docs", Message: "Pick a branch,\nmain or dev"}); err != nil {
+	if _, err := a.ask(context.Background(), elicit.Request{From: "docs", Message: "Your token, please"}); err != nil {
 		t.Fatal(err)
 	}
 	r.await("idle")
@@ -103,6 +104,39 @@ func TestPresence_Run(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.await("released")
+}
+
+// TestEndSession: the reporters are released before the SessionEnd
+// hooks run, so no Notification hook runs after them.
+func TestEndSession(t *testing.T) {
+	_, sub := project(t)
+	r := newReporter()
+	registry, err := extension.NewRegistry(extension.Spec{Name: "pane", Default: true, New: func(context.Context, extension.Env) (extension.Extension, error) {
+		return extension.Extension{Reporter: r}, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := Assemble(context.Background(), Options{Dir: sub, Extensions: registry})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = a.Close() }() // nothing was started that can fail to stop
+	ag, err := a.Agent(llmtest.NewScripted(llmtest.Text("done")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ag.Close()
+	r.await("idle")
+	a.EndSession(context.Background(), "other")
+	select {
+	case line := <-r.told:
+		if line != "released" {
+			t.Errorf("after EndSession, told %q; want released", line)
+		}
+	default:
+		t.Error("EndSession returned before the reporter was released")
+	}
 }
 
 // TestNotifier: each question runs the hooks with Claude Code's type for

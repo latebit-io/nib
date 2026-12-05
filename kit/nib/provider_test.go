@@ -14,7 +14,7 @@ import (
 func isolateConfig(t *testing.T) {
 	t.Helper()
 	isolateHome(t)
-	for _, k := range []string{llmconfig.DefaultKeyEnv, "LLM_BASE_URL", "LLM_MODEL", "ANTHROPIC_API_KEY"} {
+	for _, k := range []string{llmconfig.DefaultKeyEnv, "LLM_BASE_URL", "LLM_MODEL", "LLM_EFFORT", "ANTHROPIC_API_KEY"} {
 		t.Setenv(k, "")
 	}
 }
@@ -32,6 +32,11 @@ func TestLogin_Refuses(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("Login(%s) = %v, want it to say %q", profile, err, want)
 		}
+	}
+	// A profile a session would refuse is refused before the sign-in.
+	t.Setenv("LLM_EFFORT", "hihg")
+	if err := Login(context.Background(), dir, "chatgpt", LoginOptions{}); err == nil || !strings.Contains(err.Error(), "unknown effort") {
+		t.Errorf("Login(chatgpt) with a bad effort = %v, want it refused", err)
 	}
 }
 

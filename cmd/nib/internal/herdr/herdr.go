@@ -26,6 +26,9 @@ const (
 	agent = "nib"
 	// maxOutput bounds what of Herdr's output an error carries.
 	maxOutput = 200
+	// ownerEnv names the process that reports for the pane. Its shell
+	// passes it on, so a nib started there leaves the pane to it.
+	ownerEnv = "NIB_HERDR_OWNER"
 )
 
 // states are Herdr's names for the states it shows.
@@ -47,11 +50,18 @@ func Spec() extension.Spec {
 }
 
 // open brings the reporter for the pane nib runs in, from what Herdr sets
-// in it; outside Herdr, nothing.
+// in it; outside Herdr, or inside a nib that reports for it, nothing.
 func open(context.Context, extension.Env) (extension.Extension, error) {
 	bin, pane := os.Getenv("HERDR_BIN_PATH"), os.Getenv("HERDR_PANE_ID")
 	if os.Getenv("HERDR_ENV") != "1" || bin == "" || pane == "" {
 		return extension.Extension{}, nil
+	}
+	self := strconv.Itoa(os.Getpid())
+	if owner := os.Getenv(ownerEnv); owner != "" && owner != self {
+		return extension.Extension{}, nil
+	}
+	if err := os.Setenv(ownerEnv, self); err != nil {
+		return extension.Extension{}, fmt.Errorf("herdr: %w", err)
 	}
 	return extension.Extension{Reporter: &reporter{bin: bin, pane: pane}}, nil
 }

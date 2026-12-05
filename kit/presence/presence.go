@@ -70,25 +70,36 @@ type Reporter interface {
 	Release() error
 }
 
+// AskReporter is a [Reporter] also told of each question put to the
+// person, once and in order, where Report keeps to the latest status.
+type AskReporter interface {
+	Reporter
+	// Asked says the agent is blocked on s's question.
+	Asked(ctx context.Context, s Status) error
+}
+
 // Tracker works out the status and reports it to each reporter from a
-// goroutine of the reporter's own. A nil Tracker tracks nothing. Close
-// it when the session ends.
+// goroutine of the reporter's own, once started. A nil Tracker tracks
+// nothing. Close it when the session ends.
 type Tracker struct {
 	ctx    context.Context // ends at Close
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
-	mu      sync.Mutex
-	working bool
-	asks    []Status // the questions waiting, oldest first
-	asked   uint64   // the last question's number
-	entries []*entry
+	mu        sync.Mutex
+	started   bool
+	following uint64 // the agent whose events count, numbered by Follow
+	working   bool
+	asks      []Status // the questions waiting, oldest first
+	asked     uint64   // the last question's number
+	entries   []*entry
 }
 
 // entry is one reporter and its goroutine's signals.
 type entry struct {
 	r    Reporter
 	wake chan struct{} // a status to read; one pending covers more
+	asks []Status      // questions to tell an AskReporter, guarded by mu
 	gone chan struct{} // closed once released
 }
 
@@ -124,14 +135,33 @@ func (t *Tracker) Add(r Reporter) (remove func()) {
 	}
 }
 
-// Observe reads one of the agent's events: a turn starting means
-// working, waiting for a reply or the run's end means idle.
-func (t *Tracker) Observe(ev event.Event) {
-	switch ev.(type) {
-	case event.AgentTurnStart:
-		t.update(func() { t.working = true })
-	case event.AgentWaiting, event.AgentDone:
-		t.update(func() { t.working = false })
+// Start begins reporting: until then reporters are told nothing, and one
+// told nothing is not released. A session starts it once it has an agent.
+func (t *Tracker) Start() { t.update(func() { t.started = true }) }
+
+// Follow returns what feeds the tracker an agent's events, in place of
+// the agent followed before: that one's late events change nothing. A
+// turn starting means working, a wait for a reply or the run's end idle.
+func (t *Tracker) Follow() (observe func(event.Event)) {
+	var mine uint64
+	t.update(func() {
+		t.following++
+		mine, t.working = t.following, false
+	})
+	set := func(working bool) {
+		t.update(func() {
+			if t.following == mine {
+				t.working = working
+			}
+		})
+	}
+	return func(ev event.Event) {
+		switch ev.(type) {
+		case event.AgentTurnStart:
+			set(true)
+		case event.AgentWaiting, event.AgentDone:
+			set(false)
+		}
 	}
 }
 
@@ -142,7 +172,13 @@ func (t *Tracker) Ask(q Question, message string) (answered func()) {
 	t.update(func() {
 		t.asked++
 		n = t.asked
-		t.asks = append(t.asks, Status{State: Blocked, Question: q, Asked: n, Message: message})
+		s := Status{State: Blocked, Question: q, Asked: n, Message: message}
+		t.asks = append(t.asks, s)
+		for _, e := range t.entries {
+			if _, ok := e.r.(AskReporter); ok {
+				e.asks = append(e.asks, s)
+			}
+		}
 	})
 	return func() {
 		t.update(func() { t.asks = slices.DeleteFunc(t.asks, func(s Status) bool { return s.Asked == n }) })
@@ -178,34 +214,49 @@ func (t *Tracker) update(change func()) {
 	}
 }
 
-func (t *Tracker) status() Status {
+// take returns the status now, zero before Start, and the questions
+// waiting to be told to e.
+func (t *Tracker) take(e *entry) (Status, []Status) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if n := len(t.asks); n > 0 {
-		return t.asks[n-1]
+	asks := e.asks
+	e.asks = nil
+	switch n := len(t.asks); {
+	case !t.started:
+		return Status{}, asks
+	case n > 0:
+		return t.asks[n-1], asks
+	case t.working:
+		return Status{State: Working}, asks
 	}
-	if t.working {
-		return Status{State: Working}
-	}
-	return Status{State: Idle}
+	return Status{State: Idle}, asks
 }
 
-// serve tells e's reporter each status that differs from the last it
-// was told, until ctx ends, then releases it.
+// serve tells e's reporter each question, and each status that differs
+// from the last it was told, until ctx ends, then releases it.
 func (t *Tracker) serve(ctx context.Context, e *entry) {
 	defer t.wg.Done()
 	defer close(e.gone)
+	asker, _ := e.r.(AskReporter)
 	var sent Status
 	for {
 		select {
 		case <-ctx.Done():
+			if sent.State == 0 {
+				return
+			}
 			if err := e.r.Release(); err != nil {
 				slog.Debug("presence: release", "err", err)
 			}
 			return
 		case <-e.wake:
 		}
-		now := t.status()
+		now, asks := t.take(e)
+		for _, s := range asks {
+			if err := asker.Asked(ctx, s); err != nil {
+				slog.Debug("presence: question", "err", err)
+			}
+		}
 		if now == sent {
 			continue
 		}

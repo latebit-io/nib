@@ -38,27 +38,22 @@ func watchForms(ask elicit.Asker, tracker *presence.Tracker) elicit.Asker {
 	}
 }
 
-// notifier runs the plugins' Notification hooks once for each question
-// that blocks the agent, with Claude Code's notification types.
-type notifier struct {
-	notify func(ctx context.Context, kind, message string)
-	last   uint64 // the newest question notified; calls come one at a time
-}
+// notifier runs the plugins' Notification hooks for each question put to
+// the person, with Claude Code's notification types.
+type notifier func(ctx context.Context, kind, message string)
 
-// Report implements [presence.Reporter]. An older question reported again,
-// once a newer one is answered, was notified already.
-func (n *notifier) Report(ctx context.Context, s presence.Status) error {
-	if s.State != presence.Blocked || s.Asked <= n.last {
-		return nil
-	}
-	n.last = s.Asked
+// Asked implements [presence.AskReporter].
+func (n notifier) Asked(ctx context.Context, s presence.Status) error {
 	kind := hookspec.PermissionPrompt
 	if s.Question == presence.Input {
 		kind = hookspec.ElicitationDialog
 	}
-	n.notify(ctx, kind, s.Message)
+	n(ctx, kind, s.Message)
 	return nil
 }
 
+// Report implements [presence.Reporter]: hooks hear of questions only.
+func (notifier) Report(context.Context, presence.Status) error { return nil }
+
 // Release implements [presence.Reporter]: SessionEnd hooks mark the end.
-func (*notifier) Release() error { return nil }
+func (notifier) Release() error { return nil }

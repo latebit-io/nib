@@ -51,20 +51,27 @@ func check(t *testing.T, r *recorder, want ...string) {
 	}
 }
 
+// started is a tracker that reports, and what feeds it an agent's events.
+func started() (*Tracker, func(event.Event)) {
+	tr := New()
+	tr.Start()
+	return tr, tr.Follow()
+}
+
 // TestTracker_Status: turns mean working, a question blocked (the newest
 // one while several wait), a reply or the end idle; nothing is said twice.
 func TestTracker_Status(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		tr := New()
+		tr, observe := started()
 		defer tr.Close()
 		r := &recorder{}
 		tr.Add(r)
 		check(t, r, "idle")
 
-		tr.Observe(event.AgentTurnStart{})
+		observe(event.AgentTurnStart{})
 		synctest.Wait()
-		tr.Observe(event.AgentTurnStart{})
-		tr.Observe(event.AgentToken{Text: "hi"})
+		observe(event.AgentTurnStart{})
+		observe(event.AgentToken{Text: "hi"})
 		check(t, r, "idle", "working")
 
 		first := tr.Ask(Permission, "approve bash")
@@ -76,9 +83,9 @@ func TestTracker_Status(t *testing.T) {
 		first()
 		first()
 		synctest.Wait()
-		tr.Observe(event.AgentWaiting{})
+		observe(event.AgentWaiting{})
 		synctest.Wait()
-		tr.Observe(event.AgentDone{})
+		observe(event.AgentDone{})
 		check(t, r, "idle", "working", "blocked approve bash", "blocked a form", "blocked approve bash", "working", "idle")
 	})
 }
@@ -86,29 +93,67 @@ func TestTracker_Status(t *testing.T) {
 // TestTracker_Asked: each question has a number of its own, kept when
 // it is reported again.
 func TestTracker_Asked(t *testing.T) {
-	tr := New()
+	tr, _ := started()
 	defer tr.Close()
+	now := func() Status { s, _ := tr.take(&entry{}); return s }
 	first := tr.Ask(Permission, "x")
 	second := tr.Ask(Permission, "x")
-	newer := tr.status()
+	newer := now()
 	second()
-	if older := tr.status(); older.Asked >= newer.Asked || older.Message != newer.Message {
+	if older := now(); older.Asked >= newer.Asked || older.Message != newer.Message {
 		t.Errorf("questions numbered %d then %d; want the older one lower", older.Asked, newer.Asked)
 	}
 	first()
+}
+
+// asks is a recorder that is also told of each question.
+type asks struct {
+	recorder
+	questions []string
+}
+
+func (a *asks) Asked(_ context.Context, s Status) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.questions = append(a.questions, s.Message)
+	return nil
+}
+
+// TestTracker_Questions: an AskReporter is told every question once, in
+// order, one the status skipped over included.
+func TestTracker_Questions(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tr, _ := started()
+		defer tr.Close()
+		a := &asks{recorder: recorder{hold: make(chan struct{})}}
+		tr.Add(a)
+		synctest.Wait() // its first report waits on hold
+		first := tr.Ask(Permission, "approve bash")
+		second := tr.Ask(Input, "a form")
+		second()
+		close(a.hold)
+		check(t, &a.recorder, "idle", "blocked approve bash")
+		first()
+		synctest.Wait()
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if want := []string{"approve bash", "a form"}; !slices.Equal(a.questions, want) {
+			t.Errorf("questions told %q; want %q", a.questions, want)
+		}
+	})
 }
 
 // TestTracker_Latest: a slow reporter holds up no other, and is told the
 // latest status once it is free, not each one it missed.
 func TestTracker_Latest(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		tr := New()
+		tr, observe := started()
 		defer tr.Close()
 		slow, fast := &recorder{hold: make(chan struct{})}, &recorder{}
 		tr.Add(slow)
 		tr.Add(fast)
 		synctest.Wait() // the slow one's first report waits on hold
-		tr.Observe(event.AgentTurnStart{})
+		observe(event.AgentTurnStart{})
 		synctest.Wait()
 		done := tr.Ask(Permission, "approve edit")
 		synctest.Wait()
@@ -119,18 +164,51 @@ func TestTracker_Latest(t *testing.T) {
 	})
 }
 
+// TestTracker_Follow: once another agent is followed, the one before
+// changes nothing, and the new one starts idle.
+func TestTracker_Follow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tr, old := started()
+		defer tr.Close()
+		r := &recorder{}
+		tr.Add(r)
+		synctest.Wait()
+		old(event.AgentTurnStart{})
+		synctest.Wait()
+		observe := tr.Follow()
+		synctest.Wait()
+		observe(event.AgentTurnStart{})
+		synctest.Wait()
+		old(event.AgentDone{})
+		check(t, r, "idle", "working", "idle", "working")
+	})
+}
+
+// TestTracker_Unstarted: before Start a reporter is told nothing, and
+// one told nothing is not released.
+func TestTracker_Unstarted(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tr := New()
+		r := &recorder{}
+		tr.Add(r)
+		tr.Follow()(event.AgentTurnStart{})
+		tr.Close()
+		check(t, r)
+	})
+}
+
 // TestTracker_Release: a removed reporter is released and told nothing
 // more; Close releases the rest; a failure is not retried.
 func TestTracker_Release(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		tr := New()
+		tr, observe := started()
 		gone, kept := &recorder{}, &recorder{fail: errors.New("no herdr")}
 		remove := tr.Add(gone)
 		tr.Add(kept)
 		synctest.Wait()
 		remove()
 		remove()
-		tr.Observe(event.AgentTurnStart{})
+		observe(event.AgentTurnStart{})
 		check(t, gone, "idle", "released")
 		tr.Close()
 		tr.Close()
@@ -138,7 +216,7 @@ func TestTracker_Release(t *testing.T) {
 
 		late := &recorder{}
 		tr.Add(late)()
-		tr.Observe(event.AgentDone{})
+		observe(event.AgentDone{})
 		check(t, late)
 	})
 }
@@ -147,7 +225,8 @@ func TestTracker_Release(t *testing.T) {
 func TestTracker_Nil(t *testing.T) {
 	var tr *Tracker
 	tr.Add(&recorder{})()
-	tr.Observe(event.AgentTurnStart{})
+	tr.Start()
+	tr.Follow()(event.AgentTurnStart{})
 	tr.Ask(Permission, "x")()
 	tr.Close()
 }

@@ -185,7 +185,7 @@ func Assemble(ctx context.Context, opts Options) (*Assembly, error) {
 	a.machinery = machinery(a.meter, gate, a.trimmer)
 
 	a.Hooks = pluginhooks.New(root, opts.SessionID, nil)
-	tracker.Add(&notifier{notify: a.Hooks.Notification})
+	tracker.Add(notifier(a.Hooks.Notification))
 	a.loadPlugins()
 	// The gate saw the model's arguments: ones a hook wrote go before it too.
 	a.Hooks.SetJudge(gate.Hooks().BeforeToolCall)
@@ -631,7 +631,8 @@ func (a *Assembly) warn(err error) {
 }
 
 // Agent returns the session's agent on provider. The Assembly still
-// owns the blocks: close the agent first, then the Assembly.
+// owns the blocks: close the agent first, then the Assembly. From the
+// first one, the extensions' reporters are told what the agent does.
 func (a *Assembly) Agent(provider llm.Provider) (*kit.Agent, error) {
 	a.meter.Set(provider)
 	agent, err := kit.New(kit.Config{Provider: a.meter, SystemPrompt: a.SystemPrompt, Toolset: a.Toolset})
@@ -643,13 +644,15 @@ func (a *Assembly) Agent(provider llm.Provider) (*kit.Agent, error) {
 		agent.Close()
 		return nil, fmt.Errorf("nib: watch the agent: %w", err)
 	}
-	// Ends when the agent closes, which closes the subscription.
-	tracker := a.presence
+	// Ends when the agent closes, which closes the subscription; once a
+	// newer agent is followed, the late events of this one count for nothing.
+	observe := a.presence.Follow()
 	go func() {
 		for ev := range sub.Events() {
-			tracker.Observe(ev)
+			observe(ev)
 		}
 	}()
+	a.presence.Start()
 	return agent, nil
 }
 

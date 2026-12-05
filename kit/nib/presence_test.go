@@ -67,7 +67,6 @@ func TestPresence_Run(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = a.Close() }() // nothing was started that can fail to stop
-	r.await("idle")
 
 	const asked = "blocked nib needs your permission to use host_tool"
 	a.Permission.SetMode(permission.Approve)
@@ -81,6 +80,8 @@ func TestPresence_Run(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ag.Close()
+	// Told nothing until the session has an agent.
+	r.await("idle")
 	if _, err := ag.Run(context.Background(), []llm.Message{{Role: "user", Content: "use it"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -104,24 +105,24 @@ func TestPresence_Run(t *testing.T) {
 	r.await("released")
 }
 
-// TestNotifier: each question that blocks the agent is notified once,
-// with Claude Code's type for it; other statuses notify nothing.
+// TestNotifier: each question runs the hooks with Claude Code's type for
+// it; a status change runs nothing.
 func TestNotifier(t *testing.T) {
 	var kinds []string
-	n := &notifier{notify: func(_ context.Context, kind, _ string) { kinds = append(kinds, kind) }}
+	n := notifier(func(_ context.Context, kind, _ string) { kinds = append(kinds, kind) })
+	ctx := context.Background()
 	for _, s := range []presence.Status{
-		{State: presence.Working},
 		{State: presence.Blocked, Question: presence.Permission, Asked: 1},
 		{State: presence.Blocked, Question: presence.Input, Asked: 2},
-		{State: presence.Blocked, Question: presence.Permission, Asked: 1},
-		{State: presence.Idle},
-		{State: presence.Blocked, Question: presence.Permission, Asked: 3},
 	} {
-		if err := n.Report(context.Background(), s); err != nil {
+		if err := n.Asked(ctx, s); err != nil {
+			t.Fatal(err)
+		}
+		if err := n.Report(ctx, s); err != nil {
 			t.Fatal(err)
 		}
 	}
-	want := []string{hookspec.PermissionPrompt, hookspec.ElicitationDialog, hookspec.PermissionPrompt}
+	want := []string{hookspec.PermissionPrompt, hookspec.ElicitationDialog}
 	if !slices.Equal(kinds, want) {
 		t.Errorf("notified %q; want %q", kinds, want)
 	}

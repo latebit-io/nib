@@ -465,11 +465,17 @@ func TestPublishWaitsOnFullInboxesApart(t *testing.T) {
 	second := mustSubscribe(t, b, SubscribeOptions{BufferSize: 1})
 	b.Publish(controlEvent{sequence: 1})
 
+	// Each full inbox asks ctx for Done once as it starts to wait.
+	ctx := &waitingContext{Context: context.Background(), waits: make(chan struct{}, 2)}
 	done := make(chan struct{})
 	go func() {
-		b.Publish(controlEvent{sequence: 2})
+		if err := b.PublishContext(ctx, controlEvent{sequence: 2}); err != nil {
+			t.Error(err)
+		}
 		close(done)
 	}()
+	<-ctx.waits
+	<-ctx.waits
 	if got := receive(t, second); got != (controlEvent{sequence: 1}) {
 		t.Fatalf("second's first event = %#v", got)
 	}
@@ -497,4 +503,15 @@ func TestPublishToInboxesWithRoomAllocatesOnce(t *testing.T) {
 	if allocs := testing.AllocsPerRun(100, func() { b.Publish(ev) }); allocs > 1 {
 		t.Errorf("Publish to two subscribers allocates %.0f times; want at most 1", allocs)
 	}
+}
+
+// waitingContext counts the waits on it: each call of Done sends on waits.
+type waitingContext struct {
+	context.Context
+	waits chan struct{}
+}
+
+func (c *waitingContext) Done() <-chan struct{} {
+	c.waits <- struct{}{}
+	return c.Context.Done()
 }

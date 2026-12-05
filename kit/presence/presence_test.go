@@ -95,24 +95,28 @@ func TestTracker_Status(t *testing.T) {
 func TestTracker_Asked(t *testing.T) {
 	tr, _ := started()
 	defer tr.Close()
-	now := func() Status { s, _ := tr.take(&entry{}); return s }
 	first := tr.Ask(Permission, "x")
 	second := tr.Ask(Permission, "x")
-	newer := now()
+	newer := tr.status()
 	second()
-	if older := now(); older.Asked >= newer.Asked || older.Message != newer.Message {
+	if older := tr.status(); older.Asked >= newer.Asked || older.Message != newer.Message {
 		t.Errorf("questions numbered %d then %d; want the older one lower", older.Asked, newer.Asked)
 	}
 	first()
 }
 
-// asks is a recorder that is also told of each question.
+// asks is a recorder that is also told of each question; wait, when
+// set, keeps Asked waiting.
 type asks struct {
 	recorder
+	wait      chan struct{}
 	questions []string
 }
 
 func (a *asks) Asked(_ context.Context, s Status) error {
+	if a.wait != nil {
+		<-a.wait
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.questions = append(a.questions, s.Message)
@@ -140,6 +144,23 @@ func TestTracker_Questions(t *testing.T) {
 		if want := []string{"approve bash", "a form"}; !slices.Equal(a.questions, want) {
 			t.Errorf("questions told %q; want %q", a.questions, want)
 		}
+	})
+}
+
+// TestTracker_AnsweredWhileTold: a question answered while it is told is
+// not reported after, as the status is read once the questions are told.
+func TestTracker_AnsweredWhileTold(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tr, _ := started()
+		defer tr.Close()
+		a := &asks{wait: make(chan struct{})}
+		tr.Add(a)
+		synctest.Wait()
+		answered := tr.Ask(Permission, "approve bash")
+		synctest.Wait() // Asked waits on wait
+		answered()
+		close(a.wait)
+		check(t, &a.recorder, "idle")
 	})
 }
 
@@ -192,8 +213,35 @@ func TestTracker_Unstarted(t *testing.T) {
 		r := &recorder{}
 		tr.Add(r)
 		tr.Follow()(event.AgentTurnStart{})
+		tr.Ask(Permission, "approve bash")
 		tr.Close()
 		check(t, r)
+	})
+}
+
+// TestTracker_AskedBeforeStart: a question asked before Start is told
+// once it starts, not before.
+func TestTracker_AskedBeforeStart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tr := New()
+		defer tr.Close()
+		a := &asks{}
+		tr.Add(a)
+		tr.Ask(Permission, "approve bash")
+		synctest.Wait()
+		a.mu.Lock()
+		early := slices.Clone(a.questions)
+		a.mu.Unlock()
+		if len(early) > 0 {
+			t.Errorf("before Start, told %q; want nothing", early)
+		}
+		tr.Start()
+		check(t, &a.recorder, "blocked approve bash")
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if want := []string{"approve bash"}; !slices.Equal(a.questions, want) {
+			t.Errorf("questions told %q; want %q", a.questions, want)
+		}
 	})
 }
 

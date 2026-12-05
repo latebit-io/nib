@@ -53,15 +53,14 @@ func fakeHerdr(t *testing.T, fail bool) (bin string, calls <-chan string) {
 	return bin, lines
 }
 
-// TestReporter: each state is one call naming the pane, the source and
-// a rising number; a block says why; release clears the pane.
-func TestReporter(t *testing.T) {
-	bin, calls := fakeHerdr(t, false)
-	r := &reporter{bin: bin, pane: "p7"}
-	ctx := context.Background()
-	const pane = "p7 --source nib --agent nib"
+// pane is how each call names the pane, the source and the agent.
+const pane = "p7 --source nib --agent nib"
+
+// expecter returns what checks the next call is want, numbered above
+// the one before.
+func expecter(t *testing.T, calls <-chan string) (expect func(want string)) {
 	var last int64
-	expect := func(want string) {
+	return func(want string) {
 		t.Helper()
 		line := <-calls
 		head, n, _ := strings.Cut(line, " --seq ")
@@ -71,6 +70,15 @@ func TestReporter(t *testing.T) {
 		}
 		last = seq
 	}
+}
+
+// TestReporter: each state is one call naming the pane, the source and
+// a rising number; a block says why; release clears the pane.
+func TestReporter(t *testing.T) {
+	bin, calls := fakeHerdr(t, false)
+	r := &reporter{bin: bin, pane: "p7", in: newSessions()}
+	ctx := context.Background()
+	expect := expecter(t, calls)
 	for _, c := range []struct {
 		s    presence.Status
 		want string
@@ -93,10 +101,49 @@ func TestReporter(t *testing.T) {
 	}
 }
 
+// TestReporter_Sessions: sessions of one process share the pane, which
+// shows the one needing the person soonest; one leaving hands the pane
+// to the rest, the last releases it.
+func TestReporter_Sessions(t *testing.T) {
+	bin, calls := fakeHerdr(t, false)
+	in := newSessions()
+	a, b := &reporter{bin: bin, pane: "p7", in: in}, &reporter{bin: bin, pane: "p7", in: in}
+	ctx := context.Background()
+	expect := expecter(t, calls)
+	say := func(r *reporter, s presence.Status) {
+		t.Helper()
+		if err := r.Report(ctx, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	say(a, presence.Status{State: presence.Working})
+	expect("pane report-agent " + pane + " --state working")
+	say(b, presence.Status{State: presence.Idle}) // the pane stays working
+	say(b, presence.Status{State: presence.Blocked, Message: "approve bash"})
+	expect("pane report-agent " + pane + " --state blocked --message approve bash")
+	say(a, presence.Status{State: presence.Idle}) // b still blocks
+	if err := b.Release(); err != nil {
+		t.Fatal(err)
+	}
+	expect("pane report-agent " + pane + " --state idle")
+	if err := a.Release(); err != nil {
+		t.Fatal(err)
+	}
+	expect("pane release-agent " + pane)
+	if err := a.Release(); err != nil {
+		t.Error(err)
+	}
+	select {
+	case line := <-calls:
+		t.Errorf("released twice: %q", line)
+	default:
+	}
+}
+
 // TestReporter_Fails: a failed call is an error carrying what Herdr said.
 func TestReporter_Fails(t *testing.T) {
 	bin, _ := fakeHerdr(t, true)
-	err := (&reporter{bin: bin, pane: "p7"}).Report(context.Background(), presence.Status{State: presence.Idle})
+	err := (&reporter{bin: bin, pane: "p7", in: newSessions()}).Report(context.Background(), presence.Status{State: presence.Idle})
 	if err == nil || !strings.Contains(err.Error(), "no such pane") {
 		t.Errorf("err = %v; want Herdr's words", err)
 	}

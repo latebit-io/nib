@@ -12,7 +12,8 @@ import (
 	"github.com/latebit-io/nib/kit/event"
 )
 
-// State is what the agent is doing. The zero value is no state yet.
+// State is what the agent is doing. The zero value is no state yet; a
+// higher one needs the person sooner.
 type State int
 
 const (
@@ -72,6 +73,7 @@ type Reporter interface {
 
 // AskReporter is a [Reporter] also told of each question put to the
 // person, once and in order, where Report keeps to the latest status.
+// One still untold when the reporter is removed is not: its session ends.
 type AskReporter interface {
 	Reporter
 	// Asked says the agent is blocked on s's question.
@@ -214,25 +216,35 @@ func (t *Tracker) update(change func()) {
 	}
 }
 
-// take returns the status now, zero before Start, and the questions
-// waiting to be told to e.
-func (t *Tracker) take(e *entry) (Status, []Status) {
+// questions takes the questions waiting to be told to e; before Start,
+// none, and they keep waiting.
+func (t *Tracker) questions(e *entry) []Status {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if !t.started {
+		return nil
+	}
 	asks := e.asks
 	e.asks = nil
-	switch n := len(t.asks); {
-	case !t.started:
-		return Status{}, asks
-	case n > 0:
-		return t.asks[n-1], asks
-	case t.working:
-		return Status{State: Working}, asks
-	}
-	return Status{State: Idle}, asks
+	return asks
 }
 
-// serve tells e's reporter each question, and each status that differs
+// status returns the status now, zero before Start.
+func (t *Tracker) status() Status {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	switch n := len(t.asks); {
+	case !t.started:
+		return Status{}
+	case n > 0:
+		return t.asks[n-1]
+	case t.working:
+		return Status{State: Working}
+	}
+	return Status{State: Idle}
+}
+
+// serve tells e's reporter each question, then each status that differs
 // from the last it was told, until ctx ends, then releases it.
 func (t *Tracker) serve(ctx context.Context, e *entry) {
 	defer t.wg.Done()
@@ -251,12 +263,13 @@ func (t *Tracker) serve(ctx context.Context, e *entry) {
 			return
 		case <-e.wake:
 		}
-		now, asks := t.take(e)
-		for _, s := range asks {
+		for _, s := range t.questions(e) {
 			if err := asker.Asked(ctx, s); err != nil {
 				slog.Debug("presence: question", "err", err)
 			}
 		}
+		// After the questions: one may have been answered while told.
+		now := t.status()
 		if now == sent {
 			continue
 		}

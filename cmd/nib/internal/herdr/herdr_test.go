@@ -19,7 +19,7 @@ func TestOpen(t *testing.T) {
 	}
 	t.Setenv(ownerEnv, "")
 	ext, err := open(context.Background(), extension.Env{})
-	if r, ok := ext.Reporter.(*reporter); err != nil || !ok || r.bin != "/bin/herdr" || r.pane != "p7" {
+	if r, ok := ext.Reporter.(*reporter); err != nil || !ok || r.bin != "/bin/herdr" || r.pane != "p7" || r.in != here {
 		t.Errorf("in Herdr: %+v, %v; want the pane's reporter", ext, err)
 	}
 	if got := os.Getenv(ownerEnv); got != strconv.Itoa(os.Getpid()) {

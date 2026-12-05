@@ -49,6 +49,9 @@ func Spec() extension.Spec {
 	}
 }
 
+// here is what the sessions of this process show in its pane.
+var here = newSessions()
+
 // open brings the reporter for the pane nib runs in, from what Herdr sets
 // in it; outside Herdr, or inside a nib that reports for it, nothing.
 func open(context.Context, extension.Env) (extension.Extension, error) {
@@ -63,25 +66,45 @@ func open(context.Context, extension.Env) (extension.Extension, error) {
 	if err := os.Setenv(ownerEnv, self); err != nil {
 		return extension.Extension{}, fmt.Errorf("herdr: %w", err)
 	}
-	return extension.Extension{Reporter: &reporter{bin: bin, pane: pane}}, nil
+	return extension.Extension{Reporter: &reporter{bin: bin, pane: pane, in: here}}, nil
 }
 
-// reporter runs Herdr's command line for one pane.
+// sessions is what the sessions of one process show in their pane. Herdr
+// keeps one state a pane: it shows the one that needs the person soonest,
+// and is released once the last session leaves.
+type sessions struct {
+	mu    sync.Mutex
+	seq   int64  // the last sequence number sent: Herdr ignores a lower one
+	n     uint64 // counts what the sessions say
+	said  map[*reporter]said
+	shown presence.Status
+}
+
+// said is a session's status, numbered: of two equally pressing, the
+// later one shows.
+type said struct {
+	s presence.Status
+	n uint64
+}
+
+func newSessions() *sessions { return &sessions{said: map[*reporter]said{}} }
+
+// reporter runs Herdr's command line for one session in a pane.
 type reporter struct {
 	bin, pane string
+	in        *sessions
 }
 
 // Report implements [presence.Reporter]. The call ends with ctx.
 func (r *reporter) Report(ctx context.Context, s presence.Status) error {
-	state, ok := states[s.State]
-	if !ok {
+	if _, ok := states[s.State]; !ok {
 		return fmt.Errorf("herdr: no state for %v", s.State)
 	}
-	extra := []string{"--state", state}
-	if s.Message != "" {
-		extra = append(extra, "--message", s.Message)
+	args := r.say(s)
+	if args == nil {
+		return nil
 	}
-	cmd := exec.CommandContext(ctx, r.bin, r.args("report-agent", extra...)...)
+	cmd := exec.CommandContext(ctx, r.bin, args...)
 	// Once ctx ends the call is killed; a child it left holding the output
 	// would otherwise keep Wait from returning, and the session with it.
 	cmd.WaitDelay = time.Second
@@ -96,40 +119,85 @@ func (r *reporter) Report(ctx context.Context, s presence.Status) error {
 	return nil
 }
 
-// Release implements [presence.Reporter]. It does not wait for Herdr,
-// which may hang, as nib is leaving: the call finishes on its own, and
-// Herdr clears a pane by itself once nib has quit.
+// Release implements [presence.Reporter]: the pane shows the other
+// sessions, or is released with the last. It does not wait for Herdr,
+// which may hang, as nib is leaving; Herdr clears a pane once nib quits.
 func (r *reporter) Release() error {
-	cmd := exec.Command(r.bin, r.args("release-agent")...)
+	args := r.leave()
+	if args == nil {
+		return nil
+	}
+	cmd := exec.Command(r.bin, args...)
 	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("herdr release-agent: %w", err)
+		return fmt.Errorf("herdr %s: %w", args[1], err)
 	}
 	go func() {
 		if err := cmd.Wait(); err != nil {
-			slog.Debug("herdr: release-agent", "err", err)
+			slog.Debug("herdr: "+args[1], "err", err)
 		}
 	}()
 	return nil
 }
 
-// args are those of `pane <verb>` for the pane, with extra, numbered.
+// say records r's status and returns the call showing what the pane
+// should now, or nil when it shows that already.
+func (r *reporter) say(s presence.Status) []string {
+	r.in.mu.Lock()
+	defer r.in.mu.Unlock()
+	r.in.n++
+	r.in.said[r] = said{s: s, n: r.in.n}
+	if top := r.in.top(); top != r.in.shown {
+		return r.show(top)
+	}
+	return nil
+}
+
+// leave forgets r and returns the call showing what the pane should now:
+// the other sessions' status, or none. Nil when r never said anything.
+func (r *reporter) leave() []string {
+	r.in.mu.Lock()
+	defer r.in.mu.Unlock()
+	if _, ok := r.in.said[r]; !ok {
+		return nil
+	}
+	delete(r.in.said, r)
+	if len(r.in.said) == 0 {
+		r.in.shown = presence.Status{}
+		return r.args("release-agent")
+	}
+	// Even if unchanged: the call that showed it may have been killed
+	// with r's session.
+	return r.show(r.in.top())
+}
+
+// show records s as shown and returns the call that shows it. Under the
+// lock, as args numbers it.
+func (r *reporter) show(s presence.Status) []string {
+	r.in.shown = s
+	extra := []string{"--state", states[s.State]}
+	if s.Message != "" {
+		extra = append(extra, "--message", s.Message)
+	}
+	return r.args("report-agent", extra...)
+}
+
+// args are those of `pane <verb>` for the pane, with extra, numbered by
+// the time in milliseconds (rising across restarts), never one sent.
+// Under the lock, so Herdr keeps the newest of calls that race.
 func (r *reporter) args(verb string, extra ...string) []string {
+	r.in.seq = max(r.in.seq+1, time.Now().UnixMilli())
 	args := append([]string{"pane", verb, r.pane, "--source", source, "--agent", agent}, extra...)
-	return append(args, "--seq", next())
+	return append(args, "--seq", strconv.FormatInt(r.in.seq, 10))
 }
 
-// seq is the last sequence number sent, shared by every session of
-// the process: Herdr ignores a report numbered lower than one before.
-var seq struct {
-	sync.Mutex
-	last int64
-}
-
-// next returns the next sequence number: the time in milliseconds, so it
-// keeps rising when nib restarts, and never one already sent.
-func next() string {
-	seq.Lock()
-	defer seq.Unlock()
-	seq.last = max(seq.last+1, time.Now().UnixMilli())
-	return strconv.FormatInt(seq.last, 10)
+// top is the status that needs the person soonest, of equals the latest
+// said. Under the lock.
+func (in *sessions) top() presence.Status {
+	var best said
+	for _, x := range in.said {
+		if x.s.State > best.s.State || x.s.State == best.s.State && x.n > best.n {
+			best = x
+		}
+	}
+	return best.s
 }

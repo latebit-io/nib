@@ -32,6 +32,7 @@ import (
 	"github.com/latebit-io/nib/kit/permission"
 	"github.com/latebit-io/nib/kit/pluginhooks"
 	"github.com/latebit-io/nib/kit/pluginstore"
+	"github.com/latebit-io/nib/kit/presence"
 	"github.com/latebit-io/nib/kit/skill"
 	"github.com/latebit-io/nib/kit/subagent"
 	"github.com/latebit-io/nib/kit/truncation"
@@ -110,6 +111,7 @@ type Assembly struct {
 	// Toolset; a frontend calls the rest (Prompt, Stop). Never nil-unsafe.
 	Hooks *pluginhooks.Dispatcher
 
+	presence *presence.Tracker // what the agent is doing, for the extensions' reporters
 	env      extension.Env
 	opts     Options       // as given: a plugin switched later is loaded from them
 	ask      elicit.Asker  // who answers the servers, kept for a reconnect
@@ -163,9 +165,12 @@ func Assemble(ctx context.Context, opts Options) (*Assembly, error) {
 	}
 	root := ProjectRoot(dir)
 	gate := permission.New()
+	tracker := presence.New()
+	watchQuestions(gate, tracker)
 	a := &Assembly{
 		Root:       root,
 		Permission: gate,
+		presence:   tracker,
 		env:        extension.Env{Dir: dir, Root: root, Permission: gate, Editor: opts.Editor},
 		meter:      meter.New(opts.Limits.TokenBudget),
 		registry:   opts.Extensions,
@@ -180,6 +185,7 @@ func Assemble(ctx context.Context, opts Options) (*Assembly, error) {
 	a.machinery = machinery(a.meter, gate, a.trimmer)
 
 	a.Hooks = pluginhooks.New(root, opts.SessionID, nil)
+	tracker.Add(notifier(a.Hooks.Notification))
 	a.loadPlugins()
 	// The gate saw the model's arguments: ones a hook wrote go before it too.
 	a.Hooks.SetJudge(gate.Hooks().BeforeToolCall)
@@ -426,6 +432,18 @@ func (a *Assembly) start(ctx context.Context, spec extension.Spec) bool {
 		a.warn(fmt.Errorf("extension %s: %w", spec.Name, err))
 		return false
 	}
+	// Here, not in the factory: a worktree child builds the extension again
+	// and must not report, nor release, the session's status.
+	if ext.Reporter != nil {
+		remove, closeExt := a.presence.Add(ext.Reporter), ext.Close
+		ext.Close = func() error {
+			remove()
+			if closeExt == nil {
+				return nil
+			}
+			return closeExt()
+		}
+	}
 	a.running[spec.Name] = ext
 	return true
 }
@@ -613,10 +631,29 @@ func (a *Assembly) warn(err error) {
 }
 
 // Agent returns the session's agent on provider. The Assembly still
-// owns the blocks: close the agent first, then the Assembly.
+// owns the blocks: close the agent first, then the Assembly. From the
+// first one, the extensions' reporters are told what the agent does.
 func (a *Assembly) Agent(provider llm.Provider) (*kit.Agent, error) {
 	a.meter.Set(provider)
-	return kit.New(kit.Config{Provider: a.meter, SystemPrompt: a.SystemPrompt, Toolset: a.Toolset})
+	agent, err := kit.New(kit.Config{Provider: a.meter, SystemPrompt: a.SystemPrompt, Toolset: a.Toolset})
+	if err != nil {
+		return nil, err
+	}
+	sub, err := agent.Subscribe(kit.SubscribeOptions{})
+	if err != nil {
+		agent.Close()
+		return nil, fmt.Errorf("nib: watch the agent: %w", err)
+	}
+	// Ends when the agent closes, which closes the subscription; once a
+	// newer agent is followed, the late events of this one count for nothing.
+	observe := a.presence.Follow()
+	go func() {
+		for ev := range sub.Events() {
+			observe(ev)
+		}
+	}()
+	a.presence.Start()
+	return agent, nil
 }
 
 // SetProvider switches the model for the session's agent, from its
@@ -629,8 +666,8 @@ func (a *Assembly) Usage() budget.Session { return a.meter.Usage() }
 // SetAsker sets who answers the MCP servers' questions to the person.
 // Without one, every question is answered as dismissed.
 func (a *Assembly) SetAsker(ask elicit.Asker) {
-	a.ask = ask
-	a.session.SetAsker(ask)
+	a.ask = watchForms(ask, a.presence)
+	a.session.SetAsker(a.ask)
 }
 
 // WatchServers sets what is called, on a goroutine of its own, when an
@@ -654,8 +691,19 @@ func (a *Assembly) StartSession(ctx context.Context, source string) {
 	}
 }
 
+// EndSession runs the SessionEnd hooks; reason says why, such as
+// "other". The reporters are released first, a question being told
+// finished, so no Notification hook runs after the plugins' cleanup.
+func (a *Assembly) EndSession(ctx context.Context, reason string) {
+	a.presence.Close()
+	a.Hooks.SessionEnd(ctx, reason)
+}
+
 // Close releases every block. A second call does nothing.
 func (a *Assembly) Close() error {
+	// First: the reporters are told the agent is gone while all they
+	// use, the plugin hooks included, still runs.
+	a.presence.Close()
 	a.Hooks.Close()
 	errs := []error{closeExtensions(slices.Collect(maps.Values(a.running)))}
 	clear(a.running)

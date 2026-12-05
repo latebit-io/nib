@@ -33,6 +33,8 @@ func (a *Agent) translateEvents() {
 // a run interrupted by [Agent.Close] is translated the same way.
 func (a *Agent) translate(ev agentevent.Event) {
 	switch e := ev.(type) {
+	case agentevent.TurnStart:
+		a.bus.Publish(event.AgentTurnStart{})
 	case agentevent.MessageUpdate:
 		a.bus.Publish(event.AgentToken{Text: e.Delta})
 	case agentevent.ThinkingUpdate:

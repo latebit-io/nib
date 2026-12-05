@@ -78,9 +78,9 @@ func (b *Bus) Subscribe(opts SubscribeOptions) (*Subscription, error) {
 
 // Publish delivers ev to every current subscriber according to its policy
 // and returns once every delivery finishes, preserving per-publisher order.
-// Subscribers are attempted concurrently so a blocked inbox never delays
-// another subscriber's delivery or Close. It returns without delivery after
-// the bus closes.
+// Each inbox with room takes the event at once, and full Block inboxes
+// wait concurrently, so a blocked inbox never delays another subscriber's
+// delivery or Close. It returns without delivery after the bus closes.
 func (b *Bus) Publish(ev event.Event) {
 	_ = b.PublishContext(context.Background(), ev) // only ErrClosed is possible; Publish ignores a closed bus
 }
@@ -98,19 +98,25 @@ func (b *Bus) PublishContext(ctx context.Context, ev event.Event) error {
 		return ErrClosed
 	}
 
-	if len(subs) == 1 {
-		// A lone subscriber cannot stall another; skip the goroutine on the
-		// common single-consumer hot path.
-		return subs[0].deliverContext(ctx, ev, streaming)
+	// Every inbox with room takes the event at once; only full Block
+	// inboxes wait, so the common path starts no goroutine.
+	var full []*Subscription
+	for _, sub := range subs {
+		if !sub.offer(ev, streaming) {
+			full = append(full, sub)
+		}
 	}
-	// deliverContext can only fail with ctx.Err(), so one flag suffices.
+	if len(full) == 0 {
+		return nil
+	}
+	// wait can only fail with ctx.Err(), so one flag suffices.
 	var (
 		wg       sync.WaitGroup
 		deadline atomic.Bool
 	)
-	for _, sub := range subs {
+	for _, sub := range full {
 		wg.Go(func() {
-			if sub.deliverContext(ctx, ev, streaming) != nil {
+			if sub.wait(ctx, ev) != nil {
 				deadline.Store(true)
 			}
 		})

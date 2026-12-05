@@ -187,6 +187,30 @@ func TestLifecycleMatchers(t *testing.T) {
 	}
 }
 
+// TestNotification: a Notification group runs only for its type, and
+// the hook reads the type and the message.
+func TestNotification(t *testing.T) {
+	seen := filepath.Join(t.TempDir(), "seen")
+	d := dispatcher(t, `{"hooks":{"Notification":[
+		{"matcher":"permission_prompt","hooks":[{"type":"command","command":"cat >> '`+seen+`'"}]},
+		{"matcher":"idle_prompt","hooks":[{"type":"command","command":"echo idle >> '`+seen+`'"}]}
+	]}}`)
+	d.Notification(context.Background(), "permission_prompt", "nib needs your permission to use bash")
+	data, err := os.ReadFile(seen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(data)
+	for _, want := range []string{`"hook_event_name":"Notification"`, `"notification_type":"permission_prompt"`, `"message":"nib needs your permission to use bash"`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("hook input = %s; want %s", got, want)
+		}
+	}
+	if strings.Contains(got, "idle") {
+		t.Errorf("hook input = %s; want only the permission_prompt group run", got)
+	}
+}
+
 // TestCCInput: file_path is the path the tool reads, whatever else the
 // call carries; other tools pass through.
 func TestCCInput(t *testing.T) {

@@ -41,7 +41,7 @@ func (r *REPL) refuse() {
 // question is one approval request and where its answer goes.
 type question struct {
 	req    permission.Request
-	answer chan permission.Decision // room for one: the loop never waits on it
+	answer chan permission.Decision // room for one value
 }
 
 // Ask asks the person to approve req and waits.

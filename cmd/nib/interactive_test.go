@@ -205,7 +205,7 @@ func TestCancelOn(t *testing.T) {
 
 	startCtx, started = cancelOn(context.Background(), interrupt)
 	started()
-	started() // releasing twice is harmless
+	started() // released a second time
 	// After release, a signal stays in the channel unread.
 	interrupt <- os.Interrupt
 	select {

@@ -1,6 +1,5 @@
 #!/bin/bash
-# Compares the stable surface (STABILITY.md) with the last release this
-# tree contains. An incompatible change fails unless the title marks it.
+# Compares the stable surface with the last release.
 set -euo pipefail
 
 if [ "$#" -eq 0 ]; then
@@ -16,13 +15,10 @@ ROOT=$(cd "$(dirname "$0")" && pwd)
 PREFIX=github.com/latebit-io/nib
 cd "$ROOT"
 
-# The title checked for a break marker: API_CHECK_TITLE (CI passes the
-# pull request title), else HEAD's subject.
+# The title checked: API_CHECK_TITLE, else HEAD's subject.
 TITLE=${API_CHECK_TITLE:-$(git log -1 --format=%s)}
 
-# The nearest release at or before API_CHECK_FROM (default HEAD), so a
-# branch behind main is not compared with a release it has not merged.
-# Empty or all zeros (GitHub's "no previous commit") also means HEAD.
+# The nearest release at or before API_CHECK_FROM.
 FROM=${API_CHECK_FROM:-}
 [ -n "${FROM//0/}" ] || FROM=HEAD
 BASE=$(git describe --tags --match 'agent/v*' --abbrev=0 "$FROM") || {
@@ -36,9 +32,7 @@ trap 'rm -rf "$WORK"' EXIT
 git archive "$BASE" | tar -x -C "$WORK"
 OLD="$WORK/old.export"
 
-# covered <module>: go list patterns for the module's stable packages.
-# Only kit exports packages outside the surface; keep its list in step
-# with STABILITY.md and stable-surface-closed in kit/.golangci.yml.
+# covered <module>: go list patterns for its stable packages.
 covered() {
 	case "$1" in
 	kit) echo ". ./event ./command ./dyncontext ./toolperm" ;;
@@ -48,18 +42,16 @@ covered() {
 
 breaks=""
 for mod in "$@"; do
-	# A module first released after the base has nothing to compare.
+	# A module released after the base is skipped.
 	[ -d "$WORK/$mod" ] || continue
-	# Listed from the old tree: a removed package is seen, and a new one,
-	# which cannot break anyone, is skipped.
+	# Packages are listed from the old tree.
 	paths=$(cd "$WORK/$mod" && go list $(covered "$mod") | grep -Ev '/internal(/|$)')
-	# A module deleted outright has no packages left: all count as removed.
+	# A deleted module's packages all count as removed.
 	current=""
 	[ ! -d "$ROOT/$mod" ] || current=$(cd "$ROOT/$mod" && go list ./...)
 	for path in $paths; do
 		name=${path#"$PREFIX/"}
-		# Membership, not directory: a package can lose its Go files
-		# while its directory stays.
+		# Checks package membership, not the directory.
 		if ! grep -qxF "$path" <<<"$current"; then
 			breaks="$breaks$name: package removed"$'\n'
 			continue
@@ -77,8 +69,7 @@ if [ -z "$breaks" ]; then
 fi
 printf 'api-check: incompatible with %s:\n%s' "$VERSION" "$breaks"
 
-# Break marker: "!" before the colon, any type or scope. release.yml's
-# minor_pattern carries the same regex; keep the two in step.
+# Break marker: "!" before the colon.
 if printf '%s' "$TITLE" | grep -Eq '^[a-z]+(\([^)]+\))?!:'; then
 	echo "api-check: allowed, the title marks the break: $TITLE"
 	exit 0

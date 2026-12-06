@@ -20,7 +20,7 @@ func Substitute(template, args string) string {
 		case "$@":
 			return strings.Join(positional, " ")
 		default:
-			// $N: match[1:] is digits only; Atoi cannot fail.
+			// $N: match[1:] is digits; Atoi's error is dropped.
 			n, _ := strconv.Atoi(match[1:])
 			if n >= 1 && n <= len(positional) {
 				return positional[n-1]

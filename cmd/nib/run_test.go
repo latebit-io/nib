@@ -45,7 +45,7 @@ func TestKitWiring_ToolCallAndPark(t *testing.T) {
 	events := sub.Events()
 	defer closeAgent(ag, events)
 
-	// Bound the run so a wedged translator/provider cannot hang CI.
+	// Bound the run.
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 

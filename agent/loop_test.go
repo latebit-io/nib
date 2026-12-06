@@ -491,7 +491,7 @@ func TestTransformContext_RewritesMessages(t *testing.T) {
 		t.Fatalf("Prompt: %v", err)
 	}
 
-	// Wait for first TurnEnd so we know TransformContext fired.
+	// Wait for the first TurnEnd.
 	deadline := time.After(2 * time.Second)
 	for {
 		select {

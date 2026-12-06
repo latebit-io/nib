@@ -31,7 +31,7 @@ func writePlugin(t *testing.T, dir, name, version string) {
 	if err := os.WriteFile(filepath.Join(manifestDir, "plugin.json"), []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// A representative component file so copy/promote moves real content.
+	// A component file for copy and promote to move.
 	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("# "+name), 0o644); err != nil {
 		t.Fatal(err)
 	}

@@ -1,9 +1,5 @@
 #!/bin/bash
-# Builds each released module as an external consumer resolves it: outside
-# the repo, no replace. Catches a require on an untagged sibling, or code
-# that needs a newer sibling than it requires.
-#
-# Usage: consumer-smoke.sh <module>...   (e.g. ai agent kit)
+# Builds each released module as an external consumer does.
 set -euo pipefail
 
 if [ "$#" -eq 0 ]; then
@@ -15,37 +11,30 @@ command -v zip >/dev/null 2>&1 || { echo "error: zip is not installed" >&2; exit
 ROOT=$(cd "$(dirname "$0")" && pwd)
 PREFIX=github.com/latebit-io/nib
 REAL_PROXY=https://proxy.golang.org
-# The version each module under test is staged at. A v0.0.0 prerelease
-# sorts below every real tag, so it never outranks a sibling's require.
+# The version each module under test is staged at.
 SMOKE=v0.0.0-smoke
 
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 PROXY="$WORK/proxy"
 
-# Throwaway module cache: staged versions must never reach the real one.
-# GOENV=off makes the empty values stick (else `go env -w` settings apply).
-# -trimpath keeps build-cache keys stable across the per-run temp dirs.
+# A throwaway module cache and Go environment.
 export GOMODCACHE="$WORK/modcache"
 export GOENV=off
 export GOFLAGS="-mod=mod -modcacherw -trimpath"
 export GONOSUMDB="$PREFIX"
 export GOPRIVATE='' GONOPROXY=''
-# Staged copies first: they hold only the smoke and predicted versions, so
-# published ones still come from the real proxy. Asking it for a predicted
-# version would make it cache the miss past the release that publishes it.
+# Staged copies come before the real proxy.
 export GOPROXY="file://$PROXY,$REAL_PROXY"
 
-# stage <module> <version>: publish the working tree of <module> into the
-# file proxy as <version>.
+# stage <module> <version>: publish the module's working tree.
 stage() {
 	local mod=$1 ver=$2
 	local out="$PROXY/$PREFIX/$mod/@v"
 	[ -f "$out/$ver.zip" ] && return 0
 	local tree="$WORK/stage/$PREFIX/$mod@$ver"
 	mkdir -p "$out" "$tree"
-	# Tracked plus untracked-but-not-ignored files: what a commit of the
-	# current working tree would publish.
+	# Tracked files plus untracked ones not ignored.
 	git -C "$ROOT/$mod" ls-files -co --exclude-standard -z |
 		while IFS= read -r -d '' f; do
 			[ -f "$ROOT/$mod/$f" ] || continue
@@ -58,8 +47,7 @@ stage() {
 	echo "$ver" >>"$out/list"
 }
 
-# sibling_requires <module>: print "<sibling> <version>" for every nib
-# module the given module's go.mod requires.
+# sibling_requires <module>: print each required nib module and version.
 sibling_requires() {
 	go mod edit -print "$ROOT/$1/go.mod" | awk -v p="$PREFIX/" '
 		!/=>/ {
@@ -69,9 +57,7 @@ sibling_requires() {
 		}'
 }
 
-# published <module>: print the module's tagged versions, one per line.
-# From the canonical repository's tags: neither the proxy's index nor a
-# fork's origin may lag, or a real tag is taken for a prediction and staged.
+# published <module>: print the module's tagged versions.
 published() {
 	git ls-remote --tags --refs "https://$PREFIX" "refs/tags/$1/v*" | sed 's|.*refs/tags/'"$1"'/||'
 }
@@ -85,7 +71,7 @@ for mod in "$@"; do
 		fi
 		tags=$(published "$sibling")
 		grep -qxF "$ver" <<<"$tags" && continue # published: the real proxy serves it
-		# Unpublished is fine only as a prediction of the next release.
+		# An unpublished version must be the predicted next release.
 		if [ "$(printf '%s\n' "$tags" "$ver" | sort -V | tail -n 1)" != "$ver" ]; then
 			echo "error: $mod requires $sibling $ver: not a published tag, and not newer than the latest ($(sort -V <<<"$tags" | tail -n 1))" >&2
 			exit 1
@@ -95,7 +81,7 @@ for mod in "$@"; do
 	done
 done
 
-# Released modules share one version, so every prediction must agree.
+# Every predicted version must agree.
 if [ -f "$WORK/predicted" ] && [ "$(sort -u "$WORK/predicted" | wc -l)" -gt 1 ]; then
 	echo "error: sibling requires predict different next versions: $(sort -u "$WORK/predicted" | tr '\n' ' ')" >&2
 	exit 1

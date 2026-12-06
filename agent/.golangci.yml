@@ -7,9 +7,7 @@ linters:
   settings:
     depguard:
       rules:
-        # agent/ is the generic loop core. It may import only ai/* and its
-        # own agent/event sub-package. Every other nib module sits above it;
-        # importing any of them would give the core application knowledge.
+        # agent may import only ai and agent/event.
         agent-core:
           deny:
             - pkg: "github.com/latebit-io/nib/kit"

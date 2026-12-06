@@ -7,10 +7,7 @@ linters:
   settings:
     depguard:
       rules:
-        # ai/ is the foundation. It depends on nothing nib-internal other
-        # than other ai/* packages. Locks in the architectural invariant
-        # that ai/ stays portable enough to be lifted out as a generic
-        # SDK without dragging the rest of the tree along.
+        # ai imports nothing of nib but ai packages.
         ai-foundation:
           deny:
             - pkg: "github.com/latebit-io/nib/agent"

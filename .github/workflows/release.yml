@@ -1,14 +1,6 @@
 name: Release
 
-# Tags the consumer-facing modules (ai, agent, kit) in lockstep, one version
-# number, on every merge to main that changes them. PaulHatch computes the
-# version from the last agent/v* tag reachable from main. A release is the
-# set of all three tags on one commit. An interrupted run is resumed; a
-# manual run with `abandon` skips a version whose tags cannot be completed.
-#
-# Sibling requires in agent/go.mod and kit/go.mod must resolve to published
-# tags without the monorepo replace (consumers do not inherit it). The
-# consumer-view steps enforce that here; `make consumer-smoke` covers PRs.
+# Tags ai, agent and kit in lockstep on main.
 
 on:
   push:
@@ -20,8 +12,7 @@ on:
         type: boolean
         default: false
 
-# Serialize runs: two pushes landing before the first run tags would both
-# compute the same next version and race at tag creation.
+# Runs are serialized.
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
@@ -35,7 +26,7 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
-          # Read-only job — don't leave the GITHUB_TOKEN in .git/config.
+          # Read-only job: credentials are not kept.
           persist-credentials: false
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
@@ -59,18 +50,15 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           fetch-depth: 0
-          # Read-only job — don't leave the GITHUB_TOKEN in .git/config.
+          # Read-only job: credentials are not kept.
           persist-credentials: false
       - uses: PaulHatch/semantic-version@8d3552d38408b608e90e76237a2a5ac9fe524d04 # v5.3.0
         id: semver
         with:
           tag_prefix: "agent/v"
-          # No major release while on v0 (STABILITY.md): this regex never
-          # matches, so no commit message can cut v1.0.0.
+          # Never matches: no major release on v0.
           major_pattern: '/(?!)/'
-          # Anchored regex (slash-wrapped): a plain "feat:" substring match
-          # misses scoped "feat(x):". The second branch is api-check.sh's
-          # break marker, a minor bump too; keep the two in step.
+          # Minor bump: feat, with any scope, or a break marker.
           minor_pattern: '/^(feat(\(.+\))?|[a-z]+(\([^)]+\))?!):/'
           # Only changes to the released modules cut a release.
           change_path: "agent ai kit"
@@ -82,27 +70,21 @@ jobs:
           VERSION: ${{ steps.semver.outputs.version }}
           ABANDON: ${{ inputs.abandon }}
         run: |
-          # Bootstrap guard: until the FIRST agent/v* tag exists (created by
-          # hand), releasing is manual. Without this, the merge that lands
-          # this workflow would race the manual bootstrap and cut a v0.0.1.
+          # Releasing is manual until the first agent/v* tag exists.
           if [ -z "$(git tag -l 'agent/v*')" ]; then
             echo "No agent/v* bootstrap tag yet — skipping automated release."
             echo "should_release=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           version=$VERSION
-          # Manual recovery: the version's tags cannot be completed (their
-          # commit fails the consumer-view build, or is off this branch).
-          # Leave them and release HEAD under the next unused version.
+          # abandon: release HEAD under the next unused version.
           if [ "$ABANDON" = "true" ]; then
             while [ -n "$(git tag -l "ai/v$version" "agent/v$version" "kit/v$version")" ]; do
               echo "::notice::Abandoning v$version: its tags stay."
               version="${version%.*}.$((${version##*.} + 1))"
             done
           fi
-          # One tag existing does not mean the release finished: a run
-          # cancelled between tag steps leaves a partial set. Release what
-          # is missing, at the commit the existing tags already name.
+          # A partial tag set is completed at its commit.
           anchor="" missing=""
           for mod in ai agent kit; do
             tag="$mod/v$version"
@@ -110,9 +92,7 @@ jobs:
               missing="$missing $mod"
               continue
             fi
-            # A tag off this branch (history rewritten after it was cut)
-            # makes every run recompute the same version. Fail instead:
-            # silent skipping froze releases for months.
+            # A tag off this branch fails the run.
             if ! git merge-base --is-ancestor "$sha" HEAD; then
               echo "::error::$tag exists but is not an ancestor of HEAD, so no release can be cut. Run this workflow manually on main with 'abandon' set to release HEAD under the next unused version."
               exit 1
@@ -139,16 +119,14 @@ jobs:
 
   release:
     needs: semver
-    # The ref guard covers workflow_dispatch: a manual run from a feature
-    # branch must not tag that branch's HEAD.
+    # Tags only from main, manual runs included.
     if: github.ref == 'refs/heads/main' && needs.semver.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
     env:
       VERSION: ${{ needs.semver.outputs.new_version }}
-      # The commit the release is cut from: HEAD, or the commit an
-      # interrupted run already tagged.
+      # The release commit: HEAD, or an interrupted run's.
       TARGET_SHA: ${{ needs.semver.outputs.target_sha }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -160,11 +138,7 @@ jobs:
           go-version: "1.27"
           cache-dependency-path: kit/go.sum
 
-      # Each module's steps run only while its tag is missing, so a resumed
-      # release picks up where the interrupted one stopped.
-      #
-      # ai first: agent's consumer-view build below may resolve the ai tag
-      # created here (when the require was bumped to this release's version).
+      # Each module is tagged only while its tag is missing.
       - name: Tag ai
         id: tag_ai
         if: contains(needs.semver.outputs.missing, 'ai')
@@ -179,11 +153,7 @@ jobs:
             });
 
       - name: Consumer-view build of agent (no replace)
-        # Build agent the way an external `go get` resolves it: replace
-        # dropped, ai fetched by the COMMITTED require version from git
-        # (GOPRIVATE bypasses proxy/sumdb lag for the seconds-old tag).
-        # Fails when agent uses ai APIs newer than the required tag — bump
-        # the require in agent/go.mod and re-land.
+        # Build agent as go get resolves it, without replace.
         if: contains(needs.semver.outputs.missing, 'agent')
         env:
           GOPRIVATE: github.com/latebit-io/nib
@@ -209,7 +179,7 @@ jobs:
             });
 
       - name: Consumer-view build of kit (no replace)
-        # Same check for kit, against the ai and agent tags above.
+        # The same build for kit.
         if: contains(needs.semver.outputs.missing, 'kit')
         env:
           GOPRIVATE: github.com/latebit-io/nib
@@ -235,9 +205,7 @@ jobs:
               sha: process.env.TARGET_SHA,
             });
 
-      # Roll back on failure so a fixed re-land can release the same version.
-      # Only tags this run created: one that was already there belongs to an
-      # earlier run or a human. A cancelled run keeps its tags and is resumed.
+      # On failure, delete the tags this run created.
       - name: Rollback tags on failure
         if: failure()
         uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7

@@ -120,14 +120,14 @@ func (s *Store) fetchMarketplaceStaged(ctx context.Context, src Source) (root, d
 	}
 	pin, err = s.fetcher.Fetch(ctx, src, root)
 	if err != nil {
-		_ = os.RemoveAll(root) // best-effort staging cleanup; the fetch error is returned
+		_ = os.RemoveAll(root) // remove error dropped; the fetch error is returned
 		return "", "", "", err
 	}
 	dir = root
 	if src.Subdir != "" {
 		dir = filepath.Join(root, filepath.Clean(src.Subdir))
 		if !withinDir(root, dir) {
-			_ = os.RemoveAll(root) // best-effort staging cleanup; the subdir-escape error is returned
+			_ = os.RemoveAll(root) // remove error dropped; the subdir-escape error is returned
 			return "", "", "", fmt.Errorf("pluginstore: marketplace subdir %q escapes the fetched repo", src.Subdir)
 		}
 	}

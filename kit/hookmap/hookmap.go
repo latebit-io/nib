@@ -6,20 +6,17 @@ import (
 	"github.com/latebit-io/nib/kit/hookspec"
 )
 
-// pairs maps nib builtin tool names to their Claude Code equivalents. A
-// nib tool with no entry matches a hook group only by its nib name.
-// Lookups either way are case-insensitive.
+// pairs maps nib builtin tool names to Claude Code's.
 var pairs = []struct{ nib, cc string }{
 	{"write_file", "Write"}, {"edit_file", "Edit"}, {"read_file", "Read"}, {"bash", "Bash"},
 	{"glob", "Glob"}, {"search_project", "Grep"},
 	{"list_dir", "LS"},
-	// The nearest Claude Code has to several edits in one call.
+	// MultiEdit is the nearest Claude Code tool to apply_patch.
 	{"apply_patch", "MultiEdit"},
 	{"todo_write", "TodoWrite"},
 }
 
-// nibToCC and ccToNib are derived from pairs, so the two directions
-// cannot drift apart.
+// nibToCC and ccToNib index pairs in each direction.
 var nibToCC, ccToNib = func() (forward, reverse map[string]string) {
 	forward, reverse = map[string]string{}, map[string]string{}
 	for _, p := range pairs {
@@ -29,31 +26,19 @@ var nibToCC, ccToNib = func() (forward, reverse map[string]string) {
 	return forward, reverse
 }()
 
-// CCName returns the Claude Code alias for a nib builtin tool name. The
-// lookup is case-insensitive. ok is false for a tool with no CC
-// counterpart, whose hook groups match by nib name only.
+// CCName returns a nib tool's Claude Code alias.
 func CCName(nibTool string) (cc string, ok bool) {
 	cc, ok = nibToCC[strings.ToLower(nibTool)]
 	return cc, ok
 }
 
-// NibName returns the nib builtin tool name for a Claude Code tool name.
-// The lookup is case-insensitive. ok is false when CC names a tool nib
-// has no builtin equivalent for.
+// NibName returns nib's name for a Claude Code tool.
 func NibName(ccTool string) (nib string, ok bool) {
 	nib, ok = ccToNib[strings.ToLower(ccTool)]
 	return nib, ok
 }
 
-// Matches reports whether a hook group applies to a nib tool call. A CC
-// matcher is written against CC names, so the group is tested against
-// both the nib tool name and its CC alias (if any); a match on either
-// fires the group. An empty matcher matches every tool (delegated to
-// [hookspec.Group.Matches]).
-//
-// Name resolution is case-insensitive, but the group's matcher regex is
-// honored exactly as authored — a CC plugin's matcher keeps CC regex
-// semantics. Tools with no CC alias match by nib name only.
+// Matches reports whether hook group g applies to nibTool.
 func Matches(g hookspec.Group, nibTool string) bool {
 	if g.Matches(nibTool) {
 		return true

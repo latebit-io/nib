@@ -10,17 +10,15 @@ import (
 
 // ModelInfo describes an available model from a provider.
 type ModelInfo struct {
-	// ID is the model identifier sent in API requests (e.g., "google/gemini-3.8-flash").
+	// ID is the model identifier sent in API requests.
 	ID string
-	// Name is a human-readable label (may equal ID if the provider doesn't distinguish).
+	// Name is a human-readable label; it may equal ID.
 	Name string
 }
 
-// ModelLister can enumerate available models from a provider.
-// Not all providers support this — callers should type-assert.
+// ModelLister lists a provider's available models.
 type ModelLister interface {
 	// ListModels returns the models the authenticated account can use.
-	// Doubles as an auth check: a rejected credential surfaces as an error.
 	ListModels(ctx context.Context) ([]ModelInfo, error)
 }
 
@@ -33,8 +31,6 @@ type listModelsResponse struct {
 }
 
 // ListModels queries GET {baseURL}/models for available models.
-// Returns an error if the endpoint is unavailable or auth fails.
-// Implements ModelLister.
 func (a *AgentAPI) ListModels(ctx context.Context) ([]ModelInfo, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.baseURL+"/models", nil)
 	if err != nil {
@@ -48,11 +44,10 @@ func (a *AgentAPI) ListModels(ctx context.Context) ([]ModelInfo, error) {
 	if err != nil {
 		return nil, fmt.Errorf("llm: list models: %w", err)
 	}
-	defer func() { _ = resp.Body.Close() }() // HTTP response body close rarely fails
+	defer func() { _ = resp.Body.Close() }() // close error dropped
 
 	if resp.StatusCode != http.StatusOK {
-		// Drain body for connection reuse but don't surface it — provider
-		// error responses may echo back API key fragments.
+		// Drain the body; the error leaves it out.
 		_, _ = io.ReadAll(io.LimitReader(resp.Body, 1024))
 		return nil, fmt.Errorf("llm: list models: HTTP %d", resp.StatusCode)
 	}

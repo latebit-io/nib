@@ -1,6 +1,4 @@
-// Package elicit is a question an outside party (an MCP server) puts
-// to the person during a call: a flat form or a page to open. It is the
-// port between that party and a frontend, which imports only this.
+// Package elicit is a question put to the person.
 package elicit
 
 import (
@@ -22,14 +20,13 @@ import (
 const (
 	// Form asks the person to fill in [Request.Fields].
 	Form = "form"
-	// Page asks the person to open [Request.URL] in a browser, for what
-	// must not pass through the client, such as a password.
+	// Page has the person open [Request.URL] in a browser.
 	Page = "url"
 )
 
 // Actions: the person's answer.
 const (
-	// Accept: the person answered (form) or agreed to open the page.
+	// Accept: the person answered, or agreed to open the page.
 	Accept = "accept"
 	// Decline: the person said no.
 	Decline = "decline"
@@ -55,17 +52,14 @@ type Request struct {
 type Result struct {
 	// Action is [Accept], [Decline] or [Cancel].
 	Action string
-	// Content maps field names to the values from [Field.Parse], for an
-	// accepted form.
+	// Content maps field names to [Field.Parse] values.
 	Content map[string]any
 }
 
-// Asker puts a request to the person. It is a callback, not an event:
-// the call waits on it.
+// Asker puts a request to the person.
 type Asker func(ctx context.Context, r Request) (Result, error)
 
-// Field is one field of a form. Forms are flat: a text, a number, a yes
-// or no, or a choice from a list.
+// Field is one field of a flat form.
 type Field struct {
 	Name        string
 	Title       string
@@ -75,7 +69,7 @@ type Field struct {
 	Required bool
 	// Format restricts a string: "email", "uri", "date" or "date-time".
 	Format string
-	// Options are the allowed values of a choice, with Labels to show.
+	// Options are a choice's allowed values, shown as Labels.
 	Options []string
 	Labels  []string
 	// Multiple lets a choice take several options.
@@ -119,8 +113,7 @@ type choice struct {
 	Title string `json:"title"`
 }
 
-// ParseFields reads a flat form schema. Fields come in name order: the
-// schema reaches here as a decoded map, which keeps no order.
+// ParseFields reads a flat form schema.
 func ParseFields(schema []byte) ([]Field, error) {
 	var top struct {
 		Properties map[string]fieldSchema `json:"properties"`
@@ -138,8 +131,7 @@ func ParseFields(schema []byte) ([]Field, error) {
 	return fields, nil
 }
 
-// newField builds a field from its schema. The schema was checked by
-// the protocol layer: an array is always a multiple choice.
+// newField builds a field from its schema.
 func newField(name string, s fieldSchema) Field {
 	f := Field{
 		Name: name, Title: s.Title, Description: s.Description, Type: s.Type, Format: s.Format,
@@ -154,8 +146,7 @@ func newField(name string, s fieldSchema) Field {
 	return f
 }
 
-// options returns a choice's values and labels from either form a
-// schema may use: enum (with optional names), or const and title pairs.
+// options returns a choice's values and labels.
 func options(enum, names []string, titled []choice) (values, labels []string) {
 	if len(titled) > 0 {
 		for _, c := range titled {
@@ -175,9 +166,7 @@ func options(enum, names []string, titled []choice) (values, labels []string) {
 	return values, labels
 }
 
-// Parse converts the person's answer to the field's type and checks it
-// against the schema. An option may be given by value, label or number
-// from 1; several are separated by commas.
+// Parse converts the person's answer to the field's type.
 func (f Field) Parse(text string) (any, error) {
 	text = strings.TrimSpace(text)
 	if f.Multiple {

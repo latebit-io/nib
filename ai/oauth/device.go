@@ -11,15 +11,14 @@ import (
 	"time"
 )
 
-// oauthClient is a shared HTTP client with a timeout for OAuth requests.
-// Prevents indefinite hangs if the auth server is unresponsive.
+// oauthClient is the shared HTTP client for OAuth requests.
 var oauthClient = &http.Client{Timeout: 30 * time.Second}
 
 // tokenEndpointError is a non-200 response from an OAuth token endpoint.
 type tokenEndpointError struct {
 	label  string
 	status int
-	code   string // OAuth error code (e.g. invalid_grant); empty when the body did not parse
+	code   string // OAuth error code; empty for an unparsed body
 	detail string // error description, falling back to code
 }
 
@@ -31,9 +30,7 @@ func (e *tokenEndpointError) Error() string {
 	return fmt.Sprintf("%s: HTTP %d: %s", e.label, e.status, e.detail)
 }
 
-// grantRejected reports the server refusing the grant itself (RFC 6749
-// invalid_grant, or a 401 as OpenAI sends for expired/reused refresh
-// tokens), so only a fresh sign-in recovers.
+// grantRejected reports a refused grant: invalid_grant or a 401.
 func (e *tokenEndpointError) grantRejected() bool {
 	return e.code == "invalid_grant" || e.status == http.StatusUnauthorized
 }
@@ -49,11 +46,10 @@ type deviceFlowConfig struct {
 	// Scopes are the OAuth scopes to request.
 	Scopes []string
 	// GrantType is the grant type for the token request.
-	// Standard RFC 8628: "urn:ietf:params:oauth:grant-type:device_code"
 	GrantType string
 }
 
-// deviceCodeResponse is the JSON response from a device code request (RFC 8628).
+// deviceCodeResponse is the RFC 8628 device code JSON response.
 type deviceCodeResponse struct {
 	DeviceCode      string `json:"device_code"`
 	UserCode        string `json:"user_code"`
@@ -74,8 +70,7 @@ type tokenResponse struct {
 	ErrorDesc    string `json:"error_description"`
 }
 
-// requestDeviceCode initiates a standard RFC 8628 device code flow.
-// Returns the device code info that should be shown to the user.
+// requestDeviceCode starts an RFC 8628 device code flow.
 func requestDeviceCode(ctx context.Context, cfg deviceFlowConfig) (*DeviceCode, *deviceCodeResponse, error) {
 	data := url.Values{
 		"client_id": {cfg.ClientID},
@@ -95,7 +90,7 @@ func requestDeviceCode(ctx context.Context, cfg deviceFlowConfig) (*DeviceCode, 
 	if err != nil {
 		return nil, nil, fmt.Errorf("device code request: %w", err)
 	}
-	defer func() { _ = resp.Body.Close() }() // body already read; close error is not actionable
+	defer func() { _ = resp.Body.Close() }() // close error dropped
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 8192))
 	if err != nil {
@@ -155,7 +150,7 @@ func pollOnce(ctx context.Context, cfg deviceFlowConfig, dc *DeviceCode) (*token
 	}
 
 	body, readErr := io.ReadAll(io.LimitReader(resp.Body, 8192))
-	_ = resp.Body.Close() // body already read; close error is not actionable
+	_ = resp.Body.Close() // close error dropped
 	if readErr != nil {
 		return nil, 0, fmt.Errorf("read token response: %w", readErr)
 	}
@@ -185,13 +180,11 @@ func pollOnce(ctx context.Context, cfg deviceFlowConfig, dc *DeviceCode) (*token
 	}
 }
 
-// pollDeviceToken polls the token endpoint until the user authorizes,
-// the context is cancelled, or the device code expires.
+// pollDeviceToken polls until authorization, cancellation or the code's expiry.
 func pollDeviceToken(ctx context.Context, cfg deviceFlowConfig, dc *DeviceCode) (*tokenResponse, error) {
 	deadline := time.Now().Add(time.Duration(dc.ExpiresIn) * time.Second)
 	interval := time.Duration(dc.Interval) * time.Second
-	// Reuse one timer instead of time.After per iteration, which would
-	// leak a timer until fire on ctx-cancel.
+	// One timer is reused across iterations.
 	timer := time.NewTimer(interval)
 	defer timer.Stop()
 
@@ -218,8 +211,7 @@ func pollDeviceToken(ctx context.Context, cfg deviceFlowConfig, dc *DeviceCode) 
 		case pollPending:
 			// continue polling
 		}
-		// Channel drained by the select above, so Reset is safe. interval
-		// may have grown on a slow_down response.
+		// interval may have grown on a slow_down response.
 		timer.Reset(interval)
 	}
 }
@@ -233,9 +225,7 @@ func refreshAccessToken(ctx context.Context, tokenURL, clientID, refreshToken st
 	})
 }
 
-// postTokenForm POSTs a form to an OAuth token endpoint and decodes the
-// token response, turning a non-200 status or an OAuth error field into an
-// error prefixed with label (e.g. "refresh", "token exchange").
+// postTokenForm POSTs a form and decodes the token response.
 func postTokenForm(ctx context.Context, tokenURL, label string, data url.Values) (*tokenResponse, error) {
 	req, err := http.NewRequestWithContext(ctx, "POST", tokenURL, strings.NewReader(data.Encode()))
 	if err != nil {
@@ -248,7 +238,7 @@ func postTokenForm(ctx context.Context, tokenURL, label string, data url.Values)
 	if err != nil {
 		return nil, fmt.Errorf("%s request: %w", label, err)
 	}
-	defer func() { _ = resp.Body.Close() }() // body already read; close error is not actionable
+	defer func() { _ = resp.Body.Close() }() // close error dropped
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 8192))
 	if err != nil {
@@ -257,8 +247,7 @@ func postTokenForm(ctx context.Context, tokenURL, label string, data url.Values)
 	var tr tokenResponse
 	decodeErr := json.Unmarshal(body, &tr)
 	if resp.StatusCode != http.StatusOK {
-		// OAuth servers put the reason (invalid_grant, ...) in the body;
-		// surface it when it parses, never the raw payload.
+		// The body's OAuth reason is surfaced when it parses.
 		e := &tokenEndpointError{label: label, status: resp.StatusCode}
 		if decodeErr == nil && tr.Error != "" {
 			e.code, e.detail = tr.Error, tr.errorDetail()
@@ -274,8 +263,7 @@ func postTokenForm(ctx context.Context, tokenURL, label string, data url.Values)
 	return &tr, nil
 }
 
-// errorDetail returns the OAuth error description, falling back to the
-// error code when the server sent none.
+// errorDetail returns the OAuth error description, else its code.
 func (tr *tokenResponse) errorDetail() string {
 	if tr.ErrorDesc != "" {
 		return tr.ErrorDesc

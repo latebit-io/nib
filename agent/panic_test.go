@@ -20,8 +20,7 @@ func (panicProvider) Stream(context.Context, []llm.Message, []llm.ToolDef) (<-ch
 	panic("provider bug")
 }
 
-// TestPanic_FailsTheRunNotTheHost: a panic in a hook or the provider ends
-// the run with an error, and every tool call still has its result.
+// TestPanic_FailsTheRunNotTheHost checks hook and provider panics fail the run.
 func TestPanic_FailsTheRunNotTheHost(t *testing.T) {
 	t.Parallel()
 
@@ -79,9 +78,7 @@ func TestPanic_FailsTheRunNotTheHost(t *testing.T) {
 	}
 }
 
-// TestPanic_AfterHookWaitsForRunningTools: c1's hook panics while c0 is
-// still executing. The run must fail without leaving c0 behind: by
-// AgentEnd it has finished, and its result is kept.
+// TestPanic_AfterHookWaitsForRunningTools checks a hook panic waits for still-running tools.
 func TestPanic_AfterHookWaitsForRunningTools(t *testing.T) {
 	t.Parallel()
 
@@ -120,8 +117,7 @@ func TestPanic_AfterHookWaitsForRunningTools(t *testing.T) {
 	}
 }
 
-// TestPanic_ToolResultAndReuse: a panicking tool is an error result and
-// the run goes on; the agent takes a new run after a run that panicked.
+// TestPanic_ToolResultAndReuse checks a tool panic's error result and reuse.
 func TestPanic_ToolResultAndReuse(t *testing.T) {
 	t.Parallel()
 

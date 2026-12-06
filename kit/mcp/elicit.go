@@ -12,8 +12,7 @@ import (
 	"github.com/latebit-io/nib/kit/internal/httporigin"
 )
 
-// handleElicit answers a server's question through the asker. The SDK
-// has already checked the schema, the mode and, later, the answer.
+// handleElicit answers a server's question through the asker.
 func (c *Client) handleElicit(ctx context.Context, req *sdk.ElicitRequest) (*sdk.ElicitResult, error) {
 	cancel := &sdk.ElicitResult{Action: elicit.Cancel}
 	r, err := request(req.Params)
@@ -34,8 +33,7 @@ func (c *Client) handleElicit(ctx context.Context, req *sdk.ElicitRequest) (*sdk
 	return &sdk.ElicitResult{Action: res.Action, Content: res.Content}, nil
 }
 
-// SetAsker sets who answers a server's questions to the person.
-// Without one, every question is answered as dismissed.
+// SetAsker sets who answers the server's questions.
 func (c *Client) SetAsker(a elicit.Asker) {
 	c.mu.Lock()
 	c.ask = a
@@ -46,7 +44,7 @@ func (c *Client) SetAsker(a elicit.Asker) {
 func request(p *sdk.ElicitParams) (elicit.Request, error) {
 	r := elicit.Request{Mode: elicit.Form, Message: p.Message}
 	if p.Mode == elicit.Page {
-		// Shown as a page to open, so only a web address will do.
+		// The page to open must be a web address.
 		if _, err := httporigin.Page(p.URL); err != nil {
 			return elicit.Request{}, err
 		}

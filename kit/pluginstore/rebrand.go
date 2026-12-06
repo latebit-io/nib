@@ -16,41 +16,35 @@ import (
 	"github.com/latebit-io/nib/kit/internal/atomicfile"
 )
 
-// A plugin keeps its manifest in nibManifestDir when it was written for
-// nib, and is then left as written; one for Claude Code has the other.
+// nibManifestDir holds a nib plugin's manifest; claudeManifestDir Claude Code's.
 const (
 	nibManifestDir    = "." + brand.Name + "-plugin"
 	claudeManifestDir = ".claude-plugin"
 )
 
-// rebrandLimit is the largest file read for the rename: a plugin's text
-// is far smaller, and what is larger is data.
+// rebrandLimit is the largest file read for the rename.
 const rebrandLimit = 1 << 20
 
 var (
 	mention = regexp.MustCompile(`(?i)claude`)
-	// otherProducts follow the name where it is not the agent that is
-	// meant: a model or another program keeps its own name.
+	// otherProducts matches what follows Claude in another product's name.
 	otherProducts = regexp.MustCompile(`^ (?:Opus|Sonnet|Haiku|Desktop|Cowork|API|[0-9])`)
 	codeSuffix    = regexp.MustCompile(`(?i)^ code\b`)
-	// proseExt are the files a person or the model reads as text.
+	// proseExt lists the extensions of prose files.
 	proseExt = []string{".md", ".mdx", ".markdown", ".txt"}
-	// pluginVars are the variables nib sets for a plugin, under its own
-	// prefix and Claude Code's. Any other CLAUDE_ name is another program's.
+	// pluginVars are the variables nib sets for a plugin.
 	pluginVars = []string{"PLUGIN_ROOT", "PLUGIN_DATA", "PROJECT_DIR"}
-	// commentLine is a line that is a comment in the languages plugins use.
+	// commentLine matches a line that is a comment.
 	commentLine = regexp.MustCompile(`^\s*(?:#|//|/\*|<!--)`)
-	// fence opens or closes a block of code in Markdown: its marker, and
-	// the language of a block it opens.
+	// fence matches a Markdown fence, capturing marker and language.
 	fence = regexp.MustCompile("^\\s*(`{3,}|~{3,})\\s*([^\\s`]*)")
-	// shells are the languages whose lines are commands. A block that
-	// names none is taken for one of them.
+	// shells are the fence languages whose lines are commands.
 	shells = []string{"", "sh", "bash", "zsh", "fish", "shell", "console", "shell-session", "terminal"}
-	// shellWords are the words of a shell a command may follow.
+	// shellWords are the shell words a command may follow.
 	shellWords = []string{"if", "then", "else", "elif", "do", "while", "until", "!", "sudo", "exec", "time"}
-	// assignment is a shell word that sets a variable for one command.
+	// assignment matches a shell word that sets a variable.
 	assignment = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=\S*$`)
-	// description is a JSON description, which is text for a person.
+	// description matches a JSON description field, capturing its text.
 	description = regexp.MustCompile(`("description"\s*:\s*")((?:[^"\\]|\\.)*)(")`)
 )
 
@@ -62,16 +56,13 @@ const (
 	renameCode renameMode = iota
 	// renameComment also changes the agent's name.
 	renameComment
-	// renameExample changes those two and a claude that starts a command.
-	// Anywhere else in an example it may be a class or a string.
+	// renameExample adds to renameCode a claude starting a command.
 	renameExample
-	// renameProse also changes a lowercase claude: there it is the command.
+	// renameProse changes the agent's name, a lowercase claude included.
 	renameProse
 )
 
-// rebrand makes the Claude Code plugin copied to dir nib's own: its
-// manifest directory, the variables nib sets for it, and the agent's
-// name in its text. It returns how many mentions it changed.
+// rebrand renames dir's plugin for nib, counting mentions changed.
 func rebrand(dir string) (int, error) {
 	from, to := filepath.Join(dir, claudeManifestDir), filepath.Join(dir, nibManifestDir)
 	if err := os.Rename(from, to); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -85,7 +76,7 @@ func rebrand(dir string) (int, error) {
 		if d.IsDir() && d.Name() == ".git" {
 			return filepath.SkipDir
 		}
-		// Only a plain file: writing through a link would reach outside the copy.
+		// Only a regular file is rewritten.
 		if !d.Type().IsRegular() {
 			return nil
 		}
@@ -105,7 +96,7 @@ func rebrand(dir string) (int, error) {
 			return nil
 		}
 		changed += n
-		// Replaced, not written into: a read-only file cannot be opened to write.
+		// The file is replaced, with its permissions kept.
 		return atomicfile.Write(path, []byte(text), 0o755, info.Mode().Perm())
 	})
 	if err != nil {
@@ -114,15 +105,12 @@ func rebrand(dir string) (int, error) {
 	return changed, nil
 }
 
-// rebrandFile renames the mentions of Claude in a file's text. Prose is
-// renamed throughout. In code only comments and JSON descriptions are:
-// elsewhere the name may be a class, a string a test compares, a program.
+// rebrandFile renames Claude in prose, comments and JSON descriptions.
 func rebrandFile(text, ext string) (string, int) {
 	n := 0
 	lines := strings.SplitAfter(text, "\n")
 	if slices.Contains(proseExt, ext) {
-		// A fenced block is an example: a shell's commands are nib's, other
-		// code is not. It ends at a marker as long as its own, with no language.
+		// Shell fences rename as examples, other fences as code.
 		open, inside := "", renameProse
 		for i, line := range lines {
 			mode := inside
@@ -165,9 +153,7 @@ func rebrandFile(text, ext string) (string, int) {
 	return strings.Join(lines, ""), n
 }
 
-// rebrandText renames the mentions of Claude in s as mode allows, counting
-// them. A name inside a longer one (a URL, a path, a model) names
-// something else and always stays.
+// rebrandText renames Claude in s per mode, counting changes.
 func rebrandText(s string, mode renameMode) (string, int) {
 	var out strings.Builder
 	last, n := 0, 0
@@ -207,11 +193,9 @@ func rebrandText(s string, mode renameMode) (string, int) {
 	return out.String(), n
 }
 
-// startsCommand reports whether a word after before is where a shell reads
-// a command: first on its line, after a prompt, a pipe, a list operator or
-// "$(", or after a word such as if or sudo that is itself there.
+// startsCommand reports whether a command may follow before.
 func startsCommand(before string) bool {
-	// Right after "=" the word is a value being set, not a command.
+	// A word right after "=" is a value.
 	if strings.HasSuffix(before, "=") {
 		return false
 	}
@@ -220,8 +204,7 @@ func startsCommand(before string) bool {
 	if line == "" || strings.IndexByte("$|&;(`", line[len(line)-1]) >= 0 {
 		return true
 	}
-	// After sudo, say, only where sudo is the command and not an argument;
-	// a variable set for the command, as in DEBUG=1 claude, is looked past.
+	// A shell word or assignment before is looked past.
 	word := strings.LastIndexAny(line, " \t") + 1
 	if !slices.Contains(shellWords, line[word:]) && !assignment.MatchString(line[word:]) {
 		return false
@@ -229,8 +212,7 @@ func startsCommand(before string) bool {
 	return startsCommand(line[:word])
 }
 
-// pluginVar reports whether after, which follows CLAUDE, completes one
-// of the variables nib sets.
+// pluginVar reports whether after completes a variable nib sets.
 func pluginVar(after string) bool {
 	rest, ok := strings.CutPrefix(after, "_")
 	return ok && slices.ContainsFunc(pluginVars, func(name string) bool {
@@ -239,8 +221,7 @@ func pluginVar(after string) bool {
 	})
 }
 
-// manifestDir reports whether from, with before ahead of it, is Claude
-// Code's manifest directory: its whole name, as in a path.
+// manifestDir reports whether from names Claude Code's manifest directory.
 func manifestDir(before, from string) bool {
 	tail, ok := strings.CutPrefix(from, strings.TrimPrefix(claudeManifestDir, "."))
 	if !ok || !strings.HasSuffix(before, ".") || tail != "" && (nameByte(tail[0]) || tail[0] == '-') {
@@ -249,8 +230,7 @@ func manifestDir(before, from string) bool {
 	return len(before) < 2 || !nameByte(before[len(before)-2])
 }
 
-// joinsBefore reports whether what precedes a mention makes it part of
-// a longer name: a letter, or the punctuation of a path or an address.
+// joinsBefore reports whether before ends inside a longer name.
 func joinsBefore(before string) bool {
 	if before == "" {
 		return false
@@ -259,8 +239,7 @@ func joinsBefore(before string) bool {
 	return nameByte(c) || strings.IndexByte(".-/@~", c) >= 0
 }
 
-// joinsAfter reports the same of what follows: a letter, or punctuation
-// with a name behind it, which the full stop of a sentence has not.
+// joinsAfter reports whether after continues a longer name.
 func joinsAfter(after string) bool {
 	if after == "" {
 		return false

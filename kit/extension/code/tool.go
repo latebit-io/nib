@@ -20,8 +20,7 @@ import (
 // ToolName is the language server tool's name.
 const ToolName = "lsp"
 
-// diagnosticsWait is how long the diagnostics operation waits for a
-// server that is still looking at the file.
+// diagnosticsWait bounds the diagnostics operation's wait for a server.
 const diagnosticsWait = 10 * time.Second
 
 type lspArgs struct {
@@ -117,9 +116,7 @@ func (c *checker) workspaceSymbols(ctx context.Context, args lspArgs) (string, e
 	return c.listSymbols(syms, true), nil
 }
 
-// place finds the position a call names: its line, and the symbol on
-// it (the occurrence nearest column, when both are given), the column
-// given, or the line's first text.
+// place finds the position a call names in text.
 func place(text string, args lspArgs) (lsp.Position, error) {
 	if args.Line < 1 {
 		return lsp.Position{}, errors.New("line is needed, starting at 1")
@@ -148,8 +145,7 @@ func place(text string, args lspArgs) (lsp.Position, error) {
 	return at, nil
 }
 
-// occurrences returns the rune columns where symbol stands on its own in
-// row (so "id" is not found in "width"), or anywhere when it never does.
+// occurrences returns symbol's rune columns in row, whole-word first.
 func occurrences(row, symbol string) []int {
 	ident := func(r rune) bool { return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r) }
 	var whole, anywhere []int
@@ -177,8 +173,7 @@ func occurrences(row, symbol string) []int {
 // abs is the distance from zero.
 func abs(n int) int { return max(n, -n) }
 
-// listLocations renders locations one per line with the line's text,
-// when the file is the project's.
+// listLocations renders one location per line, with its text.
 func (c *checker) listLocations(ctx context.Context, locs []lsp.Location, none string) string {
 	if len(locs) == 0 {
 		return none
@@ -205,8 +200,7 @@ func (c *checker) listLocations(ctx context.Context, locs []lsp.Location, none s
 	return b.String()
 }
 
-// listSymbols renders symbols one per line: an outline indented by
-// depth, or workspace symbols with where each is.
+// listSymbols renders one symbol per line, indented by depth.
 func (c *checker) listSymbols(syms []lsp.Symbol, where bool) string {
 	if len(syms) == 0 {
 		return "No symbols found."
@@ -216,7 +210,7 @@ func (c *checker) listSymbols(syms []lsp.Symbol, where bool) string {
 		if i > 0 {
 			b.WriteByte('\n')
 		}
-		// A server's names go to the model: one line each, no control characters.
+		// Server names become one line each without control characters.
 		fmt.Fprintf(&b, "%s%s %s", strings.Repeat("  ", s.Depth), s.Kind, termsafe.Line(s.Name, maxMessage))
 		if s.Container != "" {
 			fmt.Fprintf(&b, " (in %s)", termsafe.Line(s.Container, maxMessage))
@@ -230,8 +224,7 @@ func (c *checker) listSymbols(syms []lsp.Symbol, where bool) string {
 	return b.String()
 }
 
-// cleanLines is a server's multi-line text with control characters
-// made spaces line by line, newlines kept.
+// cleanLines replaces control characters with spaces, keeping newlines.
 func cleanLines(text string) string {
 	var out []string
 	for l := range strings.Lines(strings.TrimSpace(text)) {

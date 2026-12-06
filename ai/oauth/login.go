@@ -6,9 +6,7 @@ import (
 	"fmt"
 )
 
-// Login signs in to provider with its flow (the browser for OpenAI, a
-// device code for Copilot) and keeps the token in store. Beside
-// llmconfig's token-source switch, this is the one place a provider adds.
+// Login signs in to provider and stores the token.
 func Login(ctx context.Context, store *Store, provider ProviderID, callbacks *FlowCallbacks) error {
 	switch provider {
 	case ProviderOpenAI:

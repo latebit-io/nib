@@ -12,9 +12,7 @@ import (
 	"github.com/latebit-io/nib/agent"
 )
 
-// The patch dialect OpenAI's models are trained on: "*** Begin Patch",
-// then per file "*** Add File:", "*** Delete File:" or "*** Update File:"
-// (with an optional "*** Move to:"), and "*** End Patch".
+// The marker lines of the apply_patch dialect.
 const (
 	patchBegin  = "*** Begin Patch"
 	patchEnd    = "*** End Patch"
@@ -34,8 +32,7 @@ type patchOp struct {
 	chunks []chunk
 }
 
-// chunk is one change in an updated file: anchors (the @@ lines) to find
-// first, the lines it replaces and the lines it puts there.
+// chunk is one change: anchors, old lines, new lines.
 type chunk struct {
 	anchors  []string
 	old, new []string
@@ -96,8 +93,7 @@ func parsePatch(text string) ([]patchOp, error) {
 	return ops, nil
 }
 
-// parseChunks reads an update's chunks from rows[i:], up to the next
-// file operation; it returns where it stopped.
+// parseChunks reads one update's chunks and where they end.
 func parseChunks(rows []string, i int) ([]chunk, int, error) {
 	var chunks []chunk
 	var cur *chunk
@@ -117,7 +113,7 @@ func parseChunks(rows []string, i int) ([]chunk, int, error) {
 		case strings.HasPrefix(row, "*** "):
 			return chunks, i, nil
 		case strings.HasPrefix(row, "@@"):
-			// A new chunk, or another anchor for one with no lines yet.
+			// A chunk with no lines yet takes another anchor.
 			if cur == nil || len(cur.old)+len(cur.new) > 0 {
 				next()
 			}
@@ -129,7 +125,7 @@ func parseChunks(rows []string, i int) ([]chunk, int, error) {
 		if cur == nil {
 			next()
 		}
-		// A blank line is context: models drop the space before it.
+		// A blank line is context.
 		mark, text := byte(' '), ""
 		if row != "" {
 			mark, text = row[0], row[1:]
@@ -148,8 +144,7 @@ func parseChunks(rows []string, i int) ([]chunk, int, error) {
 	return chunks, i, nil
 }
 
-// apply makes op's chunks of text, in order, each found after the last.
-// A chunk found only with its indentation ignored is moved to the file's.
+// apply applies op's chunks to text in order.
 func (op patchOp) apply(text string) (string, error) {
 	rows := lines(text)
 	at := 0
@@ -186,9 +181,7 @@ func (op patchOp) apply(text string) (string, error) {
 	return unlines(rows), nil
 }
 
-// find returns where want first occurs in rows from from (at the end
-// when eof), or -1: exact first, then trailing space, then both ends
-// ignored (loose); an anchor (contains) may also lie within a line.
+// find returns want's first position in rows, or -1.
 func find(rows, want []string, from int, eof, contains bool) (at int, loose bool) {
 	same := []func(a, b string) bool{
 		func(a, b string) bool { return a == b },
@@ -212,7 +205,7 @@ func find(rows, want []string, from int, eof, contains bool) (at int, loose bool
 	return -1, false
 }
 
-// planned is one file's change, worked out before anything is written.
+// planned is one file's change, not yet written.
 type planned struct {
 	path, from string // from: the file it moves from, if any
 	before     string
@@ -224,8 +217,7 @@ type patchArgs struct {
 	Input string `json:"input" desc:"The whole patch, from *** Begin Patch to *** End Patch."`
 }
 
-// planPatch works out every file a patch changes, checking all of them
-// before any is written.
+// planPatch plans and checks every file a patch changes.
 func (t *Tools) planPatch(ctx context.Context, input string) ([]planned, error) {
 	ops, err := parsePatch(input)
 	if err != nil {
@@ -234,13 +226,12 @@ func (t *Tools) planPatch(ctx context.Context, input string) ([]planned, error) 
 	var plan []planned
 	seen := map[string]bool{}
 	for _, op := range ops {
-		// Each change is worked out against the file on disk, so a second
-		// one to the same file would undo the first.
+		// A file named twice in one patch is refused.
 		for _, p := range []string{op.path, op.moveTo} {
 			if p == "" {
 				continue
 			}
-			// By the file a write reaches: f.txt, ./f.txt and a link to it are one.
+			// Files are compared by the file a write reaches.
 			rel, err := t.rel(p)
 			if err != nil {
 				return nil, err
@@ -295,7 +286,7 @@ func (t *Tools) planPatch(ctx context.Context, input string) ([]planned, error) 
 	return plan, nil
 }
 
-// patch applies a patch: every file is checked first, then written.
+// patch applies a patch, checking every file before writing.
 func (t *Tools) patch(ctx context.Context, args patchArgs) (string, error) {
 	plan, err := t.planPatch(ctx, args.Input)
 	if err != nil {
@@ -328,7 +319,7 @@ func (t *Tools) applyPlanned(ctx context.Context, p planned) error {
 	return nil
 }
 
-// summary names one planned change: A, M or D, or a move.
+// summary labels a change A, M, D or move.
 func (p planned) summary() string {
 	switch {
 	case p.gone:
@@ -341,7 +332,7 @@ func (p planned) summary() string {
 	return "M " + p.path
 }
 
-// remove deletes a regular file, or a link; never a directory.
+// remove deletes a regular file or a link only.
 func (t *Tools) remove(name string) error {
 	p, err := t.rel(name)
 	if err != nil {
@@ -365,8 +356,7 @@ func (t *Tools) PatchTool() agent.Tool {
 		"Every file is checked before any is written.", t.patch)
 }
 
-// PreviewPatch is [Tools.PreviewEdit] for an apply_patch call: each
-// file's diff under its name.
+// PreviewPatch is [Tools.PreviewEdit] for an apply_patch call.
 func (t *Tools) PreviewPatch(args string) string {
 	var a patchArgs
 	if err := json.Unmarshal([]byte(args), &a); err != nil {
@@ -383,16 +373,13 @@ func (t *Tools) PreviewPatch(args string) string {
 	return strings.Join(parts, "\n")
 }
 
-// PatchEdit is what an apply_patch call does to one file: each change
-// as the text it takes out and the text it puts in.
+// PatchEdit is an apply_patch call's changes to one file.
 type PatchEdit struct {
 	Path  string
 	Edits [][2]string
 }
 
-// PatchEdits returns the changes an apply_patch call's arguments make, a
-// file at a time, a moved file under both its names; nil when they do
-// not parse. A deleted file has no edits.
+// PatchEdits returns an apply_patch call's changes per file.
 func PatchEdits(args string) []PatchEdit {
 	var a patchArgs
 	if json.Unmarshal([]byte(args), &a) != nil {
@@ -419,15 +406,13 @@ func PatchEdits(args string) []PatchEdit {
 	return out
 }
 
-// PatchFiles returns every file an apply_patch call's arguments name,
-// deleted and moved ones included, or nil when they do not parse.
+// PatchFiles returns every file an apply_patch call's arguments name.
 func PatchFiles(args string) []string {
 	_, _, all := patchFiles(args)
 	return all
 }
 
-// patchFiles returns the files a patch leaves with new content, those it
-// leaves gone (deleted, or moved away), and every file it names.
+// patchFiles returns a patch's changed, removed and named files.
 func patchFiles(args string) (changed, removed, all []string) {
 	var a patchArgs
 	if json.Unmarshal([]byte(args), &a) != nil {

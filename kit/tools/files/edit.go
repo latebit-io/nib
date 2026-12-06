@@ -33,16 +33,14 @@ func (t *Tools) edit(ctx context.Context, args editArgs) (string, error) {
 	return out, nil
 }
 
-// edited is an edit worked out against a file, not yet written.
+// edited is a planned edit, not yet written.
 type edited struct {
 	before, after string
 	n             int    // occurrences replaced
 	note          string // how old_string was found, when not as sent
 }
 
-// planEdit works out what an edit makes of the file. old_string is
-// looked for as sent, then without read_file's line numbers, then line by
-// line with indentation ignored, when that finds exactly one place.
+// planEdit plans an edit: exact, unnumbered, then loose match.
 func (t *Tools) planEdit(ctx context.Context, args editArgs) (edited, error) {
 	if args.OldString == "" {
 		return edited{}, errors.New("old_string is empty; to create a file use write_file")
@@ -60,7 +58,7 @@ func (t *Tools) planEdit(ctx context.Context, args editArgs) (edited, error) {
 	if !strings.Contains(text, old) {
 		if o, ok := unnumber(old); ok {
 			old, notes = o, append(notes, "line numbers dropped from old_string")
-			// Only text in read_file's own format, every line of it, loses its numbers.
+			// repl loses numbers only when every line has them.
 			repl, _ = unnumber(repl)
 		}
 	}
@@ -71,8 +69,7 @@ func (t *Tools) planEdit(ctx context.Context, args editArgs) (edited, error) {
 	case n > 1 && !args.ReplaceAll:
 		return edited{}, fmt.Errorf("old_string occurs %d times in %s; add surrounding lines to make it unique, or set replace_all", n, args.Path)
 	case n > 0:
-		// Checked before building it: a short string replaced many times by
-		// a long one can be far larger than anything the write cap allows.
+		// The result's size is checked before it is built.
 		if int64(len(text))+int64(n)*(int64(len(repl))-int64(len(old))) > maxWriteBytes {
 			return edited{}, tooBig
 		}
@@ -91,15 +88,13 @@ func (t *Tools) planEdit(ctx context.Context, args editArgs) (edited, error) {
 }
 
 var (
-	// errNoMatch is a loose match that finds no single place to replace.
+	// errNoMatch is a loose match finding no single place.
 	errNoMatch = errors.New("no single match")
-	// errOverCap is an edit that would pass the write cap.
+	// errOverCap is an edit that exceeds the write cap.
 	errOverCap = errors.New("over the write cap")
 )
 
-// unnumber returns s without the line numbers read_file puts before each
-// line, when every line that is not empty has one, exactly as read_file
-// writes it, and they run in sequence.
+// unnumber strips read_file's numbers when each line has one.
 func unnumber(s string) (string, bool) {
 	rows := strings.Split(s, "\n")
 	prefix := make([]int, len(rows))
@@ -123,23 +118,21 @@ func unnumber(s string) (string, bool) {
 		rows[i] = rows[i][prefix[i]:]
 	}
 	out := strings.Join(rows, "\n")
-	// Bare numbers are text, not prefixes, unless a tab shows otherwise.
+	// Bare numbers without any tab are text, not prefixes.
 	if !tabs || strings.TrimSpace(out) == "" {
 		return s, false
 	}
 	return out, true
 }
 
-// loose finds old in text line by line, space at either end ignored, and
-// replaces it when found once, repl moved to the file's indentation by
-// [reindent]. Its errors are errNoMatch and errOverCap.
+// loose replaces old's single space-trimmed line match with repl.
 func loose(text, old, repl string) (string, error) {
 	if strings.TrimSpace(old) == "" {
 		return "", errNoMatch
 	}
 	want := lines(old)
 	rows := strings.SplitAfter(text, "\n")
-	// After a final newline there is no line, not even a blank one.
+	// Drops the empty row after a final newline.
 	if rows[len(rows)-1] == "" {
 		rows = rows[:len(rows)-1]
 	}
@@ -170,9 +163,7 @@ func loose(text, old, repl string) (string, error) {
 	return text[:start] + moved + text[end:], nil
 }
 
-// reindent moves repl's lines from from's indentation to to's; a deeper
-// line keeps what it has beyond the nearest. errNoMatch: one indentation
-// stands for two; errOverCap: the result would pass budget bytes.
+// reindent moves repl's lines from from's indentation to to's.
 func reindent(repl string, from, to []string, budget int) (string, error) {
 	indent := map[string]string{}
 	for i, line := range from {
@@ -185,7 +176,7 @@ func reindent(repl string, from, to []string, budget int) (string, error) {
 		}
 		indent[a] = b
 	}
-	// Longest first, so a line takes the nearest indentation it starts with.
+	// Longest first: a line takes its nearest indentation.
 	keys := slices.SortedFunc(maps.Keys(indent), func(a, b string) int { return cmp.Compare(len(b), len(a)) })
 	rows := strings.Split(repl, "\n")
 	size := 0
@@ -196,8 +187,7 @@ func reindent(repl string, from, to []string, budget int) (string, error) {
 				k, mapped = keys[j], true
 			}
 		}
-		// Counted before the line is built: a deep indentation repeated
-		// over many lines would otherwise be allocated first.
+		// The size is counted before the line is built.
 		grow := len(line) + 1
 		if mapped {
 			grow += len(indent[k]) - len(k)
@@ -209,7 +199,7 @@ func reindent(repl string, from, to []string, budget int) (string, error) {
 			continue
 		}
 		rows[i] = indent[k] + line[len(k):]
-		// Spaces left after tabs would be a guess at the file's width.
+		// A line left with mixed indentation is no match.
 		if mixed(lead(rows[i])) && !mixed(lead(line)) {
 			return "", errNoMatch
 		}
@@ -228,17 +218,14 @@ func mixed(indent string) bool {
 }
 
 const (
-	// regionContext is how many lines around the nearest match a failed
-	// edit shows, before and after.
+	// regionContext is the context lines a failed edit shows.
 	regionContext = 3
 	// maxRegionLines and maxRegionBytes bound what it shows.
 	maxRegionLines = 40
 	maxRegionBytes = 4 << 10
 )
 
-// notFound is the error for text (what names it) the file does not hold.
-// It shows the lines around the first one that matches its first line,
-// so the model can copy the text without reading the file again.
+// notFound returns the not-found error, showing the nearest lines.
 func notFound(name, text, old, what string) error {
 	plain := what + " was not found in %s; read the file and copy the text exactly"
 	want := lines(old)
@@ -259,7 +246,7 @@ func notFound(name, text, old, what string) error {
 	to := min(at+len(want)+regionContext, len(rows), from+maxRegionLines)
 	var b strings.Builder
 	for i := from; i < to; i++ {
-		// One long line must not take the excerpt past its cap; 8 is the number and tab.
+		// Leaves 8 bytes for the number and tab.
 		room := maxRegionBytes - b.Len() - 8
 		if room <= 0 {
 			break

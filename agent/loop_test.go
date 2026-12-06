@@ -13,10 +13,7 @@ import (
 	"github.com/latebit-io/nib/ai/llmtest"
 )
 
-// recordingTool captures every call dispatched to it and returns a
-// configurable result. Tests inspect Calls() to assert the agent
-// dispatched the expected calls; the result lets a single test
-// substitute success/failure.
+// recordingTool records every call and returns a configurable result.
 type recordingTool struct {
 	def    llm.ToolDef
 	result ToolResult
@@ -40,10 +37,7 @@ func (t *recordingTool) Calls() []llm.ToolCall {
 	return out
 }
 
-// drainEvents reads at most max events with a 1s deadline. Returns
-// the slice consumed plus a flag indicating whether the deadline
-// expired. Tests use this when the agent has already emitted
-// AgentEnd; without a deadline a missing event would hang the test.
+// drainEvents reads up to want events, within 2s.
 func drainEvents(ch <-chan event.Event, want int) []event.Event {
 	out := make([]event.Event, 0, want)
 	deadline := time.After(2 * time.Second)
@@ -58,10 +52,7 @@ func drainEvents(ch <-chan event.Event, want int) []event.Event {
 	return out
 }
 
-// drainUntilEnd reads events until [event.AgentEnd] is observed (or a
-// 2s deadline expires). Returns every event drained, including the
-// terminal AgentEnd. Tests use this for happy-path runs where the
-// final transcript is the assertion target.
+// drainUntilEnd reads events until [event.AgentEnd] or a 2s deadline.
 func drainUntilEnd(ch <-chan event.Event) []event.Event {
 	out := make([]event.Event, 0, 16)
 	deadline := time.After(2 * time.Second)
@@ -78,10 +69,7 @@ func drainUntilEnd(ch <-chan event.Event) []event.Event {
 	}
 }
 
-// findEvent returns the first event of type T from evs. The boolean
-// return distinguishes "missing" from "zero value" — important for
-// types like AgentEnd whose zero value is a valid (empty transcript)
-// observation.
+// findEvent returns the first T event in evs.
 func findEvent[T event.Event](evs []event.Event) (T, bool) {
 	var zero T
 	for _, ev := range evs {
@@ -92,7 +80,7 @@ func findEvent[T event.Event](evs []event.Event) (T, bool) {
 	return zero, false
 }
 
-// countEvents returns how many events of type T appear in evs.
+// countEvents counts the events of type T in evs.
 func countEvents[T event.Event](evs []event.Event) int {
 	var n int
 	for _, ev := range evs {
@@ -103,10 +91,7 @@ func countEvents[T event.Event](evs []event.Event) int {
 	return n
 }
 
-// TestPrompt_TerminatesOnNoToolCalls covers the simplest happy path:
-// a single turn with no tool calls. The agent emits AgentStart,
-// MessageStart/Update/End, TurnStart/End, parks awaiting reply, and
-// closes out via Abort. WaitForIdle returns once AgentEnd has fired.
+// TestPrompt_TerminatesOnNoToolCalls checks a single turn with no tool calls.
 func TestPrompt_TerminatesOnNoToolCalls(t *testing.T) {
 	t.Parallel()
 
@@ -125,8 +110,7 @@ func TestPrompt_TerminatesOnNoToolCalls(t *testing.T) {
 		t.Fatalf("Prompt: %v", err)
 	}
 
-	// Wait until the loop has consumed the turn and is parked. The
-	// MessageEnd marks the end of streaming for the turn.
+	// Collect events until the turn's TurnEnd.
 	collected := make([]event.Event, 0, 8)
 	deadline := time.After(2 * time.Second)
 	for {
@@ -142,8 +126,7 @@ func TestPrompt_TerminatesOnNoToolCalls(t *testing.T) {
 	}
 Parked:
 
-	// Loop should be parked awaiting reply: not streaming, transcript
-	// has system+user+assistant.
+	// Parked: not streaming, transcript holds user and assistant.
 	state := a.State()
 	if state.Streaming {
 		t.Errorf("State.Streaming = true; want false after MessageEnd")
@@ -188,10 +171,7 @@ Parked:
 	}
 }
 
-// TestPrompt_CarriesReasoningTrace verifies the foundation copies a Done
-// event's Reasoning onto the assembled assistant message AND into the
-// persisted transcript, so a provider's reasoning trace round-trips
-// through history (required for extended-thinking replay).
+// TestPrompt_CarriesReasoningTrace checks Done's Reasoning reaches the message and transcript.
 func TestPrompt_CarriesReasoningTrace(t *testing.T) {
 	t.Parallel()
 
@@ -238,8 +218,7 @@ Parked:
 		t.Errorf("MessageEnd.Message.Reasoning = %v; want the verbatim trace pointer", end.Message.Reasoning)
 	}
 
-	// The trace must live on the persisted assistant turn so it survives
-	// into the next request's history.
+	// The persisted assistant turn carries the trace.
 	msgs := a.State().Messages
 	last := msgs[len(msgs)-1]
 	if last.Role != "assistant" || last.Reasoning == nil || len(last.Reasoning.Blocks) != 1 {
@@ -250,8 +229,7 @@ Parked:
 	}
 }
 
-// TestPrompt_RejectsConcurrentRun verifies Prompt fails fast when a
-// run is already active.
+// TestPrompt_RejectsConcurrentRun checks Prompt fails while a run is active.
 func TestPrompt_RejectsConcurrentRun(t *testing.T) {
 	t.Parallel()
 
@@ -285,10 +263,7 @@ func TestPrompt_RejectsConcurrentRun(t *testing.T) {
 	}
 }
 
-// TestToolDispatch_RoutesCallsAndAppendsResult drives a turn whose
-// terminal event includes a tool call. The agent must route to the
-// recordingTool, append the result as a tool-role message, and emit
-// ToolStart + ToolEnd.
+// TestToolDispatch_RoutesCallsAndAppendsResult checks a tool call's routing, result and events.
 func TestToolDispatch_RoutesCallsAndAppendsResult(t *testing.T) {
 	t.Parallel()
 
@@ -356,8 +331,7 @@ func TestToolDispatch_RoutesCallsAndAppendsResult(t *testing.T) {
 	}
 
 	state := a.State()
-	// system absent (no SystemPrompt), then user, assistant(toolcall),
-	// tool, assistant(empty)  → 4 messages.
+	// user, assistant(toolcall), tool, assistant(empty): 4 messages, no system.
 	if got := len(state.Messages); got != 4 {
 		t.Errorf("State.Messages length = %d; want 4", got)
 	}
@@ -366,9 +340,7 @@ func TestToolDispatch_RoutesCallsAndAppendsResult(t *testing.T) {
 	}
 }
 
-// TestBeforeToolCall_BlocksExecution verifies the BeforeToolCall hook
-// can short-circuit a tool call: Execute is NEVER invoked, and the
-// synthesized error result feeds back to the LLM in place.
+// TestBeforeToolCall_BlocksExecution checks blocked calls skip Execute and yield errors.
 func TestBeforeToolCall_BlocksExecution(t *testing.T) {
 	t.Parallel()
 
@@ -438,9 +410,7 @@ func TestBeforeToolCall_BlocksExecution(t *testing.T) {
 	}
 }
 
-// TestAfterToolCall_OverridesAndTerminates verifies AfterToolCall
-// overrides Content/IsError and the all-terminate case ends the run
-// after the batch.
+// TestAfterToolCall_OverridesAndTerminates checks AfterToolCall overrides results and ends runs.
 func TestAfterToolCall_OverridesAndTerminates(t *testing.T) {
 	t.Parallel()
 
@@ -490,16 +460,13 @@ func TestAfterToolCall_OverridesAndTerminates(t *testing.T) {
 	if _, ok := findEvent[event.AgentEnd](all); !ok {
 		t.Errorf("missing AgentEnd (Terminate should end the run)")
 	}
-	// Provider must have been called exactly once — terminate after
-	// the first batch means no second turn.
+	// No second turn follows the terminating batch.
 	if provider.Calls() != 1 {
 		t.Errorf("provider.Calls() = %d; want 1", provider.Calls())
 	}
 }
 
-// TestTransformContext_RewritesMessages confirms the hook sees a copy
-// of the transcript and can return a rewritten slice that is passed to
-// the provider.
+// TestTransformContext_RewritesMessages checks the hook's rewritten slice reaches the provider.
 func TestTransformContext_RewritesMessages(t *testing.T) {
 	t.Parallel()
 
@@ -547,17 +514,12 @@ Done:
 	// Mutating the snapshot must not affect the live transcript.
 	state := a.State()
 	if len(state.Messages) != 2 {
-		// 1 user (initial prompt) + 1 assistant (empty done turn) —
-		// the injected message goes to the provider but is NOT
-		// persisted into the live transcript (TransformContext is
-		// per-call, not a transcript edit).
+		// The injected message reaches the provider, not the transcript.
 		t.Errorf("State.Messages length = %d; want 2", len(state.Messages))
 	}
 }
 
-// TestSteeringMessages_ReentersLoop verifies that a non-empty
-// steering response on a no-tool-calls turn causes the loop to invoke
-// the provider a second time without parking on Reply.
+// TestSteeringMessages_ReentersLoop checks steering causes another turn without parking.
 func TestSteeringMessages_ReentersLoop(t *testing.T) {
 	t.Parallel()
 
@@ -608,12 +570,7 @@ func TestSteeringMessages_ReentersLoop(t *testing.T) {
 	}
 }
 
-// TestBeforePark_EmitsAgentParkedInStreamOrder verifies that the
-// foundation calls BeforePark immediately before parking and emits the
-// returned [event.AgentParked] through the same event pipeline as
-// every other foundation event. The event must arrive after the
-// turn's MessageEnd / TurnEnd (proves it goes through the queue, not
-// a side channel) and must carry the hook's Finished bit.
+// TestBeforePark_EmitsAgentParkedInStreamOrder checks AgentParked follows TurnEnd and carries Finished.
 func TestBeforePark_EmitsAgentParkedInStreamOrder(t *testing.T) {
 	t.Parallel()
 
@@ -671,9 +628,7 @@ func TestBeforePark_EmitsAgentParkedInStreamOrder(t *testing.T) {
 	}
 }
 
-// TestBeforePark_NilHookEmitsZeroValue verifies that an unset hook
-// still produces an AgentParked event (zero value); kit consumers can
-// rely on AgentWaiting firing for every park, hook or not.
+// TestBeforePark_NilHookEmitsZeroValue checks a nil hook emits a zero AgentParked.
 func TestBeforePark_NilHookEmitsZeroValue(t *testing.T) {
 	t.Parallel()
 
@@ -706,9 +661,7 @@ func TestBeforePark_NilHookEmitsZeroValue(t *testing.T) {
 	}
 }
 
-// TestReply_DeliversBetweenTurns parks the loop on awaitReply, sends
-// a Reply, and confirms the loop consumes it as a user message in the
-// next turn.
+// TestReply_DeliversBetweenTurns checks a parked loop consumes a Reply.
 func TestReply_DeliversBetweenTurns(t *testing.T) {
 	t.Parallel()
 
@@ -723,7 +676,7 @@ func TestReply_DeliversBetweenTurns(t *testing.T) {
 		t.Fatalf("Prompt: %v", err)
 	}
 
-	// Wait for the first TurnEnd so we know the loop is parked.
+	// Wait for the first TurnEnd.
 	deadline := time.After(2 * time.Second)
 	for {
 		select {
@@ -737,9 +690,7 @@ func TestReply_DeliversBetweenTurns(t *testing.T) {
 	}
 Parked:
 
-	// Reply may need a brief moment to land if the loop is between
-	// the TurnEnd send and awaitReply read. Loop with a short
-	// timeout to avoid a flake.
+	// Retry Reply until accepted or a short timeout.
 	deadline = time.After(time.Second)
 	for !a.Reply(context.Background(), "second") {
 		select {
@@ -779,8 +730,7 @@ SecondDone:
 	}
 }
 
-// TestReply_RejectsWhenNotRunning ensures Reply on an idle agent
-// returns false rather than blocking.
+// TestReply_RejectsWhenNotRunning checks Reply on an idle agent returns false.
 func TestReply_RejectsWhenNotRunning(t *testing.T) {
 	t.Parallel()
 
@@ -795,8 +745,7 @@ func TestReply_RejectsWhenNotRunning(t *testing.T) {
 	}
 }
 
-// TestAbort_UnwindsRun confirms Abort cancels the run ctx and that
-// WaitForIdle returns once the goroutine exits.
+// TestAbort_UnwindsRun checks Abort cancels the run and WaitForIdle returns.
 func TestAbort_UnwindsRun(t *testing.T) {
 	t.Parallel()
 
@@ -831,8 +780,7 @@ func TestAbort_UnwindsRun(t *testing.T) {
 	}
 }
 
-// TestStreamError_EmitsErrorEvent verifies a Stream-level error from
-// the provider is surfaced through [event.Error] and ends the run.
+// TestStreamError_EmitsErrorEvent checks a provider Stream error emits [event.Error].
 func TestStreamError_EmitsErrorEvent(t *testing.T) {
 	t.Parallel()
 
@@ -863,10 +811,7 @@ func TestStreamError_EmitsErrorEvent(t *testing.T) {
 	}
 }
 
-// TestProviderClosedEarly_EmitsErrorEvent covers the path where the
-// provider closes its stream channel without a Done event. The
-// foundation must surface this as an error rather than silently
-// completing the turn with partial content.
+// TestProviderClosedEarly_EmitsErrorEvent checks an error for streams closed without Done.
 func TestProviderClosedEarly_EmitsErrorEvent(t *testing.T) {
 	t.Parallel()
 
@@ -892,10 +837,7 @@ func TestProviderClosedEarly_EmitsErrorEvent(t *testing.T) {
 	}
 }
 
-// TestStreamEventErr_EmitsErrorEvent covers a provider failure reported
-// inside the stream (e.g. a Codex "error" event): the terminal Err ends
-// the run through [event.Error], without a MessageEnd or tool dispatch for
-// the partial turn.
+// TestStreamEventErr_EmitsErrorEvent checks an in-stream provider error ends the run.
 func TestStreamEventErr_EmitsErrorEvent(t *testing.T) {
 	t.Parallel()
 
@@ -933,8 +875,7 @@ func TestStreamEventErr_EmitsErrorEvent(t *testing.T) {
 	}
 }
 
-// TestTruncated_EndsRunWithError confirms a Truncated terminal event
-// is treated as an error — the foundation does not retry.
+// TestTruncated_EndsRunWithError checks a Truncated event is an error, unretried.
 func TestTruncated_EndsRunWithError(t *testing.T) {
 	t.Parallel()
 
@@ -960,14 +901,7 @@ func TestTruncated_EndsRunWithError(t *testing.T) {
 	}
 }
 
-// TestOnTruncated_RetrySplicesAndContinues verifies the OnTruncated
-// hook drives a recovery turn. Provider scripts a truncated turn 1
-// that emits a tool call with partial args, then a clean turn 2. The
-// hook returns Retry=true with rejection messages; the loop must
-// append them, NOT execute the truncated tool calls, run turn 2, and
-// finish with a parked AgentWaiting/TurnEnd. The truncated assistant
-// message itself ends up in the transcript so the rejection messages
-// pair with their tool_call IDs (chat-completion format).
+// TestOnTruncated_RetrySplicesAndContinues checks Retry=true appends Messages and continues.
 func TestOnTruncated_RetrySplicesAndContinues(t *testing.T) {
 	t.Parallel()
 
@@ -1052,11 +986,7 @@ func TestOnTruncated_RetrySplicesAndContinues(t *testing.T) {
 	}
 }
 
-// TestOnTruncated_NoRetryEndsRunSilently locks the contract that a
-// hook returning Retry=false ends the run WITHOUT the foundation
-// emitting its own [event.Error]. The hook owns user-facing error
-// emission; the foundation's emit-on-no-hook fallback would otherwise
-// duplicate the application's already-emitted message.
+// TestOnTruncated_NoRetryEndsRunSilently checks Retry=false ends the run without [event.Error].
 func TestOnTruncated_NoRetryEndsRunSilently(t *testing.T) {
 	t.Parallel()
 
@@ -1097,8 +1027,7 @@ func TestOnTruncated_NoRetryEndsRunSilently(t *testing.T) {
 	}
 
 	state := a.State()
-	// The hook's splice message should land in the final transcript so
-	// AgentEnd snapshots include it.
+	// The hook's splice message is in the final transcript.
 	var found bool
 	for _, msg := range state.Messages {
 		if msg.Role == "user" && msg.Content == "abandoned: out of retries" {
@@ -1111,9 +1040,7 @@ func TestOnTruncated_NoRetryEndsRunSilently(t *testing.T) {
 	}
 }
 
-// TestOnTruncated_HookErrorIsTerminal verifies a hook returning a
-// non-nil error short-circuits the run with [event.Error] (consistent
-// with how every other hook handles error returns).
+// TestOnTruncated_HookErrorIsTerminal checks hook errors end the run with [event.Error].
 func TestOnTruncated_HookErrorIsTerminal(t *testing.T) {
 	t.Parallel()
 
@@ -1151,8 +1078,7 @@ func TestOnTruncated_HookErrorIsTerminal(t *testing.T) {
 	}
 }
 
-// TestSystemPrompt_PrependedToTranscript confirms that a non-empty
-// SystemPrompt is included as the first message of the run.
+// TestSystemPrompt_PrependedToTranscript checks SystemPrompt is the run's first message.
 func TestSystemPrompt_PrependedToTranscript(t *testing.T) {
 	t.Parallel()
 
@@ -1196,12 +1122,7 @@ Done:
 	a.WaitForIdle()
 }
 
-// TestPromptWithMessages_UsesCallerSuppliedTranscript verifies the new
-// entry point bypasses the [system?, user] build and runs with the
-// transcript the caller hands in. The caller-side use case is an
-// application that needs file content, context files, memory summaries,
-// or other prefill in the initial transcript — beyond what
-// [Options.SystemPrompt] + a single content string can express.
+// TestPromptWithMessages_UsesCallerSuppliedTranscript checks the run uses the caller's transcript.
 func TestPromptWithMessages_UsesCallerSuppliedTranscript(t *testing.T) {
 	t.Parallel()
 
@@ -1251,9 +1172,7 @@ Done:
 	a.WaitForIdle()
 }
 
-// TestPromptWithMessages_DefensiveCopy verifies the agent does not
-// share storage with the caller's slice. A caller mutation after the
-// call must not leak into the live transcript.
+// TestPromptWithMessages_DefensiveCopy checks caller mutations never reach the transcript.
 func TestPromptWithMessages_DefensiveCopy(t *testing.T) {
 	t.Parallel()
 
@@ -1273,8 +1192,7 @@ func TestPromptWithMessages_DefensiveCopy(t *testing.T) {
 		t.Fatalf("PromptWithMessages: %v", err)
 	}
 
-	// Mutate the caller's slice while the loop is running. The agent's
-	// copy must remain untouched.
+	// Mutate the caller's slice while the loop is running.
 	initial[0].Content = "MUTATED"
 	initial[1].Content = "MUTATED"
 
@@ -1303,10 +1221,7 @@ Done:
 	a.WaitForIdle()
 }
 
-// TestPromptWithMessages_RejectsEmpty verifies the empty-slice guard.
-// A run with zero messages would have nothing to send to the provider
-// on the first turn, so the entry point must refuse rather than start
-// a useless run that would error on the first Stream call.
+// TestPromptWithMessages_RejectsEmpty checks an empty slice is refused.
 func TestPromptWithMessages_RejectsEmpty(t *testing.T) {
 	t.Parallel()
 
@@ -1329,8 +1244,7 @@ func TestPromptWithMessages_RejectsEmpty(t *testing.T) {
 	}
 }
 
-// TestPromptWithMessages_RejectsConcurrentRun verifies the entry point
-// shares the [ErrRunInProgress] guard with [Agent.Prompt].
+// TestPromptWithMessages_RejectsConcurrentRun checks [ErrRunInProgress] while a run is active.
 func TestPromptWithMessages_RejectsConcurrentRun(t *testing.T) {
 	t.Parallel()
 
@@ -1367,11 +1281,7 @@ func TestPromptWithMessages_RejectsConcurrentRun(t *testing.T) {
 	}
 }
 
-// TestMaxTurns_EndsRunWhenCapReached drives a provider that requests a
-// tool call on every turn — the ping-pong MaxTurns exists to stop. With
-// MaxTurns=2 the loop takes exactly two turns (each with its tool result
-// appended), emits MaxTurnsReached{Turns: 2} instead of a third LLM call,
-// and ends the run cleanly: no event.Error, no LastError, AgentEnd fires.
+// TestMaxTurns_EndsRunWhenCapReached checks MaxTurns=2 ends the run after two turns.
 func TestMaxTurns_EndsRunWhenCapReached(t *testing.T) {
 	t.Parallel()
 
@@ -1382,8 +1292,7 @@ func TestMaxTurns_EndsRunWhenCapReached(t *testing.T) {
 			Function: llm.FunctionCall{Name: "lookup", Arguments: "{}"},
 		}}
 	}
-	// Three scripted tool-call turns queued; the cap must stop the loop
-	// after two, leaving the third unconsumed.
+	// Three scripted tool-call turns; the cap stops after two.
 	provider := llmtest.NewScripted(
 		llmtest.ToolCalls(call("c1")...),
 		llmtest.ToolCalls(call("c2")...),
@@ -1432,8 +1341,7 @@ func TestMaxTurns_EndsRunWhenCapReached(t *testing.T) {
 	if state.LastError != "" {
 		t.Errorf("State.LastError = %q; want empty", state.LastError)
 	}
-	// user + 2×(assistant + tool result) — the transcript is well-formed:
-	// every dispatched tool call has its matching tool-role result.
+	// user + 2×(assistant + tool result).
 	if got := len(state.Messages); got != 5 {
 		t.Errorf("State.Messages length = %d; want 5", got)
 	}
@@ -1442,10 +1350,7 @@ func TestMaxTurns_EndsRunWhenCapReached(t *testing.T) {
 	}
 }
 
-// TestMaxTurns_ResetsOnReply verifies a delivered user reply re-arms the
-// cap: with MaxTurns=1, the first turn parks, a Reply arrives, and the
-// second turn still runs — the counter bounds autonomous turns, not the
-// run's total. No MaxTurnsReached is emitted.
+// TestMaxTurns_ResetsOnReply checks a delivered reply re-arms the turn cap.
 func TestMaxTurns_ResetsOnReply(t *testing.T) {
 	t.Parallel()
 
@@ -1475,9 +1380,7 @@ func TestMaxTurns_ResetsOnReply(t *testing.T) {
 	}
 Parked:
 
-	// Reply may need a brief moment to land if the loop is between the
-	// TurnEnd send and awaitReply read (same choreography as
-	// TestReply_DeliversBetweenTurns).
+	// Retry Reply until accepted or a short timeout.
 	deadline = time.After(time.Second)
 	for !a.Reply(context.Background(), "second") {
 		select {
@@ -1513,11 +1416,7 @@ SecondDone:
 	}
 }
 
-// TestHookErrorMidBatch_EveryToolUseGetsResult verifies that when a
-// hook fails on the second of three tool calls, the run ends with an
-// Error event AND the transcript still carries a tool-role result for
-// every tool_use in the batch — the failed call and the never-run one
-// included. Anthropic rejects resumes with orphaned tool_use blocks.
+// TestHookErrorMidBatch_EveryToolUseGetsResult checks a hook failure leaves no call unanswered.
 func TestHookErrorMidBatch_EveryToolUseGetsResult(t *testing.T) {
 	t.Parallel()
 
@@ -1600,9 +1499,7 @@ func TestHookErrorMidBatch_EveryToolUseGetsResult(t *testing.T) {
 	}
 }
 
-// TestBeforeToolCall_RewritesArguments: a hook's arguments are what the
-// tool runs with and what AfterToolCall sees; the model's own message
-// keeps what the model wrote.
+// TestBeforeToolCall_RewritesArguments checks the hook's arguments reach tool and AfterToolCall.
 func TestBeforeToolCall_RewritesArguments(t *testing.T) {
 	t.Parallel()
 	tool := &recordingTool{
@@ -1666,9 +1563,7 @@ func TestBeforeToolCall_RewritesArguments(t *testing.T) {
 	}
 }
 
-// TestToolResult_Images: the pictures a tool returns reach the model on
-// the tool's message; a hook that rewrites the text keeps them, and one
-// that gives other media replaces them.
+// TestToolResult_Images checks which tool pictures reach the model.
 func TestToolResult_Images(t *testing.T) {
 	t.Parallel()
 	for _, drop := range []bool{false, true} {
@@ -1679,9 +1574,7 @@ func TestToolResult_Images(t *testing.T) {
 	}
 }
 
-// toolImagesSent runs a tool that returns a picture under a hook that
-// rewrites its text, and drops its media when asked; it returns the tool
-// message the model was sent.
+// toolImagesSent returns the tool message the model was sent.
 func toolImagesSent(t *testing.T, drop bool) llm.Message {
 	t.Helper()
 	shot := llm.Image{MediaType: "image/png", Data: []byte("PNG")}

@@ -65,7 +65,7 @@ func TestLoadConfig(t *testing.T) {
 	if _, err := LoadConfig("", "{"); err == nil {
 		t.Error("a bad variable was accepted")
 	}
-	// A list that half decodes is dropped whole: the file's agent stays.
+	// A half-decoded list is dropped; the file's agent stays.
 	partial := `{"agents": {"helper": {"url": "https://env.example/", "headers": 5}}}`
 	cfg, err = LoadConfig(path, partial)
 	if err == nil {
@@ -88,7 +88,7 @@ func serve(t *testing.T, build func(url string) http.Handler) string {
 	return srv.URL + "/"
 }
 
-// nibServer serves an agent that answers with how many turns it was given.
+// nibServer serves an agent answering with its turn count.
 func nibServer(t *testing.T, seen *[][]llm.Message) string {
 	t.Helper()
 	var mu sync.Mutex
@@ -131,7 +131,7 @@ func ids(t *testing.T, out string) (conversation, task string) {
 	return m[1], m[2]
 }
 
-// connectOne connects to the agent at url and returns its tool.
+// connectOne returns the tool of the agent at url.
 func connectOne(t *testing.T, url string, headers map[string]string) *remote {
 	t.Helper()
 	s := Connect(context.Background(), Config{Agents: []Agent{{Name: "peer", URL: url, Headers: headers, Source: "test"}}})
@@ -161,14 +161,14 @@ func TestRoundTrip(t *testing.T) {
 	if got, isErr := call(t, r, `{"message":"more","conversation":"`+conv+`"}`); isErr || !strings.HasPrefix(got, "turns: 3") {
 		t.Errorf("follow-up = %q, %v", got, isErr)
 	}
-	// Without the conversation, a call starts its own: callers stay apart.
+	// Without the conversation, a call starts its own.
 	if got, _ := call(t, r, `{"message":"again"}`); !strings.HasPrefix(got, "turns: 1") {
 		t.Errorf("a new conversation = %q", got)
 	}
 	if got, isErr := call(t, r, `{"message":"fail"}`); !isErr || !strings.Contains(got, "the model is gone") {
 		t.Errorf("a failed run = %q, %v", got, isErr)
 	}
-	// The task store answers only a known caller: the token must make one.
+	// The token identifies the caller to the task store.
 	if list, err := r.client.ListTasks(context.Background(), &a2a.ListTasksRequest{}); err != nil || len(list.Tasks) == 0 {
 		t.Errorf("list tasks = %+v, %v", list, err)
 	}
@@ -238,7 +238,7 @@ func TestToken(t *testing.T) {
 	if err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("mode = %v, %v", info, err)
 	}
-	// A second writer, as from a server started at once, keeps the first token.
+	// A second writer keeps the first token.
 	if _, err := newToken(path); !errors.Is(err, fs.ErrExist) {
 		t.Errorf("a second token over the first: %v", err)
 	}
@@ -334,7 +334,7 @@ func TestConnect_OtherOrigin(t *testing.T) {
 	if len(s.Failed) != 1 || !strings.Contains(s.Failed[0].Err.Error(), "no interface on") || len(s.Tools()) != 0 {
 		t.Errorf("failed = %v, tools = %d", s.Failed, len(s.Tools()))
 	}
-	// The transport refuses another origin even if a request names one.
+	// The transport refuses a request naming another origin.
 	c := &confined{origin: "http://127.0.0.1:1"}
 	req, err := http.NewRequest(http.MethodGet, "https://elsewhere.example/", nil)
 	if err != nil {
@@ -345,8 +345,7 @@ func TestConnect_OtherOrigin(t *testing.T) {
 	}
 }
 
-// TestConnect_FailedWarns: an agent that fails may have had its headers
-// over plain http already, so it is warned about too.
+// TestConnect_FailedWarns checks the plain-http warning for a failed agent.
 func TestConnect_FailedWarns(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // fails without the network
@@ -376,7 +375,7 @@ func TestTool_Timeout(t *testing.T) {
 		return func(func(a2a.Event, error) bool) { <-release }
 	})
 	r := connectOne(t, sdkServer(t, exec, func(url string) string { return url }), nil)
-	t.Cleanup(func() { close(release) }) // before the server closes: it waits for the call
+	t.Cleanup(func() { close(release) }) // runs before the server closes
 	r.timeout = 200 * time.Millisecond
 	if got, isErr := call(t, r, `{"message":"hello"}`); !isErr || !strings.Contains(got, "no answer within") {
 		t.Errorf("a silent agent = %q, %v", got, isErr)

@@ -15,16 +15,14 @@ import (
 	"github.com/latebit-io/nib/kit/command"
 )
 
-// stubCommand is a test fake for [command.Command]. It implements only
-// the marker interface — neither HandlerCommand nor PromptCommand —
-// because [Merge] does not dispatch commands, only concatenates them.
+// stubCommand is a test fake for [command.Command].
 type stubCommand struct{ name string }
 
 func (s stubCommand) Definition() command.Definition {
 	return command.Definition{Name: s.name, Source: command.Source{Kind: command.SourceBuiltin}}
 }
 
-// resultTool returns a fixed result and records whether Execute was called.
+// resultTool returns a fixed result, recording that Execute ran.
 type resultTool struct {
 	name   string
 	result string
@@ -209,9 +207,7 @@ func TestMerge_Associative_ErrorPreservesPartialState(t *testing.T) {
 		},
 	}}
 
-	// Nested: Merge(b, c) produces one composed fn; flat: Merge(b, c)
-	// produces the same. Both must return b+c's partial content with
-	// c's error — b's Terminate and c's Content must be folded in.
+	// Expects c's Content and error with b's Terminate.
 	nested := kit.Merge(b, c)
 	res, err := nested.Hooks.AfterToolCall(context.Background(), kit.AfterToolCallInput{})
 	if !errors.Is(err, boom) {
@@ -828,12 +824,7 @@ func TestNew_ToolsetsHooksChainWithDirectHooks(t *testing.T) {
 	}
 }
 
-// fakePluginPackage simulates the canonical external-plug-in shape:
-// a package exposes a Plugins() function returning a [kit.Toolset]
-// bundling its tools, hooks, and commands. The composition root
-// merges Plugins() outputs into a single Toolset for kit.New. This
-// test demonstrates the convention works end-to-end without kit
-// having to know anything about the plug-in's internals.
+// fakePluginPackage simulates a plug-in package exposing a [kit.Toolset].
 type fakePluginPackage struct {
 	beforeCalls int
 }
@@ -901,10 +892,7 @@ func TestNew_NilToolPassesToFoundationValidation(t *testing.T) {
 	}
 }
 
-// TestMergeHooks_CoversEveryHookField guards the agent.Hooks field ↔
-// mergeHooks ↔ chainX triple: a Toolset with every hook set must
-// survive Merge with every hook still set, and the field count must
-// match what mergeHooks handles so a new field fails here first.
+// TestMergeHooks_CoversEveryHookField checks every hook field survives Merge.
 func TestMergeHooks_CoversEveryHookField(t *testing.T) {
 	const handledByMergeHooks = 8
 	hooksType := reflect.TypeOf(agent.Hooks{})
@@ -943,9 +931,7 @@ func TestMergeHooks_CoversEveryHookField(t *testing.T) {
 	}
 }
 
-// TestMerge_AfterToolCallAppendsCompose: each after-tool-call hook sees
-// the result the one before it left, so two that append both keep
-// their text.
+// TestMerge_AfterToolCallAppendsCompose checks two appending hooks both keep their text.
 func TestMerge_AfterToolCallAppendsCompose(t *testing.T) {
 	appender := func(text string) kit.Toolset {
 		return kit.Toolset{Hooks: kit.Hooks{AfterToolCall: func(_ context.Context, c kit.AfterToolCallInput) (kit.AfterToolCallResult, error) {
@@ -960,8 +946,7 @@ func TestMerge_AfterToolCallAppendsCompose(t *testing.T) {
 	}
 }
 
-// TestMerge_BeforeToolCallArguments: arguments one hook sets are what
-// the next one sees, and the last set is what the call runs with.
+// TestMerge_BeforeToolCallArguments checks a hook's arguments reach the next hook.
 func TestMerge_BeforeToolCallArguments(t *testing.T) {
 	t.Parallel()
 	var seen []string

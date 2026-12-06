@@ -1,6 +1,4 @@
-// Package bash provides a shell tool: commands run inside a project
-// root with an output cap, a timeout, and guards that refuse destructive
-// or write-bypassing commands (guard.go). Any kit agent can register it.
+// Package bash provides a guarded shell tool for agents.
 package bash
 
 import (
@@ -19,38 +17,22 @@ import (
 	"github.com/latebit-io/nib/ai/llm"
 )
 
-// defaultBashTimeout is the maximum duration a bash command can run
-// when the caller does not supply a timeout argument.
+// defaultBashTimeout is the timeout of a command given none.
 const defaultBashTimeout = 30 * time.Second
 
 // maxBashTimeout is the absolute maximum timeout the agent can request.
 const maxBashTimeout = 120 * time.Second
 
-// maxBashHead is the byte budget for the beginning of command output.
-// Captures initial context (command echo, early output).
+// maxBashHead is the byte budget for the output's start.
 const maxBashHead = 4 * 1024
 
-// maxBashTail is the byte budget for the end of command output.
-// Captures the most recent output (error messages, test failures).
+// maxBashTail is the byte budget for the output's end.
 const maxBashTail = 4 * 1024
 
-// Tool lets the LLM execute shell commands in a project directory.
-//
-// Trust model: commands come from the LLM, which is instructed via
-// the system prompt not to run destructive operations. This is
-// prompt-level guidance, not enforcement; the guards in [guard.go]
-// supplement the prompt with deterministic blocks for the highest-
-// risk shapes (in-place edits, recursive deletes, search-tool
-// invocations, history-rewriting git ops). The developer can cancel
-// the agent at any time, and the timeout prevents runaway processes.
+// Tool executes LLM shell commands in a project directory.
 type Tool struct {
 	projectRoot string
-	// approvalManaged relaxes the file-write and destructive guard
-	// classes from hard blocks to pass-through, because an external
-	// per-command approval surface already gated the command before
-	// Execute ran (see [ApprovalManaged]). The search guard stays hard
-	// regardless — it redirects to better tools, which approval cannot
-	// improve on.
+	// approvalManaged lets file-write and destructive commands pass the guards.
 	approvalManaged bool
 	// approved, when set, says whether the person allowed one call.
 	approved func(call llm.ToolCall) bool
@@ -59,26 +41,17 @@ type Tool struct {
 // Option configures a [Tool] at construction.
 type Option func(*Tool)
 
-// ApprovalManaged marks the tool as wrapped by a per-command approval
-// surface: the file-write and destructive guard classes no longer hard-
-// block inside Execute, because the wrapper proposes those commands to
-// the developer (with the guard's classification as the reason) and only
-// executes on explicit approval. Without this option those classes
-// hard-block as always. Do NOT set it unless every command genuinely
-// passes through an approval gate first.
+// ApprovalManaged marks the tool as wrapped by per-command approval.
 func ApprovalManaged() Option {
 	return func(t *Tool) { t.approvalManaged = true }
 }
 
-// ApprovedBy lets a file-write or destructive command run when approved
-// reports that the person allowed that very call. Without the option,
-// or when it says no, the guard refuses such commands as always.
+// ApprovedBy runs file-write or destructive commands that approved allows.
 func ApprovedBy(approved func(call llm.ToolCall) bool) Option {
 	return func(t *Tool) { t.approved = approved }
 }
 
-// CommandOf returns the command in a call's raw arguments, as Execute
-// reads it, or "" when there is none. For code that judges a call first.
+// CommandOf returns the command in a call's raw arguments.
 func CommandOf(arguments string) string {
 	var args bashArgs
 	if err := json.Unmarshal([]byte(arguments), &args); err != nil {
@@ -90,8 +63,7 @@ func CommandOf(arguments string) string {
 // Name is the tool's name.
 const Name = "bash"
 
-// ArgsOf returns the raw arguments of a call that runs command, as
-// Execute reads them: the counterpart of [CommandOf].
+// ArgsOf returns the raw arguments that run command.
 func ArgsOf(command string) string {
 	data, err := json.Marshal(bashArgs{Command: command})
 	if err != nil {
@@ -109,8 +81,7 @@ func New(projectRoot string, opts ...Option) *Tool {
 	return t
 }
 
-// allowsRisky reports whether a file-write or destructive command may
-// run: every one under [ApprovalManaged], else only an approved call.
+// allowsRisky reports whether file-write or destructive commands may run.
 func (t *Tool) allowsRisky(call llm.ToolCall) bool {
 	return t.approvalManaged || (t.approved != nil && t.approved(call))
 }
@@ -148,7 +119,7 @@ type bashArgs struct {
 	Timeout int    `json:"timeout,omitempty"`
 }
 
-// Execute runs a shell command and returns the combined output and exit code.
+// Execute runs a shell command, returning its combined output.
 func (t *Tool) Execute(ctx context.Context, call llm.ToolCall) agent.ToolResult {
 	var args bashArgs
 	if err := json.Unmarshal([]byte(call.Function.Arguments), &args); err != nil {
@@ -159,16 +130,7 @@ func (t *Tool) Execute(ctx context.Context, call llm.ToolCall) agent.ToolResult 
 	}
 
 	if class, msg := Classify(args.Command); msg != "" && (class == GuardSearch || !t.allowsRisky(call)) {
-		// Approval-managed mode passes file-write and destructive
-		// classes through — the wrapping gate already proposed them and
-		// the developer approved. The search class blocks regardless
-		// (redirect to structured tools, not a risk decision).
-		//
-		// Log the guard classification (msg) and a redacted preview
-		// instead of the full command — the verbatim command may carry
-		// secrets that should not land in slog. The LLM still sees the
-		// full guard message via the tool result, so debugging is not
-		// degraded.
+		// Logs the guard's classification and a redacted command preview.
 		slog.Warn("bash: blocked by guard",
 			"reason", firstLine(msg),
 			"preview", redactCommandPreview(args.Command))
@@ -190,24 +152,18 @@ func (t *Tool) Execute(ctx context.Context, call llm.ToolCall) agent.ToolResult 
 
 	cmd := exec.CommandContext(cmdCtx, "sh", "-c", args.Command)
 	cmd.Dir = t.projectRoot
-	// A plugin's commands and skills name the project by this variable in
-	// their shell lines; a program they run may know Claude Code's name.
+	// Exports the project root under both variable names.
 	cmd.Env = append(os.Environ(), brand.EnvPrefix+"PROJECT_DIR="+t.projectRoot, "CLAUDE_PROJECT_DIR="+t.projectRoot)
 
-	// Run in its own process group so we can kill all children (not just
-	// the shell) when the context deadline fires. Without this, commands
-	// like `go run .` spawn child processes that outlive the shell and
-	// hold stdout/stderr pipes open, blocking cmd.Run() indefinitely.
+	// The command's whole process group is killed on cancel.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
 		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
-	// Grace period for pipe drain after process exit. Prevents cmd.Run()
-	// from hanging if a child process still holds a pipe fd.
+	// Pipes get one second to drain after exit.
 	cmd.WaitDelay = time.Second
 
-	// Capture head and tail of output to preserve both context and errors.
-	// Prevents OOM from high-volume output while keeping the useful parts.
+	// Captures the head and tail of the output.
 	htw := newHeadTailWriter(maxBashHead, maxBashTail)
 	cmd.Stdout = htw
 	cmd.Stderr = htw
@@ -218,14 +174,9 @@ func (t *Tool) Execute(ctx context.Context, call llm.ToolCall) agent.ToolResult 
 
 	exitCode := 0
 	if err != nil {
-		// Check timeout before exit code — CommandContext kills the process
-		// on deadline, which produces an ExitError with code -1.
+		// The timeout is checked before the exit code.
 		if cmdCtx.Err() == context.DeadlineExceeded {
-			// Log the redacted preview, not the verbatim command — the
-			// timeout path runs at Warn level and an inline secret
-			// (e.g. `MY_TOKEN=xyz ./script.sh`) would otherwise land
-			// in slog. Mirrors the guard path's treatment at the top
-			// of Execute.
+			// Logs the redacted preview, not the verbatim command.
 			slog.Warn("bash: command timed out",
 				"preview", redactCommandPreview(args.Command),
 				"timeout", timeout)
@@ -260,14 +211,7 @@ func errorResult(content string) agent.ToolResult {
 	return agent.ToolResult{Content: content, IsError: true}
 }
 
-// headTailWriter captures the first headSize bytes and the last tailSize bytes
-// of a stream, discarding the middle. This preserves both the initial context
-// (command echo, early output) and the tail (error messages, test failures)
-// while bounding memory during execution.
-//
-// When total output fits within headSize, no truncation occurs and the tail
-// buffer is unused. Once head fills, subsequent writes go into a circular
-// ring buffer that always retains the most recent tailSize bytes.
+// headTailWriter keeps a stream's head and tail bytes.
 type headTailWriter struct {
 	mu       sync.Mutex
 	head     []byte
@@ -279,8 +223,7 @@ type headTailWriter struct {
 	total    int // total bytes written (for collapse message)
 }
 
-// newHeadTailWriter creates a writer that keeps the first headSize bytes
-// and the last tailSize bytes of output.
+// newHeadTailWriter returns a writer sized by headSize and tailSize.
 func newHeadTailWriter(headSize, tailSize int) *headTailWriter {
 	return &headTailWriter{
 		head:    make([]byte, 0, headSize),
@@ -290,9 +233,7 @@ func newHeadTailWriter(headSize, tailSize int) *headTailWriter {
 	}
 }
 
-// Write implements io.Writer. Always returns len(p), nil so the subprocess
-// never stalls on a blocked pipe. Safe for concurrent use (stdout + stderr
-// are drained by separate goroutines in os/exec).
+// Write implements io.Writer, always returning len(p), nil; concurrency-safe.
 func (w *headTailWriter) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -329,9 +270,7 @@ func (w *headTailWriter) Write(p []byte) (int, error) {
 	return n, nil
 }
 
-// String returns the captured output. If no truncation occurred, returns
-// the head buffer only. Otherwise returns head + collapse marker + tail.
-// Must be called after cmd.Run() returns (no concurrent writes).
+// String returns the captured output; call after writing ends.
 func (w *headTailWriter) String() string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -354,16 +293,14 @@ func (w *headTailWriter) String() string {
 
 	dropped := w.total - len(w.head) - len(tailStr)
 	if dropped <= 0 {
-		// Everything fit in head + tail — no middle was lost.
+		// Everything fit in head and tail.
 		return headStr + tailStr
 	}
 	return fmt.Sprintf("%s\n\n[... %d bytes collapsed — showing first %d and last %d bytes ...]\n\n%s",
 		headStr, dropped, len(w.head), len(tailStr), tailStr)
 }
 
-// PromptGuidelines returns the usage bullets this tool contributes to a
-// consumer's system prompt (kit.PromptContributor, satisfied
-// structurally — this package cannot import kit).
+// PromptGuidelines returns the tool's usage bullets for system prompts.
 func (t *Tool) PromptGuidelines() []string {
 	if t.approvalManaged {
 		return []string{

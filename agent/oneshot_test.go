@@ -11,13 +11,11 @@ import (
 	"github.com/latebit-io/nib/ai/llmtest"
 )
 
-// TestOneShot_EndsRunInsteadOfParking covers every path that reaches the
-// park point: the run must end there, after steering and follow-up have
-// had their chance to continue it.
+// TestOneShot_EndsRunInsteadOfParking checks one-shot runs end at the park point.
 func TestOneShot_EndsRunInsteadOfParking(t *testing.T) {
 	t.Parallel()
 
-	// once returns a hook that yields one user message on its first call.
+	// once returns a hook yielding one user message, once.
 	once := func(text string) func(context.Context) ([]llm.Message, error) {
 		fired := false
 		return func(context.Context) ([]llm.Message, error) {
@@ -101,13 +99,11 @@ func TestOneShot_EndsRunInsteadOfParking(t *testing.T) {
 	}
 }
 
-// TestOneShot_ReplyRefusedAndAgentReusable: a reply to a one-shot run
-// would never be read, so Reply must refuse it even mid-run. The agent
-// must accept a new Prompt once the run has ended.
+// TestOneShot_ReplyRefusedAndAgentReusable checks Reply is refused; a later Prompt works.
 func TestOneShot_ReplyRefusedAndAgentReusable(t *testing.T) {
 	t.Parallel()
 
-	// The steering hook holds the run open at the park point until released.
+	// The steering hook holds the run open until released.
 	started := make(chan struct{}, 1)
 	release := make(chan struct{})
 	hooks := Hooks{SteeringMessages: func(context.Context) ([]llm.Message, error) {
@@ -148,8 +144,7 @@ func TestOneShot_ReplyRefusedAndAgentReusable(t *testing.T) {
 	a.WaitForIdle()
 }
 
-// TestRunEnd_CancelsRunContext: a run that ends on its own must release
-// its ctx, or every finished run stays registered with the caller's ctx.
+// TestRunEnd_CancelsRunContext checks a self-ended run releases its ctx.
 func TestRunEnd_CancelsRunContext(t *testing.T) {
 	t.Parallel()
 

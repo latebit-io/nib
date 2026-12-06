@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// TestMain runs the test binary as a fake language server when asked.
+// TestMain runs a fake language server when asked.
 func TestMain(m *testing.M) {
 	if os.Getenv("NIB_LSP_FAKE") == "1" {
 		fakeServer()
@@ -20,9 +20,7 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// fakeServer speaks UTF-16 positions, asks the client for configuration
-// while it starts, and reports one diagnostic at the "x" of a file's
-// first line, with the version it saw.
+// fakeServer speaks UTF-16, requests configuration and reports one diagnostic.
 func fakeServer() {
 	c := newConn(os.Stdin, os.Stdout)
 	done := make(chan struct{})
@@ -54,7 +52,7 @@ func fakeServer() {
 		}
 		first := line(text, 0)
 		at := utf16Units.units(first, len([]rune(first[:strings.Index(first, "x")])))
-		_ = c.Notify("textDocument/publishDiagnostics", map[string]any{ // a fake: a failed send fails the test
+		_ = c.Notify("textDocument/publishDiagnostics", map[string]any{ // notify error dropped
 			"uri": p.TextDocument.URI, "version": p.TextDocument.Version,
 			"diagnostics": []any{map[string]any{"range": span{Start: position{0, at}, End: position{0, at + 1}}, "severity": 1, "message": "x is undefined"}},
 		})
@@ -77,9 +75,7 @@ func fakeServer() {
 	<-done
 }
 
-// TestClient_FakeServer: the client answers the server's requests,
-// converts columns both ways through UTF-16, and waits for the
-// diagnostics of the text it synced last.
+// TestClient_FakeServer checks server requests, UTF-16 columns and diagnostics.
 func TestClient_FakeServer(t *testing.T) {
 	t.Setenv("NIB_LSP_FAKE", "1")
 	exe, err := os.Executable()
@@ -117,8 +113,7 @@ func TestClient_FakeServer(t *testing.T) {
 	}
 }
 
-// TestEncoding: a column in runes and the server's units convert both
-// ways, outside the basic plane included.
+// TestEncoding checks rune and server-unit columns convert both ways.
 func TestEncoding(t *testing.T) {
 	text := "é😀x"
 	for _, tc := range []struct {
@@ -134,8 +129,7 @@ func TestEncoding(t *testing.T) {
 	}
 }
 
-// TestLoad: a person's list is read, and a server needs a command and
-// extensions.
+// TestLoad checks reading a list and rejecting incomplete servers.
 func TestLoad(t *testing.T) {
 	dir := t.TempDir()
 	if got, err := Load(filepath.Join(dir, "none.json")); err != nil || got != nil {
@@ -161,8 +155,7 @@ func TestLoad(t *testing.T) {
 	}
 }
 
-// TestClient_ClosesTheLeastUsed: past maxOpen files the server keeps,
-// the one used longest ago is closed.
+// TestClient_ClosesTheLeastUsed checks the least recently used file closes.
 func TestClient_ClosesTheLeastUsed(t *testing.T) {
 	t.Setenv("NIB_LSP_FAKE", "1")
 	exe, err := os.Executable()
@@ -190,8 +183,7 @@ func TestClient_ClosesTheLeastUsed(t *testing.T) {
 	}
 }
 
-// TestLanguageID: a file opens under its own language where a server
-// serves several.
+// TestLanguageID checks a file opens under its own language.
 func TestLanguageID(t *testing.T) {
 	ts := Server{Language: "typescript"}
 	for path, want := range map[string]string{"a.ts": "typescript", "b.tsx": "typescriptreact", "c.js": "javascript"} {

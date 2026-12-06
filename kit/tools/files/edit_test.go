@@ -7,9 +7,7 @@ import (
 	"testing"
 )
 
-// TestEdit_Forgiving: old_string copied with read_file's line numbers, or
-// with other indentation, still finds its one place; anything less
-// certain is refused and the file is left alone.
+// TestEdit_Forgiving checks numbered or reindented old_string still matches once.
 func TestEdit_Forgiving(t *testing.T) {
 	for _, tc := range []struct {
 		name, file, old, new, want string
@@ -64,8 +62,7 @@ func TestEdit_Forgiving(t *testing.T) {
 	}
 }
 
-// TestEdit_ShowsTheNearestLines: a failed edit names the lines that come
-// closest, numbered as read_file numbers them.
+// TestEdit_ShowsTheNearestLines checks a failed edit shows numbered nearby lines.
 func TestEdit_ShowsTheNearestLines(t *testing.T) {
 	_, tools := workspace(t)
 	res := run(t, tools["edit_file"], map[string]any{"path": "a.go", "old_string": "func A() {\n\treturn nil\n}", "new_string": "x"})
@@ -78,9 +75,7 @@ func TestEdit_ShowsTheNearestLines(t *testing.T) {
 	}
 }
 
-// TestEdit_Caps: a loose edit that would pass the write cap by moving a
-// deep indentation onto many lines is refused before it is built, and a
-// failed edit's excerpt stays small around a very long line.
+// TestEdit_Caps checks the write cap and the excerpt cap.
 func TestEdit_Caps(t *testing.T) {
 	root, tools := workspace(t)
 	deep := strings.Repeat("\t", 200<<10) + "x\n"

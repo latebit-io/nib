@@ -6,33 +6,19 @@ import (
 	"fmt"
 )
 
-// AuthError indicates a provider rejected the request's credentials
-// (HTTP 401). It is distinct from transient transport or server errors so
-// callers can branch on credential failure with errors.As rather than
-// string-matching an opaque message.
-//
-// Code carries the provider-specific machine code when the response body
-// supplies one (e.g. "token_revoked" from the ChatGPT/Codex endpoint);
-// it is empty when the body has no structured code. Message is the
-// human-readable detail from the body, when present.
+// AuthError reports a provider rejecting the credentials (HTTP 401).
 type AuthError struct {
-	// Provider names the provider that rejected the credentials (e.g.
-	// "codex"), so a surfaced error identifies which login is stale.
+	// Provider names the provider that rejected the credentials.
 	Provider string
-	// StatusCode is the HTTP status the provider returned (always 401 for
-	// the cases this type is constructed for).
+	// StatusCode is the HTTP status the provider returned.
 	StatusCode int
-	// Code is the provider's machine-readable error code when present
-	// (e.g. "token_revoked"). May be empty.
+	// Code is the provider's machine-readable error code, if any.
 	Code string
-	// Message is the provider's human-readable detail when present. May
-	// be empty.
+	// Message is the provider's human-readable detail; may be empty.
 	Message string
 }
 
-// Error renders an actionable message rather than dumping the raw provider
-// body. The frontend surfaces this string directly, so it names the
-// provider, the cause, and the recovery path.
+// Error names the provider, cause and recovery path.
 func (e *AuthError) Error() string {
 	detail := e.Message
 	if e.Code != "" {
@@ -48,35 +34,18 @@ func (e *AuthError) Error() string {
 	return fmt.Sprintf("%s authentication failed (%s) — re-authenticate, then restart", e.Provider, detail)
 }
 
-// CredentialInvalidator is an optional capability of an [Auth]. A provider
-// calls Invalidate after the server rejects the credential as unusable
-// (an HTTP 401 — a revoked or otherwise dead OAuth token) so the backing
-// store discards it. Discarding lets the next launch detect "no
-// credential" and re-offer the connect flow, instead of replaying a token
-// the server has already rejected.
-//
-// The capability is optional: static API-key auth does not implement it,
-// so a 401 there invalidates nothing (there is no stored token to clear).
+// CredentialInvalidator is an optional [Auth] capability discarding rejected credentials.
 type CredentialInvalidator interface {
-	// Invalidate discards the current credential. Implementations log
-	// their own failures; the caller treats the call as best-effort.
+	// Invalidate discards the current credential.
 	Invalidate()
 }
 
-// CredentialChecker is an optional capability of an [Auth] that can
-// confirm it will produce a credential now (e.g. refreshing an expired
-// OAuth token), so callers surface dead credentials before the first
-// request.
+// CredentialChecker is an optional [Auth] capability confirming a credential.
 type CredentialChecker interface {
 	Ready(ctx context.Context) error
 }
 
-// parseAuthError builds an [AuthError] from a provider's 401 response
-// body. It tolerates a missing or malformed body — Code and Message stay
-// empty in that case, leaving the status code as the only detail. The
-// shape parsed matches the OpenAI/Codex error envelope:
-//
-//	{"error": {"message": "...", "code": "token_revoked"}, "status": 401}
+// parseAuthError builds an [AuthError] from a 401 response body.
 func parseAuthError(provider string, statusCode int, body []byte) *AuthError {
 	e := &AuthError{Provider: provider, StatusCode: statusCode}
 	var envelope struct {

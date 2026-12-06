@@ -14,15 +14,14 @@ import (
 	"github.com/latebit-io/nib/ai/internal/filelock"
 )
 
-// Store persists OAuth tokens to disk. It is safe for concurrent use.
+// Store persists OAuth tokens to disk.
 type Store struct {
 	path string
 	mu   sync.RWMutex
 	data map[ProviderID]*Token
 }
 
-// NewStore creates a Store that reads/writes tokens to the given file path.
-// If the file exists, its contents are loaded. Missing files are not an error.
+// NewStore creates a Store that reads and writes path.
 func NewStore(path string) (*Store, error) {
 	s := &Store{
 		path: path,
@@ -34,8 +33,7 @@ func NewStore(path string) (*Store, error) {
 	return s, nil
 }
 
-// DefaultStorePath returns auth.json in the product's directory
-// ([brand.ConfigDir], ~/.nib), or an error when that cannot be resolved.
+// DefaultStorePath returns auth.json in the product's directory.
 func DefaultStorePath() (string, error) {
 	dir, err := brand.ConfigDir()
 	if err != nil {
@@ -44,7 +42,7 @@ func DefaultStorePath() (string, error) {
 	return filepath.Join(dir, "auth.json"), nil
 }
 
-// Get returns the stored token for a provider, or nil if none exists.
+// Get returns a provider's stored token, or nil.
 func (s *Store) Get(id ProviderID) *Token {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -52,12 +50,12 @@ func (s *Store) Get(id ProviderID) *Token {
 	if t == nil {
 		return nil
 	}
-	// Return a copy to prevent mutation.
+	// Return a copy.
 	cp := *t
 	return &cp
 }
 
-// Put stores a copy of tok for a provider and persists to disk.
+// Put stores a copy of tok and persists it.
 func (s *Store) Put(id ProviderID, tok *Token) error {
 	if tok == nil {
 		return fmt.Errorf("oauth store: nil token for %s", id)
@@ -69,14 +67,12 @@ func (s *Store) Put(id ProviderID, tok *Token) error {
 	})
 }
 
-// Delete removes a token for a provider and persists to disk.
+// Delete removes a provider's token and persists to disk.
 func (s *Store) Delete(id ProviderID) error {
 	return s.DeleteIf(id, func(Token) bool { return true })
 }
 
-// DeleteIf removes the provider's token only when match accepts a copy of
-// the current on-disk token, so a token another goroutine or process just
-// stored is never removed by mistake.
+// DeleteIf removes the provider's token when match accepts it.
 func (s *Store) DeleteIf(id ProviderID, match func(Token) bool) error {
 	return s.mutate(func(data map[ProviderID]*Token) bool {
 		prev, ok := data[id]
@@ -88,18 +84,14 @@ func (s *Store) DeleteIf(id ProviderID, match func(Token) bool) error {
 	})
 }
 
-// Reload re-reads the file so tokens another process wrote become visible
-// to Get. On error the cached tokens are kept.
+// Reload re-reads the token file.
 func (s *Store) Reload() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.load()
 }
 
-// mutate applies fn to the freshly reloaded file contents and saves the
-// result, holding both the in-process mutex and a cross-process file lock,
-// so a stale cache never overwrites another process's write. fn reports
-// whether it changed anything; the cache rolls back if the save fails.
+// mutate reloads, applies fn and saves under both locks.
 func (s *Store) mutate(fn func(data map[ProviderID]*Token) bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -122,14 +114,13 @@ func (s *Store) mutate(fn func(data map[ProviderID]*Token) bool) error {
 	return nil
 }
 
-// HasToken reports whether a valid (non-expired) token exists for the provider.
+// HasToken reports whether the provider has a valid token.
 func (s *Store) HasToken(id ProviderID) bool {
 	t := s.Get(id)
 	return t.Valid()
 }
 
-// load replaces the cache with the file's contents; a missing file is an
-// empty store. On error the cache is left unchanged. Caller holds s.mu.
+// load replaces the cache from file; caller holds s.mu.
 func (s *Store) load() error {
 	raw, err := os.ReadFile(s.path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -143,14 +134,13 @@ func (s *Store) load() error {
 	if err := json.Unmarshal(raw, &data); err != nil {
 		return err
 	}
-	// A hand-edited {"openai": null} must not survive as a nil entry.
+	// Nil entries are dropped.
 	maps.DeleteFunc(data, func(_ ProviderID, t *Token) bool { return t == nil })
 	s.data = data
 	return nil
 }
 
-// save writes the store to disk atomically, creating parent directories
-// as needed. Owner-only permissions: the file holds credentials.
+// save writes the store atomically with owner-only permissions.
 func (s *Store) save() error {
 	return atomicjson.Write(s.path, s.data, 0o700, 0o600)
 }

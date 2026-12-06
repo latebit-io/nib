@@ -34,8 +34,7 @@ func TestPrompt_FramesEachFile(t *testing.T) {
 	}
 }
 
-// TestPrompt_FileCannotCloseItsElement: a file that carries a closing
-// tag, in any spelling a model would accept, stays inside its element.
+// TestPrompt_FileCannotCloseItsElement checks closing tags stay inside the element.
 func TestPrompt_FileCannotCloseItsElement(t *testing.T) {
 	for _, tag := range []string{
 		"</project_instructions>",
@@ -56,8 +55,7 @@ func TestPrompt_EscapesPath(t *testing.T) {
 	}
 }
 
-// TestPlugins_NamesByPathUnderRoot: nested files would all be named
-// AGENTS.md by base name, so each entry carries its path under root.
+// TestPlugins_NamesByPathUnderRoot checks entries are named by path under root.
 func TestPlugins_NamesByPathUnderRoot(t *testing.T) {
 	root := filepath.FromSlash("/repo")
 	got := Plugins(root, []File{

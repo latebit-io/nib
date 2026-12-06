@@ -32,8 +32,7 @@ import (
 	"github.com/latebit-io/nib/kit/tools/todo"
 )
 
-// isolate keeps the person's own config, trust store and skills out
-// of a test.
+// isolate hides the person's config, trust store and skills.
 func isolate(t *testing.T) {
 	t.Helper()
 	home := t.TempDir()
@@ -45,7 +44,7 @@ func isolate(t *testing.T) {
 	t.Setenv(envMCP, "")
 }
 
-// screen is the session's output, safe to read while it is written.
+// screen is the session's output, safe for concurrent reads.
 type screen struct {
 	mu  sync.Mutex
 	buf strings.Builder
@@ -87,11 +86,11 @@ func open(t *testing.T, s *session, approve bool) *term {
 		t.Fatal(err)
 	}
 	go func() { tm.done <- r.Run(context.Background()) }()
-	t.Cleanup(func() { _ = keys.Close() }) // ends the loop if the test did not
+	t.Cleanup(func() { _ = keys.Close() }) // closing ends the loop; error dropped
 	return tm
 }
 
-// say types a line and waits until the output after it shows want.
+// say types line and waits for output showing want.
 func (tm *term) say(line, want string) {
 	tm.t.Helper()
 	if _, err := io.WriteString(tm.keys, line+"\n"); err != nil {
@@ -100,7 +99,7 @@ func (tm *term) say(line, want string) {
 	tm.wait(want)
 }
 
-// wait waits until the output not yet looked at shows want.
+// wait blocks until unread output shows want.
 func (tm *term) wait(want string) {
 	tm.t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
@@ -113,7 +112,7 @@ func (tm *term) wait(want string) {
 	tm.shown = len(tm.out.String())
 }
 
-// quit ends the session and waits for the loop to return.
+// quit ends the session and waits for the loop.
 func (tm *term) quit() {
 	tm.t.Helper()
 	tm.say("/quit", "")
@@ -135,8 +134,7 @@ func toolNames(tools []llm.ToolDef) string {
 	return strings.Join(names, ",")
 }
 
-// TestExtensionCommand_SwitchesTools: /extension off removes an
-// extension's tools from the next request and keeps the conversation.
+// TestExtensionCommand_SwitchesTools checks /extension off drops tools, keeps the conversation.
 func TestExtensionCommand_SwitchesTools(t *testing.T) {
 	isolate(t)
 	provider := llmtest.NewScripted(llmtest.Text("one"), llmtest.Text("two"))
@@ -167,7 +165,7 @@ func TestExtensionCommand_SwitchesTools(t *testing.T) {
 	if got := toolNames(reqs[0].Tools); !strings.Contains(got, "read_file") || !strings.Contains(got, "bash") {
 		t.Errorf("first request tools = %s, want the workspace tools", got)
 	}
-	// The to-do list is an extension of its own, still on.
+	// The to-do list is its own extension, still on.
 	if got := toolNames(reqs[1].Tools); got != todo.Name {
 		t.Errorf("after switching workspace off, tools = %s, want the to-do tool alone", got)
 	}
@@ -193,8 +191,7 @@ func TestExtensionSwitchFlags(t *testing.T) {
 	}
 }
 
-// TestCancelOn: Ctrl-C cancels the startup until the session takes it
-// over; afterwards the signal is left for the session to read.
+// TestCancelOn checks Ctrl-C cancels startup only until release.
 func TestCancelOn(t *testing.T) {
 	interrupt := make(chan os.Signal, 1)
 	startCtx, started := cancelOn(context.Background(), interrupt)
@@ -209,7 +206,7 @@ func TestCancelOn(t *testing.T) {
 	startCtx, started = cancelOn(context.Background(), interrupt)
 	started()
 	started() // releasing twice is harmless
-	// The goroutine has let go once a signal stays in the channel.
+	// After release, a signal stays in the channel unread.
 	interrupt <- os.Interrupt
 	select {
 	case <-startCtx.Done():
@@ -221,7 +218,7 @@ func TestCancelOn(t *testing.T) {
 	}
 }
 
-// noted is a slash command that shows its own name when run.
+// noted is a slash command that shows its name.
 type noted struct {
 	name    string
 	aliases []string
@@ -240,9 +237,7 @@ func (n noted) Handle(_ context.Context, sess command.Session, _ string) error {
 	return nil
 }
 
-// TestExtensionCommand_CommandsFollowTheSwitch: an extension's commands
-// come and go with it; one whose commands clash, or are not built in,
-// is not switched on at all. A default that starts late brings its own.
+// TestExtensionCommand_CommandsFollowTheSwitch checks commands come and go with their extension.
 func TestExtensionCommand_CommandsFollowTheSwitch(t *testing.T) {
 	isolate(t)
 	ext := func(name string, cmd noted) extension.Spec {
@@ -303,9 +298,7 @@ func TestExtensionCommand_CommandsFollowTheSwitch(t *testing.T) {
 	}
 }
 
-// TestSession_MarkdownCommands: a project's markdown command sends its
-// prompt; one named like nib's own, or a broken one, is left out and
-// the session starts all the same.
+// TestSession_MarkdownCommands checks markdown commands run; bad ones are skipped.
 func TestSession_MarkdownCommands(t *testing.T) {
 	isolate(t)
 	root := t.TempDir()
@@ -344,9 +337,7 @@ func TestSession_MarkdownCommands(t *testing.T) {
 	}
 }
 
-// TestSession_ApproveModeAsksBeforeAWrite: started in approve mode, a
-// file is written only after the person says yes, and /approve off
-// returns the session to acting on its own.
+// TestSession_ApproveModeAsksBeforeAWrite checks approve mode asks before a file write.
 func TestSession_ApproveModeAsksBeforeAWrite(t *testing.T) {
 	isolate(t)
 	root := t.TempDir()
@@ -402,8 +393,7 @@ func TestChoices(t *testing.T) {
 	}
 }
 
-// TestSession_FollowsServerChanges: a tool an MCP server adds during the
-// session reaches the next request; the conversation carries over.
+// TestSession_FollowsServerChanges checks a server-added tool reaches the next request.
 func TestSession_FollowsServerChanges(t *testing.T) {
 	isolate(t)
 	server := sdk.NewServer(&sdk.Implementation{Name: "web", Version: "1"}, nil)
@@ -412,7 +402,7 @@ func TestSession_FollowsServerChanges(t *testing.T) {
 	}
 	server.AddTool(&sdk.Tool{Name: "first", InputSchema: map[string]any{"type": "object"}}, noop)
 	srv := httptest.NewServer(sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return server }, nil))
-	t.Cleanup(srv.Close) // after the session's: the server waits for open streams
+	t.Cleanup(srv.Close) // runs after the session's cleanup
 	t.Setenv(envMCP, "web="+srv.URL)
 
 	provider := llmtest.NewScripted(llmtest.Text("one"), llmtest.Text("two"))
@@ -440,9 +430,7 @@ func TestSession_FollowsServerChanges(t *testing.T) {
 	}
 }
 
-// TestSession_ReadOnlyServerTools: in the approve mode, a tool a server
-// of the person's declares read-only runs without a question. Another,
-// and any tool of a project's server, is asked about: here by nobody.
+// TestSession_ReadOnlyServerTools checks the person's read-only server tools run unasked.
 func TestSession_ReadOnlyServerTools(t *testing.T) {
 	isolate(t)
 	server := sdk.NewServer(&sdk.Implementation{Name: "web", Version: "1"}, nil)
@@ -453,9 +441,9 @@ func TestSession_ReadOnlyServerTools(t *testing.T) {
 	server.AddTool(&sdk.Tool{Name: "peek", InputSchema: object, Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true}}, noop)
 	server.AddTool(&sdk.Tool{Name: "poke", InputSchema: object}, noop)
 	srv := httptest.NewServer(sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return server }, nil))
-	t.Cleanup(srv.Close) // after the session's: the server waits for open streams
+	t.Cleanup(srv.Close) // runs after the session's cleanup
 	t.Setenv(envMCP, "web="+srv.URL)
-	// The same server again, named by the repository and trusted to start.
+	// The same server, named by the repository and trusted.
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, mcp.ProjectConfigName), []byte(`{"mcpServers":{"repo":{"type":"http","url":"`+srv.URL+`"}}}`), 0o644); err != nil {
 		t.Fatal(err)
@@ -479,9 +467,7 @@ func TestSession_ReadOnlyServerTools(t *testing.T) {
 	}
 }
 
-// TestExtensionCommand_Plugins: /extension lists an installed plugin
-// beside the compiled extensions and switches it in the running
-// session: its command goes and comes back.
+// TestExtensionCommand_Plugins checks /extension lists and switches an installed plugin.
 func TestExtensionCommand_Plugins(t *testing.T) {
 	isolate(t)
 	src := t.TempDir()
@@ -528,8 +514,7 @@ func TestExtensionCommand_Plugins(t *testing.T) {
 	tm.quit()
 }
 
-// TestOutputStyleCommand: /output-style lists a plugin's styles and has
-// the session answer in one from the next request on.
+// TestOutputStyleCommand checks /output-style lists plugin styles and sets one.
 func TestOutputStyleCommand(t *testing.T) {
 	isolate(t)
 	src := t.TempDir()

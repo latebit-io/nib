@@ -13,16 +13,14 @@ import (
 	"github.com/latebit-io/nib/ai/internal/atomicjson"
 )
 
-// KeyStore persists API keys a frontend collects to disk.
-// Keys are stored per-profile name. It is safe for concurrent use.
+// KeyStore persists API keys to disk, per profile name.
 type KeyStore struct {
 	path string
 	mu   sync.RWMutex
 	keys map[string]string
 }
 
-// NewKeyStore creates a KeyStore that reads/writes keys to the given file path.
-// If the file exists, its contents are loaded. Missing files are not an error.
+// NewKeyStore creates a KeyStore that reads and writes path.
 func NewKeyStore(path string) (*KeyStore, error) {
 	s := &KeyStore{
 		path: path,
@@ -34,8 +32,7 @@ func NewKeyStore(path string) (*KeyStore, error) {
 	return s, nil
 }
 
-// DefaultKeyStorePath returns keys.json in the product's directory
-// ([brand.ConfigDir], ~/.nib), or an error when that cannot be resolved.
+// DefaultKeyStorePath returns keys.json in the product's directory.
 func DefaultKeyStorePath() (string, error) {
 	dir, err := brand.ConfigDir()
 	if err != nil {
@@ -44,16 +41,14 @@ func DefaultKeyStorePath() (string, error) {
 	return filepath.Join(dir, "keys.json"), nil
 }
 
-// Get returns the stored API key for a profile, or empty if none exists.
+// Get returns a profile's stored API key, or empty.
 func (s *KeyStore) Get(profile string) string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.keys[profile]
 }
 
-// Put stores an API key for a profile and persists to disk.
-// The in-memory map is only updated after the write succeeds.
-// Returns an error if the key is empty or whitespace-only.
+// Put stores a profile's API key on disk.
 func (s *KeyStore) Put(profile, key string) error {
 	key = strings.TrimSpace(key)
 	if key == "" {
@@ -75,8 +70,7 @@ func (s *KeyStore) Put(profile, key string) error {
 	return nil
 }
 
-// Delete removes an API key for a profile and persists to disk.
-// The in-memory map is only updated after the write succeeds.
+// Delete removes a profile's API key from disk.
 func (s *KeyStore) Delete(profile string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -92,15 +86,14 @@ func (s *KeyStore) Delete(profile string) error {
 	return nil
 }
 
-// HasKey reports whether a non-empty key exists for the profile.
-// Trims whitespace to stay consistent with Put's validation.
+// HasKey reports whether the profile has a non-empty key.
 func (s *KeyStore) HasKey(profile string) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return strings.TrimSpace(s.keys[profile]) != ""
 }
 
-// load reads the store from disk. Missing files are silently ignored.
+// load reads the store file, ignoring a missing one.
 func (s *KeyStore) load() error {
 	data, err := os.ReadFile(s.path)
 	if err != nil {
@@ -112,8 +105,7 @@ func (s *KeyStore) load() error {
 	return json.Unmarshal(data, &s.keys)
 }
 
-// save writes the store to disk atomically, creating parent directories
-// as needed. Owner-only permissions: the file holds API keys.
+// save writes the store atomically with owner-only permissions.
 func (s *KeyStore) save() error {
 	return atomicjson.Write(s.path, s.keys, 0o700, 0o600)
 }

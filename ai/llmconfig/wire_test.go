@@ -12,11 +12,7 @@ import (
 	"github.com/latebit-io/nib/ai/oauth"
 )
 
-// The OAuth self-heal path depends on the wired Auth being recognizable as
-// an [llm.CredentialInvalidator] so the provider can discard a revoked
-// token after a 401. WireOAuth assigns *oauth.Authenticator to the
-// resolved profile's Auth field; this compile-time assertion fails loudly
-// if that type ever stops satisfying the invalidation port.
+// Asserts *oauth.Authenticator satisfies [llm.CredentialInvalidator].
 var _ llm.CredentialInvalidator = (*oauth.Authenticator)(nil)
 
 // CheckAuth relies on the wired Auth satisfying [llm.CredentialChecker].
@@ -228,8 +224,7 @@ func TestWireStoredKey(t *testing.T) {
 	}
 }
 
-// TestWireDefaultKeyStore points the user config dir at a temp dir, so
-// the default key store path is the test's own.
+// TestWireDefaultKeyStore checks key wiring from a temp-dir default store.
 func TestWireDefaultKeyStore(t *testing.T) {
 	tests := []struct {
 		name     string

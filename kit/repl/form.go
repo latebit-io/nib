@@ -11,8 +11,7 @@ import (
 	"github.com/latebit-io/nib/kit/internal/termsafe"
 )
 
-// form is a question from outside the session (an MCP server) and the
-// person's answers so far.
+// form holds a server's question and the answers given.
 type form struct {
 	req    elicit.Request
 	answer chan elicit.Result // room for one: the loop never waits on it
@@ -20,9 +19,7 @@ type form struct {
 	values map[string]any     // answers by field name
 }
 
-// Elicit puts a server's question to the person and waits for the
-// answer. It is the session's [elicit.Asker]; like [REPL.Ask] it is
-// called from another goroutine and hands over to the loop.
+// Elicit asks the person a server's question and waits.
 func (r *REPL) Elicit(ctx context.Context, req elicit.Request) (elicit.Result, error) {
 	f := &form{req: req, answer: make(chan elicit.Result, 1), values: map[string]any{}}
 	if !r.put(ctx, f) {
@@ -117,7 +114,7 @@ func (f *form) take(r *REPL, line string) bool {
 	if f.req.Mode == elicit.Page {
 		switch strings.ToLower(line) {
 		case "y", "yes":
-			// The page opens in the browser, out of the model's reach.
+			// The page opens in the browser.
 			if err := r.openURL(f.req.URL); err != nil {
 				r.println("  no browser opened (" + err.Error() + "); open the address by hand")
 			}
@@ -147,8 +144,7 @@ func (f *form) take(r *REPL, line string) bool {
 	return false
 }
 
-// fill records an answer to one field, or says what is wrong with it
-// and stays on the field.
+// fill records field's answer, or reports what is wrong.
 func (f *form) fill(r *REPL, field elicit.Field, line string) {
 	if line == "" {
 		_, kept := f.values[field.Name]

@@ -18,9 +18,7 @@ import (
 	"github.com/latebit-io/nib/kit/internal/userconfig"
 )
 
-// Store is the managed plugin store rooted at a directory. It owns the
-// registry ledger and the on-disk layout, and serializes mutations so
-// concurrent installs/updates cannot corrupt the ledger.
+// Store is the plugin store rooted at a directory.
 type Store struct {
 	root    string
 	fetcher Fetcher
@@ -31,8 +29,7 @@ type Store struct {
 // Option configures a [Store].
 type Option func(*Store)
 
-// WithFetcher overrides the default fetch strategy. Tests inject a
-// network-free fetcher; production uses [DefaultFetcher].
+// WithFetcher sets the store's Fetcher in place of [DefaultFetcher].
 func WithFetcher(f Fetcher) Option {
 	return func(s *Store) { s.fetcher = f }
 }
@@ -40,14 +37,12 @@ func WithFetcher(f Fetcher) Option {
 // EnvDir overrides where installed plugins are kept when set non-empty.
 const EnvDir = brand.EnvPrefix + "PLUGINS_DIR"
 
-// DefaultDir is where installed plugins are kept: [EnvDir] as given,
-// else "plugins" in nib's directory under the user's config directory.
+// DefaultDir is where installed plugins are kept.
 func DefaultDir() (string, error) {
 	return userconfig.PathOr(EnvDir, "plugins")
 }
 
-// New opens (or initializes) a store at root, loading registry.json if
-// present. The directory is created lazily on first write.
+// New opens the store at root, loading any registry.json.
 func New(root string, opts ...Option) (*Store, error) {
 	if root == "" {
 		return nil, fmt.Errorf("pluginstore: empty store root")
@@ -69,14 +64,10 @@ func (s *Store) srcDir(id string) string {
 	return filepath.Join(s.root, "store", id)
 }
 
-// ConvertedDir is the nib-native output directory for a plugin, written
-// by the converter on install; exported so loader integration can
-// locate it.
+// ConvertedDir is the nib-native output directory for a plugin.
 func (s *Store) ConvertedDir(id string) string { return filepath.Join(s.root, "converted", id) }
 
-// DataDir is the plugin's persistent data directory (the nib equivalent
-// of ${CLAUDE_PLUGIN_DATA}). Preserved across updates and removed only
-// on uninstall.
+// DataDir is the plugin's persistent data directory.
 func (s *Store) DataDir(id string) string { return filepath.Join(s.root, "data", id) }
 
 // SourceDir is the raw fetched upstream plugin directory.
@@ -84,32 +75,22 @@ func (s *Store) SourceDir(id string) string { return s.srcDir(id) }
 
 // InstallOptions tune an install.
 type InstallOptions struct {
-	// Name overrides the plugin name. When empty the name is read from
-	// the fetched manifest. Required when the plugin ships no manifest.
+	// Name overrides the plugin name.
 	Name string
 	// Marketplace records the owning marketplace (empty for a direct
 	// install).
 	Marketplace string
-	// Enabled sets the initial enabled state. Plugins install enabled by
-	// default; pass a pointer-free false via DisabledByDefault if needed.
+	// Enabled sets the initial enabled state.
 	Enabled bool
 }
 
-// Install fetches a plugin from src and records it in the registry,
-// returning the resulting ledger entry. Reinstalling an existing plugin
-// (same derived ID) replaces its source tree but preserves the user's
-// enabled/trusted/userConfig state and its data directory.
-//
-// Conversion runs against the staging tree before the source and
-// converted trees are promoted, so a conversion failure leaves any
-// prior install fully intact rather than half-replaced.
+// Install fetches the plugin at src and records it.
 func (s *Store) Install(ctx context.Context, src Source, opts InstallOptions) (InstalledPlugin, error) {
 	if err := src.Validate(); err != nil {
 		return InstalledPlugin{}, err
 	}
 	if src.Type == SourceLocal {
-		// Recorded absolute: "." from two directories is two sources, and
-		// trust follows the source.
+		// A local source path is recorded absolute.
 		abs, err := filepath.Abs(src.Path)
 		if err != nil {
 			return InstalledPlugin{}, fmt.Errorf("pluginstore: resolve local source path: %w", err)
@@ -120,7 +101,7 @@ func (s *Store) Install(ctx context.Context, src Source, opts InstallOptions) (I
 	defer s.mu.Unlock()
 
 	name := opts.Name
-	// Claude Code knows a plugin without a manifest by the name it listed.
+	// A manifest-less Claude Code plugin takes its listed name.
 	if name == "" && src.Type == SourceClaudeCode {
 		name, _, _ = strings.Cut(src.Plugin, "@")
 	}
@@ -128,7 +109,7 @@ func (s *Store) Install(ctx context.Context, src Source, opts InstallOptions) (I
 	if err != nil {
 		return InstalledPlugin{}, err
 	}
-	defer func() { _ = os.RemoveAll(st.cleanupRoot) }() // always clear the whole staging tree
+	defer func() { _ = os.RemoveAll(st.cleanupRoot) }() // clears the staging tree; error dropped
 	if err := st.rename(); err != nil {
 		return InstalledPlugin{}, err
 	}
@@ -148,19 +129,15 @@ func (s *Store) Install(ctx context.Context, src Source, opts InstallOptions) (I
 		Renamed:     st.renamed,
 		Enabled:     opts.Enabled,
 	}
-	// Carry forward survive-on-update state from a prior install. Enabled
-	// is preserved too: a reinstall must not silently re-enable a plugin
-	// the user disabled. (Direct index lookup — we already hold s.mu.)
+	// A prior install's user state carries forward, Enabled included.
 	if i := s.reg.pluginIndex(id); i >= 0 {
 		prev := s.reg.Plugins[i]
 		entry.Enabled = prev.Enabled
 		entry.UserConfig = prev.UserConfig
-		// Trust was given to code from one place: another source with the
-		// same name has to earn it again.
+		// Trust carries forward only for the same source.
 		entry.Trusted = prev.Trusted && prev.Source == src
 		if prev.Trusted && !entry.Trusted {
-			// Revoke on disk before the new code lands, so no failure
-			// later leaves the registry vouching for it.
+			// Revoked trust is saved before the new code lands.
 			s.reg.Plugins[i].Trusted = false
 			if err := s.reg.save(s.registryPath()); err != nil {
 				s.reg.Plugins[i].Trusted = true // the file kept it
@@ -179,14 +156,7 @@ func (s *Store) Install(ctx context.Context, src Source, opts InstallOptions) (I
 	return entry, nil
 }
 
-// Update re-fetches an installed plugin from its recorded source and
-// swaps in the new tree if the resolved pin changed. It reports whether
-// the source tree actually changed. User state and the data directory
-// are preserved. Local sources have no pin and are always re-copied
-// (reported as changed).
-//
-// As in [Install], conversion runs before promotion, so a failed update
-// leaves the existing install untouched rather than partially upgraded.
+// Update re-fetches plugin id and reports whether it changed.
 func (s *Store) Update(ctx context.Context, id string) (changed bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -201,10 +171,9 @@ func (s *Store) Update(ctx context.Context, id string) (changed bool, err error)
 	if err != nil {
 		return false, err
 	}
-	defer func() { _ = os.RemoveAll(st.cleanupRoot) }() // always clear the whole staging tree
+	defer func() { _ = os.RemoveAll(st.cleanupRoot) }() // clears the staging tree; error dropped
 
-	// Git sources with an unchanged SHA are a no-op; local sources lack a
-	// pin so we always promote and report changed.
+	// An unchanged pin changes nothing; no pin always promotes.
 	if st.pin != "" && st.pin == prev.Pin {
 		return false, nil
 	}
@@ -224,13 +193,9 @@ func (s *Store) Update(ctx context.Context, id string) (changed bool, err error)
 	return true, nil
 }
 
-// promoteInstall converts the staged source tree into a temporary
-// converted tree, then atomically swaps both the source and converted
-// trees into place. Converting first means a failure here never replaces
-// or removes the live install.
+// promoteInstall converts stagedDir, then swaps both trees into place.
 func (s *Store) promoteInstall(id, name, version, stagedDir string) error {
-	// Convert from the staged tree into a temporary converted tree so a
-	// conversion failure touches nothing live.
+	// The staged tree converts into a temporary converted tree.
 	convParent := filepath.Join(s.root, "converted")
 	if err := os.MkdirAll(convParent, 0o755); err != nil {
 		return fmt.Errorf("pluginstore: create converted dir: %w", err)
@@ -242,15 +207,14 @@ func (s *Store) promoteInstall(id, name, version, stagedDir string) error {
 	cleanupConv := true
 	defer func() {
 		if cleanupConv {
-			_ = os.RemoveAll(tmpConv) // best-effort rollback; the primary error is already being returned
+			_ = os.RemoveAll(tmpConv) // best-effort rollback; the primary error is returned
 		}
 	}()
 	if err := s.convertInto(id, name, version, stagedDir, tmpConv); err != nil {
 		return err
 	}
 
-	// Both conversions succeeded: promote source then converted. swapDir
-	// preserves the prior tree until each rename lands.
+	// The source tree is promoted, then the converted one.
 	if err := swapDir(stagedDir, s.srcDir(id)); err != nil {
 		return err
 	}
@@ -261,9 +225,7 @@ func (s *Store) promoteInstall(id, name, version, stagedDir string) error {
 	return nil
 }
 
-// Remove uninstalls a plugin: deletes its source, converted, and data
-// directories and drops its registry entry. Removing an unknown plugin
-// is a no-op.
+// Remove deletes plugin id's directories and its registry entry.
 func (s *Store) Remove(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -286,14 +248,12 @@ func (s *Store) SetEnabled(id string, enabled bool) error {
 	return s.mutatePlugin(id, func(p *InstalledPlugin) { p.Enabled = enabled })
 }
 
-// SetTrusted records (or revokes) the per-plugin trust grant and
-// persists it. Consumed by the shell/hook gate from M2 onward.
+// SetTrusted sets plugin id's trust grant and persists it.
 func (s *Store) SetTrusted(id string, trusted bool) error {
 	return s.mutatePlugin(id, func(p *InstalledPlugin) { p.Trusted = trusted })
 }
 
-// List returns a copy of the installed plugins, sorted by ID for stable
-// output.
+// List returns the installed plugins, sorted by ID.
 func (s *Store) List() []InstalledPlugin {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -302,7 +262,7 @@ func (s *Store) List() []InstalledPlugin {
 	return out
 }
 
-// Get returns the ledger entry for id and whether it exists.
+// Get returns id's ledger entry and whether it exists.
 func (s *Store) Get(id string) (InstalledPlugin, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -312,9 +272,7 @@ func (s *Store) Get(id string) (InstalledPlugin, bool) {
 	return InstalledPlugin{}, false
 }
 
-// ActivePlugin describes an enabled plugin's converted component
-// locations, for the wiring layer to feed into the skill, command, and
-// MCP loaders.
+// ActivePlugin describes an enabled plugin's converted component locations.
 type ActivePlugin struct {
 	// ID is the store key.
 	ID string
@@ -329,8 +287,7 @@ type ActivePlugin struct {
 	AgentsDir string
 	// MCPConfigPath is the converted MCP config (<converted>/.mcp.json).
 	MCPConfigPath string
-	// LSPConfigPath is the converted language server list
-	// (<converted>/.lsp.json), in the code extension's own format.
+	// LSPConfigPath is the converted language server list (<converted>/.lsp.json).
 	LSPConfigPath string
 	// OutputStylesDir is the converted output styles dir
 	// (<converted>/output-styles).
@@ -338,15 +295,11 @@ type ActivePlugin struct {
 	// HooksConfigPath is the converted hooks config
 	// (<converted>/hooks/hooks.json).
 	HooksConfigPath string
-	// Trusted is whether the person lets the plugin's code run: its
-	// hooks, MCP servers, shell skills and agents.
+	// Trusted reports whether the plugin's code may run.
 	Trusted bool
 }
 
-// ActivePlugins returns the converted component locations of every
-// enabled plugin, sorted by ID. Disabled plugins are omitted. The paths
-// may not all exist (a plugin without commands has no commands dir); the
-// loaders treat a missing path as empty.
+// ActivePlugins returns enabled plugins' converted locations, sorted by ID.
 func (s *Store) ActivePlugins() []ActivePlugin {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -373,12 +326,11 @@ func (s *Store) ActivePlugins() []ActivePlugin {
 	return out
 }
 
-// mutatePlugin applies fn to the plugin with id under lock and persists.
+// mutatePlugin locks, applies fn to plugin id and saves.
 func (s *Store) mutatePlugin(id string, fn func(*InstalledPlugin)) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	// Read again under a lock shared with other nib processes: a session
-	// open for hours must not write back trust another has since taken away.
+	// The registry is re-read under a cross-process lock.
 	unlock, err := filelock.Lock(s.registryPath() + ".lock")
 	if err != nil {
 		return fmt.Errorf("pluginstore: lock registry: %w", err)
@@ -393,7 +345,7 @@ func (s *Store) mutatePlugin(id string, fn func(*InstalledPlugin)) error {
 	if i < 0 {
 		return fmt.Errorf("pluginstore: plugin %q not installed", id)
 	}
-	// Kept as it was when it cannot be saved: a retry must find it unchanged.
+	// A failed save restores the entry.
 	prev := s.reg.Plugins[i]
 	fn(&s.reg.Plugins[i])
 	if err := s.reg.save(s.registryPath()); err != nil {
@@ -403,16 +355,10 @@ func (s *Store) mutatePlugin(id string, fn func(*InstalledPlugin)) error {
 	return nil
 }
 
-// importReportName is the converted-tree file holding the last
-// conversion report for a plugin.
+// importReportName names the converted-tree file holding the conversion report.
 const importReportName = "import-report.json"
 
-// convertInto builds the nib-native converted tree for a plugin from the
-// given source directory into dstDir, freezing import-time variables to
-// the plugin's FINAL installed location (not the staging path, so frozen
-// ${…_PLUGIN_ROOT}/${…_PLUGIN_DATA} paths are correct at runtime), and
-// writes the conversion report into dstDir. dstDir is a caller-owned
-// temporary tree swapped into place only after this succeeds.
+// convertInto converts srcDir into dstDir and writes its report.
 func (s *Store) convertInto(id, name, version, srcDir, dstDir string) error {
 	srcAbs, err := filepath.Abs(s.srcDir(id))
 	if err != nil {
@@ -437,10 +383,7 @@ func (s *Store) convertInto(id, name, version, srcDir, dstDir string) error {
 	return nil
 }
 
-// ImportReport returns the conversion report recorded for an installed
-// plugin — what converted and what nib cannot yet honor. It reads the
-// persisted report so callers (e.g. `/plugin` output) need no live
-// conversion.
+// ImportReport returns the conversion report saved for plugin id.
 func (s *Store) ImportReport(id string) (ConvertReport, error) {
 	data, err := os.ReadFile(filepath.Join(s.ConvertedDir(id), importReportName))
 	if err != nil {
@@ -453,24 +396,20 @@ func (s *Store) ImportReport(id string) (ConvertReport, error) {
 	return report, nil
 }
 
-// staged carries the result of a fetch into a temporary tree.
+// staged is the result of a fetch into staging.
 type staged struct {
-	// cleanupRoot is the .staging-* directory the caller must remove. It
-	// is distinct from dir so a subdir-scoped source still cleans up the
-	// whole fetched repo, not just the promoted subdir.
+	// cleanupRoot is the .staging-* directory the caller must remove.
 	cleanupRoot string
-	// dir is the effective plugin directory (the subdir when the source
-	// scopes one, else cleanupRoot). This is what gets promoted.
+	// dir is the plugin directory that gets promoted.
 	dir     string
 	pin     string
 	name    string
 	version string
-	// renamed counts the mentions of Claude changed to nib; see rebrand.
+	// renamed counts the mentions of Claude changed to nib.
 	renamed int
 }
 
-// rename makes a staged Claude Code plugin nib's own, in this copy of
-// it. One written for nib is left as it is.
+// rename rebrands the staged copy unless written for nib.
 func (st *staged) rename() error {
 	_, err := os.Stat(filepath.Join(st.dir, nibManifestDir))
 	switch {
@@ -483,10 +422,7 @@ func (st *staged) rename() error {
 	return err
 }
 
-// fetchStaged fetches src into a fresh staging directory and resolves
-// the plugin's name and version. nameOverride, when non-empty, wins over
-// the manifest (and lets manifest-less plugins install). On any error
-// the staging tree is removed; on success the caller owns cleanupRoot.
+// fetchStaged stages src and resolves its name and version.
 func (s *Store) fetchStaged(ctx context.Context, src Source, nameOverride string) (staged, error) {
 	storeDir := filepath.Join(s.root, "store")
 	if err := os.MkdirAll(storeDir, 0o755); err != nil {
@@ -499,7 +435,7 @@ func (s *Store) fetchStaged(ctx context.Context, src Source, nameOverride string
 	ok := false
 	defer func() {
 		if !ok {
-			_ = os.RemoveAll(root) // remove the whole staging tree on failure
+			_ = os.RemoveAll(root) // clears the staging tree; error dropped
 		}
 	}()
 
@@ -508,8 +444,7 @@ func (s *Store) fetchStaged(ctx context.Context, src Source, nameOverride string
 		return staged{}, err
 	}
 
-	// Scope to a git subdir when requested, guarding against traversal
-	// that would point outside the fetched repo.
+	// A requested subdir must stay inside the fetched repo.
 	dir := root
 	if src.Subdir != "" {
 		dir = filepath.Join(root, filepath.Clean(src.Subdir))
@@ -527,9 +462,7 @@ func (s *Store) fetchStaged(ctx context.Context, src Source, nameOverride string
 	return staged{cleanupRoot: root, dir: dir, pin: pin, name: name, version: version}, nil
 }
 
-// resolveIdentity determines the plugin name and version from the fetched
-// tree. A manifest is read when present; nameOverride supplies the name
-// for manifest-less plugins (and is required there in M0).
+// resolveIdentity returns dir's plugin name and version; nameOverride wins.
 func resolveIdentity(dir, nameOverride string) (name, version string, err error) {
 	m, mErr := ReadManifest(dir)
 	switch {
@@ -556,23 +489,10 @@ func resolveIdentity(dir, nameOverride string) (name, version string, err error)
 // idSanitizer strips characters unsafe for a filesystem directory name.
 var idSanitizer = regexp.MustCompile(`[^a-zA-Z0-9._-]+`)
 
-// idSeparator joins marketplace and plugin name in a store id. It is
-// reserved: no component may contain it, and Trim strips leading/trailing
-// "_" from components, so "<mkt>__<name>" has exactly one occurrence and
-// the id decomposes unambiguously (no direct plugin can spell a
-// marketplace-qualified id, and no two pairs can meet on one id).
+// idSeparator joins marketplace and plugin name in store ids.
 const idSeparator = "__"
 
-// deriveID builds the stable store key. Marketplace-sourced plugins are
-// namespaced "<marketplace>__<name>" so two marketplaces can ship a
-// plugin of the same name without colliding on disk.
-//
-// Each component is sanitized and validated on its own: a name (or
-// marketplace) made only of separator characters would otherwise vanish
-// from the joined key and collide with another plugin's directory
-// ("mp" + "---" must not become "mp"), and neither may contain the
-// reserved [idSeparator] (a direct plugin "mp__foo" must not alias the
-// marketplace plugin "mp"/"foo").
+// deriveID builds the store key, "<marketplace>__<name>" for marketplace plugins.
 func deriveID(marketplace, name string) (string, error) {
 	nameID, err := sanitizeIDComponent("name", name)
 	if err != nil {
@@ -588,8 +508,7 @@ func deriveID(marketplace, name string) (string, error) {
 	return mktID + idSeparator + nameID, nil
 }
 
-// sanitizeIDComponent maps one id component to filesystem-safe form and
-// rejects it when nothing survives or it contains the reserved separator.
+// sanitizeIDComponent makes raw filesystem-safe, rejecting empty or separator-bearing results.
 func sanitizeIDComponent(kind, raw string) (string, error) {
 	id := strings.Trim(idSanitizer.ReplaceAllString(raw, "-"), "-._")
 	if id == "" {

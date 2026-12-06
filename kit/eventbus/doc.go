@@ -1,3 +1,2 @@
-// Package eventbus provides synchronous in-process event fan-out with
-// per-subscriber backpressure and lifecycle management.
+// Package eventbus fans events out in-process with per-subscriber backpressure.
 package eventbus

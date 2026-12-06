@@ -1,5 +1,4 @@
-// Command nib is the base agent: the default assembly of kit blocks,
-// built on kit/, ai/ and stdlib only. See README.md for usage.
+// Command nib is the default assembly of kit blocks.
 package main
 
 import (
@@ -27,24 +26,22 @@ import (
 //go:embed prompt.md
 var systemPrompt string
 
-// debugLogName is the debug log's file name in the cache directory.
+// debugLogName is the debug log's file name.
 const debugLogName = brand.Name + "-debug.log"
 
-// debugUsage is the --debug flag's help, for nib and nib serve alike.
+// debugUsage is the --debug flag's help text.
 const debugUsage = "Debug logging to <user-cache-dir>/" + brand.ConfigDirName + "/" + debugLogName
 
-// setupError is a configuration or environment failure: main exits
-// with code 2 for it (vs code 1 for agent runtime errors).
+// setupError is a setup failure, exit code 2.
 type setupError struct{ err error }
 
 // Error implements error.
 func (e setupError) Error() string { return e.err.Error() }
 
-// Unwrap returns what the failure wraps, for code that asks which it is.
+// Unwrap returns the error the failure wraps.
 func (e setupError) Unwrap() error { return e.err }
 
-// errNoCredentials is in the chain of the [setupError] for a model
-// profile with no key or sign-in: an editor can offer the sign-in.
+// errNoCredentials marks a [setupError] for a profile without credentials.
 var errNoCredentials = errors.New("no LLM credentials")
 
 // setupErr formats a [setupError], as [fmt.Errorf] does.
@@ -83,8 +80,7 @@ type config struct {
 	debug   bool
 }
 
-// interactive reports whether no flag asked for anything else: the
-// default is a session in the terminal.
+// interactive reports whether no flag asked for another mode.
 func (c config) interactive() bool {
 	return c.message == "" && !c.plugins
 }
@@ -107,11 +103,10 @@ func (c config) validate() error {
 	return nil
 }
 
-// choices merges configuration, environment and flags; the later one
-// decides.
+// choices merges configuration, environment and flags; later ones win.
 func (c config) choices() (choices, error) {
 	chosen := choices{switches: configuredSwitches().Then(c.switches()), approve: c.approve}
-	// The flag decides, so a bad environment value does not matter then.
+	// The environment is read only without the flag.
 	budgetCap := c.budget
 	if budgetCap == 0 {
 		var err error
@@ -126,7 +121,7 @@ func (c config) choices() (choices, error) {
 	return chosen, nil
 }
 
-// switches returns the extensions this run's flags switch on and off.
+// switches returns the extension switches from this run's flags.
 func (c config) switches() extension.Switches {
 	list := func(s string) []string {
 		var names []string
@@ -156,7 +151,7 @@ func parseArgs() config {
 }
 
 func run() error {
-	// Subcommands of their own, before the flags: nib plugin, serve, acp, login, mcp.
+	// Subcommands are dispatched before flag parsing.
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "plugin":
@@ -182,8 +177,7 @@ func run() error {
 	if err != nil {
 		return setupErr("resolve root: %v", err)
 	}
-	// Settled before anything starts, cheapest first: a bad setting or
-	// message then costs nothing.
+	// Settings are checked before anything starts.
 	chosen, err := cfg.choices()
 	if err != nil {
 		return setupErr("%v", err)
@@ -194,8 +188,7 @@ func run() error {
 		}
 	}
 
-	// An interactive session takes Ctrl-C itself: it stops a run
-	// without ending the session.
+	// An interactive session takes Ctrl-C itself.
 	signals := []os.Signal{syscall.SIGTERM, syscall.SIGHUP}
 	var interrupt chan os.Signal
 	if cfg.interactive() {
@@ -207,8 +200,7 @@ func run() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), signals...)
 	defer stop()
-	// Nothing reads interrupt until the session runs, so until then
-	// Ctrl-C cancels the startup instead.
+	// Ctrl-C cancels the startup until the session runs.
 	startCtx, started := cancelOn(ctx, interrupt)
 	defer started()
 
@@ -223,9 +215,7 @@ func run() error {
 	}
 }
 
-// cancelOn returns a context that the first value on interrupt
-// cancels, until release is called. After that interrupt belongs to
-// whoever reads it next, and the context lives as long as ctx.
+// cancelOn returns a context that interrupt cancels until release.
 func cancelOn(ctx context.Context, interrupt <-chan os.Signal) (startCtx context.Context, release func()) {
 	startCtx, cancel := context.WithCancel(ctx)
 	released, gone := make(chan struct{}), make(chan struct{})
@@ -238,27 +228,20 @@ func cancelOn(ctx context.Context, interrupt <-chan os.Signal) (startCtx context
 		case <-ctx.Done():
 		}
 	}()
-	// Waits for the goroutine: a signal sent after release returns must
-	// find nobody else reading the channel.
+	// release waits until the goroutine has stopped reading interrupt.
 	return startCtx, sync.OnceFunc(func() {
 		close(released)
 		<-gone
 	})
 }
 
-// warn reports a problem the run survives. slog alone would hide it:
-// without --debug it is discarded.
+// warn reports a survivable problem on stderr and slog.
 func warn(what string, err error) {
 	fmt.Fprintf(os.Stderr, "warning: %s: %v\n", what, err)
 	slog.Warn(what, "err", err)
 }
 
-// setupLogging configures slog. Debug mode writes to a per-user cache
-// file (single-user trust boundary, safe against /tmp + O_TRUNC symlink
-// clobber). Losing the debug log is not a reason to refuse to run: open
-// failures warn and continue. The file handle is intentionally not
-// closed: process lifetime is the only meaningful scope for a
-// single-shot CLI.
+// setupLogging configures slog; debug writes a per-user cache file.
 func setupLogging(debug bool) {
 	slog.SetDefault(slog.New(slog.DiscardHandler))
 	if !debug {
@@ -272,9 +255,7 @@ func setupLogging(debug bool) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(f, &slog.HandlerOptions{Level: slog.LevelDebug})))
 }
 
-// openDebugLog opens (truncating) name in nib's directory under the
-// person's cache directory, which is theirs alone: a fixed name is safe
-// to truncate. The caller owns the returned file.
+// openDebugLog opens name, truncated, in nib's cache directory.
 func openDebugLog(name string) (*os.File, error) {
 	cacheDir, err := os.UserCacheDir()
 	if err != nil {
@@ -292,8 +273,7 @@ func openDebugLog(name string) (*os.File, error) {
 	return f, nil
 }
 
-// resolveRoot returns the project directory: the override flag when
-// set, otherwise cwd.
+// resolveRoot returns override when set, otherwise the working directory.
 func resolveRoot(override string) (string, error) {
 	if override != "" {
 		abs, err := filepath.Abs(override)
@@ -312,8 +292,7 @@ func resolveRoot(override string) (string, error) {
 	return os.Getwd()
 }
 
-// parseRooted parses a subcommand's --root and --debug, sets up the
-// logging, and returns the root and the arguments after the flags.
+// parseRooted parses --root and --debug and sets up logging.
 func parseRooted(name, usage string, args []string) (root string, rest []string, err error) {
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
 	rootFlag := flags.String("root", "", "Working directory whose project is read (default: cwd)")
@@ -329,8 +308,7 @@ func parseRooted(name, usage string, args []string) (root string, rest []string,
 	return root, flags.Args(), nil
 }
 
-// rootArg is the --root a printed command needs to read root's project
-// files, or "" when root is the working directory.
+// rootArg is a printed command's --root argument, or "".
 func rootArg(root string) string {
 	if wd, err := os.Getwd(); err == nil && wd == root {
 		return ""
@@ -338,7 +316,7 @@ func rootArg(root string) string {
 	return "--root " + shellQuote(root) + " "
 }
 
-// shellQuote quotes s for a POSIX shell, unless it is plain already.
+// shellQuote quotes s for a POSIX shell when needed.
 func shellQuote(s string) string {
 	plain := s != "" && !strings.ContainsFunc(s, func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("-_./:@+,=", r)
@@ -349,9 +327,7 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-// credentialHint produces a "set X or configure Y" message tailored to
-// the resolved profile so users see the actual env var name when one is
-// configured, not just the LLM_API_KEY default.
+// credentialHint says how to supply the resolved profile's credentials.
 func credentialHint(r *llmconfig.Resolved, root string) string {
 	if r != nil && r.OAuthProvider != "" {
 		return "run nib login " + rootArg(root) + shellQuote(r.Profile)

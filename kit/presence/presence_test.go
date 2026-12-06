@@ -11,7 +11,7 @@ import (
 	"github.com/latebit-io/nib/kit/event"
 )
 
-// recorder keeps what it was told; hold, when set, keeps Report waiting.
+// recorder records what it is told; hold blocks Report.
 type recorder struct {
 	mu   sync.Mutex
 	log  []string
@@ -51,15 +51,14 @@ func check(t *testing.T, r *recorder, want ...string) {
 	}
 }
 
-// started is a tracker that reports, and what feeds it an agent's events.
+// started returns a started tracker and its event feed.
 func started() (*Tracker, func(event.Event)) {
 	tr := New()
 	tr.Start()
 	return tr, tr.Follow()
 }
 
-// TestTracker_Status: turns mean working, a question blocked (the newest
-// one while several wait), a reply or the end done; nothing is said twice.
+// TestTracker_Status checks statuses from turns, questions and replies.
 func TestTracker_Status(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tr, observe := started()
@@ -90,8 +89,7 @@ func TestTracker_Status(t *testing.T) {
 	})
 }
 
-// TestTracker_Asked: each question has a number of its own, kept when
-// it is reported again.
+// TestTracker_Asked checks each question keeps its own number.
 func TestTracker_Asked(t *testing.T) {
 	tr, _ := started()
 	defer tr.Close()
@@ -105,8 +103,7 @@ func TestTracker_Asked(t *testing.T) {
 	first()
 }
 
-// asks is a recorder that is also told of each question; wait, when
-// set, keeps Asked waiting.
+// asks is a recorder told each question; wait blocks Asked.
 type asks struct {
 	recorder
 	wait      chan struct{}
@@ -123,8 +120,7 @@ func (a *asks) Asked(_ context.Context, s Status) error {
 	return nil
 }
 
-// TestTracker_Questions: an AskReporter is told every question once, in
-// order, one the status skipped over included.
+// TestTracker_Questions checks questions are told once, in order.
 func TestTracker_Questions(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tr, _ := started()
@@ -147,8 +143,7 @@ func TestTracker_Questions(t *testing.T) {
 	})
 }
 
-// TestTracker_AnsweredWhileTold: a question answered while it is told is
-// not reported after, as the status is read once the questions are told.
+// TestTracker_AnsweredWhileTold checks a question answered meanwhile stays unreported.
 func TestTracker_AnsweredWhileTold(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tr, _ := started()
@@ -164,8 +159,7 @@ func TestTracker_AnsweredWhileTold(t *testing.T) {
 	})
 }
 
-// TestTracker_Latest: a slow reporter holds up no other, and is told the
-// latest status once it is free, not each one it missed.
+// TestTracker_Latest checks a slow reporter gets the latest status.
 func TestTracker_Latest(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tr, observe := started()
@@ -185,8 +179,7 @@ func TestTracker_Latest(t *testing.T) {
 	})
 }
 
-// TestTracker_Follow: once another agent is followed, the one before
-// changes nothing, and the new one starts idle.
+// TestTracker_Follow checks a followed agent replaces the previous one.
 func TestTracker_Follow(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tr, old := started()
@@ -205,8 +198,7 @@ func TestTracker_Follow(t *testing.T) {
 	})
 }
 
-// TestTracker_Unstarted: before Start a reporter is told nothing, and
-// one told nothing is not released.
+// TestTracker_Unstarted checks a reporter is told nothing before Start.
 func TestTracker_Unstarted(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tr := New()
@@ -219,8 +211,7 @@ func TestTracker_Unstarted(t *testing.T) {
 	})
 }
 
-// TestTracker_AskedBeforeStart: a question asked before Start is told
-// once it starts, not before.
+// TestTracker_AskedBeforeStart checks early questions are told at Start.
 func TestTracker_AskedBeforeStart(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tr := New()
@@ -245,8 +236,7 @@ func TestTracker_AskedBeforeStart(t *testing.T) {
 	})
 }
 
-// TestTracker_Release: a removed reporter is released and told nothing
-// more; Close releases the rest; a failure is not retried.
+// TestTracker_Release checks removed and closed reporters are released.
 func TestTracker_Release(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tr, observe := started()
@@ -269,7 +259,7 @@ func TestTracker_Release(t *testing.T) {
 	})
 }
 
-// TestTracker_Nil: a nil Tracker takes every call and tracks nothing.
+// TestTracker_Nil checks a nil Tracker takes every call.
 func TestTracker_Nil(t *testing.T) {
 	var tr *Tracker
 	tr.Add(&recorder{})()
@@ -279,7 +269,7 @@ func TestTracker_Nil(t *testing.T) {
 	tr.Close()
 }
 
-// TestState_String: the names a log shows.
+// TestState_String checks the names a log shows.
 func TestState_String(t *testing.T) {
 	for s, want := range map[State]string{0: "unknown", Idle: "idle", Done: "done", Working: "working", Blocked: "blocked"} {
 		if got := s.String(); got != want {

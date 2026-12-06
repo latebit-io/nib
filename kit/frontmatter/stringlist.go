@@ -6,19 +6,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// StringList is a frontmatter field that accepts either a single scalar
-// string or a sequence of strings, normalizing both to a []string. It
-// exists because the Claude Code frontmatter conventions nib imports
-// (e.g. allowed-tools / disallowed-tools) permit either form:
-//
-//	allowed-tools: Bash(git *) Read      # scalar → ["Bash(git *) Read"]
-//	allowed-tools:                        # sequence → ["Bash(git *)", "Read"]
-//	  - Bash(git *)
-//	  - Read
-//
-// A scalar is kept as a single element (callers that need per-rule tokens
-// split it downstream); a sequence decodes element-wise. An empty/absent
-// field yields a nil slice.
+// StringList is a frontmatter field: one string or several.
 type StringList []string
 
 // UnmarshalYAML implements [yaml.Unmarshaler], accepting a scalar or a

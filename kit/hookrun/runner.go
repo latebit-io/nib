@@ -18,18 +18,15 @@ import (
 )
 
 const (
-	// defaultTimeout bounds a hook command when neither the hook nor the
-	// runner specifies one.
+	// defaultTimeout bounds a hook command when none is set.
 	defaultTimeout = 60 * time.Second
-	// maxHookOutput caps the text of a hook that reaches the agent or a
-	// log: its stderr, and stdout that is not a JSON answer.
+	// maxHookOutput caps a hook's stderr and its non-JSON stdout.
 	maxHookOutput = 32 << 10 // 32 KiB
-	// maxHookJSON caps stdout: a JSON answer may carry a tool's whole
-	// input or output back.
+	// maxHookJSON caps the stdout read as a JSON answer.
 	maxHookJSON = 4 << 20
 )
 
-// Decision is the outcome a hook reports for the action that triggered it.
+// Decision is a hook's outcome for the triggering action.
 type Decision string
 
 const (
@@ -39,57 +36,46 @@ const (
 	Deny Decision = "deny"
 	// Allow means the hook approved a tool call outright (PreToolUse).
 	Allow Decision = "allow"
-	// Ask means the hook wants the person asked about a tool call.
+	// Ask has the person asked about a tool call.
 	Ask Decision = "ask"
 )
 
-// Result is the outcome of running one hook command, read the way
-// Claude Code reads it.
+// Result is the outcome of running one hook command.
 type Result struct {
-	// Decision is Deny when the hook blocks, else what it decided.
+	// Decision is the hook's choice; Deny when it blocks.
 	Decision Decision
-	// Reason is the hook's explanation (surfaced to the agent on Deny).
+	// Reason is the hook's explanation.
 	Reason string
-	// Context is text the hook adds for the model: additionalContext,
-	// or plain stdout from a clean run.
+	// Context is text the hook adds for the model.
 	Context string
-	// Stop is set when the hook asks to end the session's work
-	// ("continue": false), with StopReason to show.
+	// Stop: the hook asks to end the session's work.
 	Stop       bool
 	StopReason string
-	// UpdatedInput is the tool input a PreToolUse hook gives in place of
-	// the call's own, whole (updatedInput); nil when it gives none.
+	// UpdatedInput is the tool input a PreToolUse hook substitutes.
 	UpdatedInput json.RawMessage
 	// Message is the hook's note for the person (systemMessage).
 	Message string
-	// UpdatedOutput is what a PostToolUse hook gives the model in place of
-	// the tool's output (updatedToolOutput); nil when it gives none.
+	// UpdatedOutput is the tool output a PostToolUse hook substitutes.
 	UpdatedOutput json.RawMessage
 	// Output is the captured combined stdout+stderr (capped).
 	Output string
-	// ExitCode is the process exit code (-1 if it never ran).
+	// ExitCode is the process exit code.
 	ExitCode int
-	// Err is set when the hook failed: a spawn error, a timeout, or an
-	// exit code other than 0 and 2. Such a failure FAILS OPEN
-	// (Decision=Proceed): a broken hook must not wedge all work.
+	// Err is set when the hook failed.
 	Err error
 }
 
-// Runner executes command hooks. The zero value is usable (default
-// timeout, the process's directory and environment).
+// Runner executes command hooks.
 type Runner struct {
-	// Timeout is the per-hook cap; <=0 uses [defaultTimeout]. A hook's own
-	// Timeout, when set, takes precedence over this.
+	// Timeout is the per-hook cap.
 	Timeout time.Duration
 	// Dir is where hooks run; empty means the process's directory.
 	Dir string
-	// Env is added to every hook's environment, before the hook's own.
+	// Env is added to every hook's environment.
 	Env map[string]string
 }
 
-// Run executes a command hook with in as JSON on stdin. As in Claude
-// Code, exit 2 blocks (stderr is the reason), exit 0 proceeds and may
-// print a JSON decision, any other exit is an error that does not block.
+// Run executes a command hook with in on stdin.
 func (r Runner) Run(ctx context.Context, h hookspec.Hook, in Input) Result {
 	if !h.Runnable() {
 		return Result{Decision: Proceed, ExitCode: -1}
@@ -120,7 +106,7 @@ func (r Runner) Run(ctx context.Context, h hookspec.Hook, in Input) Result {
 		}
 	}
 	cmd.Stdin = bytes.NewReader(payload)
-	// Own process group so the timeout kills the whole tree, not just sh.
+	// Own process group: the timeout kills the whole tree.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {
@@ -150,7 +136,7 @@ func (r Runner) Run(ctx context.Context, h hookspec.Hook, in Input) Result {
 	exit := cmd.ProcessState.ExitCode()
 	switch exit {
 	case 0:
-		// A cut answer is not read as text: what it decided is unknown.
+		// A truncated JSON answer is an error, not text.
 		if stdout.truncated && strings.HasPrefix(strings.TrimSpace(out), "{") {
 			return Result{Decision: Proceed, Output: combined, ExitCode: exit,
 				Err: fmt.Errorf("hookrun: hook answered with more than %d bytes; its answer is not used", maxHookJSON)}
@@ -169,19 +155,16 @@ func (r Runner) Run(ctx context.Context, h hookspec.Hook, in Input) Result {
 		Err: fmt.Errorf("hookrun: hook exited %d: %s", exit, firstLine(errOut))}
 }
 
-// blockingExit is the exit code that blocks, as in Claude Code.
+// blockingExit is the exit code that blocks.
 const blockingExit = 2
 
-// firstLine is the first line of s, for an error message.
+// firstLine returns the first line of s.
 func firstLine(s string) string {
 	line, _, _ := strings.Cut(strings.TrimSpace(s), "\n")
 	return line
 }
 
-// reapGroup kills whatever is left of the hook's process group once Run
-// returns. cmd.Cancel fires only on ctx cancellation; a hook that exits
-// cleanly after backgrounding a child (`sleep 5 & exit 0`) leaves that
-// child alive on the WaitDelay/ErrWaitDelay path. ESRCH = already gone.
+// reapGroup kills what remains of the hook's process group.
 func reapGroup(cmd *exec.Cmd) {
 	if cmd.Process == nil {
 		return
@@ -191,8 +174,7 @@ func reapGroup(cmd *exec.Cmd) {
 	}
 }
 
-// joinStreams renders captured stdout+stderr for display, dropping an
-// empty side so the combined output has no stray blank line.
+// joinStreams joins stdout and stderr, dropping an empty side.
 func joinStreams(out, errOut string) string {
 	switch {
 	case errOut == "":
@@ -204,14 +186,12 @@ func joinStreams(out, errOut string) string {
 	}
 }
 
-// buildCmd builds the exec command, honoring the authored form: a shell
-// string runs via `sh -c`; an argv array, or a command with args, runs
-// with no shell. Hooks run only for trusted plugins, so shell is acceptable.
+// buildCmd builds the exec command, honoring the authored form.
 func buildCmd(ctx context.Context, h hookspec.Hook) *exec.Cmd {
 	c := h.Command
 	switch {
 	case len(h.Args) > 0:
-		// Claude Code's exec form: command is the program, args its arguments.
+		// Exec form: command is the program, args its arguments.
 		return exec.CommandContext(ctx, c.Parts[0], h.Args...)
 	case c.Shell:
 		return exec.CommandContext(ctx, "sh", "-c", strings.Join(c.Parts, " "))
@@ -219,7 +199,7 @@ func buildCmd(ctx context.Context, h hookspec.Hook) *exec.Cmd {
 	return exec.CommandContext(ctx, c.Parts[0], c.Parts[1:]...)
 }
 
-// hookOutput is the JSON a hook may print on a clean exit.
+// hookOutput is a cleanly exited hook's JSON answer.
 type hookOutput struct {
 	Continue           *bool  `json:"continue"`
 	StopReason         string `json:"stopReason"`
@@ -236,8 +216,7 @@ type hookOutput struct {
 	} `json:"hookSpecificOutput"`
 }
 
-// parseOutput reads a clean run's stdout: a JSON object with decisions,
-// or plain text, which is context for the events that take it.
+// parseOutput reads a clean run's stdout: decisions or context.
 func parseOutput(out string) Result {
 	trimmed := strings.TrimSpace(out)
 	var ho hookOutput
@@ -265,8 +244,7 @@ func parseOutput(out string) Result {
 	case "deny":
 		res.Decision = Deny
 	case "defer":
-		// Deferring ends the turn for a later resume, which nib has not: the
-		// call must not run meanwhile, and the reason given is nib's own.
+		// A deferred call is denied, with nib's own reason.
 		res.Decision, res.Reason = Deny, "the hook deferred this call, and nib cannot resume a deferred call"
 	case "ask":
 		res.Decision = Ask
@@ -279,16 +257,14 @@ func parseOutput(out string) Result {
 	return res
 }
 
-// capBuffer keeps the first limit bytes of a hook's output, bounding
-// the memory and prompt cost of a noisy hook.
+// capBuffer keeps the first limit bytes of hook output.
 type capBuffer struct {
 	b         bytes.Buffer
 	limit     int
 	truncated bool
 }
 
-// Write keeps what fits and reports all of p written, so the hook is
-// never stopped by a short write.
+// Write keeps what fits and reports p fully written.
 func (w *capBuffer) Write(p []byte) (int, error) {
 	if rem := w.limit - w.b.Len(); rem > 0 {
 		if len(p) <= rem {

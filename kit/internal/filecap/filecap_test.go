@@ -30,8 +30,7 @@ func TestRead_OverCapRejected(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected an error for a file over the cap")
 	}
-	// The kind label appears in the message so the caller's diagnostics
-	// say which loader rejected it.
+	// The error message carries the kind label.
 	if !strings.Contains(err.Error(), "skill cap") {
 		t.Errorf("error %q should mention the kind label", err)
 	}

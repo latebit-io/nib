@@ -1,6 +1,4 @@
-// Package atomicjson writes JSON files atomically (unique temp file + fsync +
-// rename) so a crash or a concurrent writer never leaves a truncated config
-// or credential store.
+// Package atomicjson writes JSON files atomically via temp-file rename.
 package atomicjson
 
 import (
@@ -10,11 +8,7 @@ import (
 	"path/filepath"
 )
 
-// Write marshals v as indented JSON and atomically replaces path with it,
-// creating parent directories with dirPerm and the file with filePerm.
-// The temp file lives beside path so the rename stays on one filesystem;
-// its name is unique per call so concurrent writers to the same path each
-// rename a complete file (last one wins, never a torn one).
+// Write atomically replaces path with v as indented JSON.
 func Write(path string, v any, dirPerm, filePerm os.FileMode) (err error) {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, dirPerm); err != nil {
@@ -34,8 +28,8 @@ func Write(path string, v any, dirPerm, filePerm os.FileMode) (err error) {
 	tmpName := tmp.Name()
 	defer func() {
 		if err != nil {
-			_ = tmp.Close()        // may already be closed; error not actionable
-			_ = os.Remove(tmpName) // best-effort cleanup of orphaned temp file
+			_ = tmp.Close()        // close error dropped
+			_ = os.Remove(tmpName) // removes the temp file; error dropped
 		}
 	}()
 	if err := tmp.Chmod(filePerm); err != nil {
@@ -44,8 +38,7 @@ func Write(path string, v any, dirPerm, filePerm os.FileMode) (err error) {
 	if _, err := tmp.Write(data); err != nil {
 		return fmt.Errorf("write %s: %w", tmpName, err)
 	}
-	// fsync before rename: otherwise a crash after the rename can leave the
-	// new name pointing at a zero-length file.
+	// The temp file is synced before the rename.
 	if err := tmp.Sync(); err != nil {
 		return fmt.Errorf("sync %s: %w", tmpName, err)
 	}

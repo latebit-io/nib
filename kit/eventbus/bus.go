@@ -14,25 +14,17 @@ import (
 const defaultBufferSize = 64
 
 var (
-	// ErrClosed is returned when subscribing or publishing with context
-	// after the bus has closed.
+	// ErrClosed reports Subscribe or PublishContext on a closed bus.
 	ErrClosed = errors.New("eventbus: closed")
 
-	// ErrInvalidPolicy is returned when subscription options contain an
-	// unsupported delivery policy.
+	// ErrInvalidPolicy reports subscription options with an unsupported delivery policy.
 	ErrInvalidPolicy = errors.New("eventbus: invalid drop policy")
 )
 
-// IsStreaming classifies high-volume events whose loss is recoverable. It
-// must be safe for concurrent calls. A nil classifier treats every event as
-// control.
+// IsStreaming classifies high-volume events whose loss is recoverable.
 type IsStreaming func(event.Event) bool
 
 // Bus synchronously fans published events out to independent subscribers.
-// Construct with [New]. Bus methods are safe for concurrent use.
-//
-// Each subscriber inbox has Bus as its sole writer. Publication order is
-// preserved within one publisher; concurrent publishers may interleave.
 type Bus struct {
 	mu          sync.Mutex
 	subscribers []*Subscription
@@ -40,8 +32,7 @@ type Bus struct {
 	closed      bool
 }
 
-// New constructs an empty Bus using isStreaming to resolve default
-// delivery policies. A nil classifier treats every event as control.
+// New returns an empty Bus classifying events with isStreaming.
 func New(isStreaming IsStreaming) *Bus {
 	if isStreaming == nil {
 		isStreaming = func(event.Event) bool { return false }
@@ -49,9 +40,7 @@ func New(isStreaming IsStreaming) *Bus {
 	return &Bus{isStreaming: isStreaming}
 }
 
-// Subscribe registers a subscriber that receives events published after
-// this call. The bus is fan-out, not a journal, so earlier events are not
-// replayed.
+// Subscribe registers a subscriber for events published afterwards.
 func (b *Bus) Subscribe(opts SubscribeOptions) (*Subscription, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -76,18 +65,12 @@ func (b *Bus) Subscribe(opts SubscribeOptions) (*Subscription, error) {
 	return sub, nil
 }
 
-// Publish delivers ev to every current subscriber according to its policy
-// and returns once every delivery finishes, preserving per-publisher order.
-// Each inbox with room takes the event at once, and full Block inboxes
-// wait concurrently, so a blocked inbox never delays another subscriber's
-// delivery or Close. It returns without delivery after the bus closes.
+// Publish delivers ev to every current subscriber.
 func (b *Bus) Publish(ev event.Event) {
-	_ = b.PublishContext(context.Background(), ev) // only ErrClosed is possible; Publish ignores a closed bus
+	_ = b.PublishContext(context.Background(), ev) // publish error dropped
 }
 
-// PublishContext is [Bus.Publish] with ctx-bounded Block policy sends, so one
-// blocked inbox cannot consume another subscriber's deadline. Drop policy
-// remains non-blocking. It returns [ErrClosed] after the bus closes.
+// PublishContext is [Bus.Publish] with Block sends bounded by ctx.
 func (b *Bus) PublishContext(ctx context.Context, ev event.Event) error {
 	streaming, closed := b.classify(ev)
 	if closed {
@@ -98,8 +81,7 @@ func (b *Bus) PublishContext(ctx context.Context, ev event.Event) error {
 		return ErrClosed
 	}
 
-	// Every inbox with room takes the event at once; only full Block
-	// inboxes wait, so the common path starts no goroutine.
+	// Inboxes with room take ev; full Block ones wait.
 	var full []*Subscription
 	for _, sub := range subs {
 		if !sub.offer(ev, streaming) {
@@ -135,8 +117,7 @@ func (b *Bus) SubscriberCount() int {
 	return len(b.subscribers)
 }
 
-// Close stops future publication and closes every current subscription after
-// its in-flight deliveries finish. Close is idempotent.
+// Close stops publication and closes every current subscription.
 func (b *Bus) Close() {
 	b.mu.Lock()
 	if b.closed {
@@ -170,8 +151,7 @@ func (b *Bus) classify(ev event.Event) (bool, bool) {
 	return classifier(ev), false
 }
 
-// snapshot returns the live subscribers with each one's delivery counted,
-// or closed=true after Close.
+// snapshot returns live subscribers, each with a delivery counted.
 func (b *Bus) snapshot() (subs []*Subscription, closed bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -179,8 +159,7 @@ func (b *Bus) snapshot() (subs []*Subscription, closed bool) {
 		return nil, true
 	}
 	subs = slices.Clone(b.subscribers)
-	// Add while holding the registry lock so Subscription.Close cannot
-	// begin waiting after removal but before this publication is counted.
+	// Counts each delivery while holding the registry lock.
 	for _, sub := range subs {
 		sub.deliverWG.Add(1)
 	}

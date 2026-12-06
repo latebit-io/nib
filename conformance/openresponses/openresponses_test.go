@@ -16,8 +16,7 @@ import (
 // object is a JSON object of a fixture.
 type object = map[string]any
 
-// exchange runs one request of nib's provider against a server that
-// answers with stream, and returns the body sent and the events read.
+// exchange returns one request's sent body and read events.
 func exchange(t *testing.T, stream []object, effort llm.Effort, maxTokens int, messages []llm.Message, tools []llm.ToolDef) ([]byte, []llm.StreamEvent) {
 	t.Helper()
 	var sse strings.Builder
@@ -57,8 +56,7 @@ func exchange(t *testing.T, stream []object, effort llm.Effort, maxTokens int, m
 	return body, read
 }
 
-// resource is a response resource in the given status. The schema
-// requires every field, so all are here; with replaces some.
+// resource builds a response in status; with replaces fields.
 func resource(status string, with object) object {
 	r := object{
 		"id": "resp_1", "object": "response", "created_at": 1777000000, "completed_at": nil,
@@ -74,7 +72,7 @@ func resource(status string, with object) object {
 	return r
 }
 
-// usage is a response's token counts: 12 in, 4 of them cached, 5 out.
+// usage counts tokens: 12 in, 4 cached, 5 out.
 var usage = object{
 	"input_tokens": 12, "output_tokens": 5, "total_tokens": 17,
 	"input_tokens_details": object{"cached_tokens": 4}, "output_tokens_details": object{"reasoning_tokens": 0},
@@ -85,8 +83,7 @@ func completed() object {
 	return object{"type": "response.completed", "response": resource("completed", object{"completed_at": 1777000001, "usage": usage})}
 }
 
-// message is the events of an assistant message whose one content part,
-// of kind output_text or refusal, arrives in two deltas.
+// message builds the events of a two-delta assistant message.
 func message(kind, first, second string) []object {
 	text := first + second
 	part := func(text string) object {
@@ -121,7 +118,7 @@ func message(kind, first, second string) []object {
 	}
 }
 
-// cutOff ends a stream with a response stopped at the output limit.
+// cutOff ends a stream at the output limit.
 func cutOff() object {
 	return object{"type": "response.incomplete", "response": resource("incomplete", object{
 		"incomplete_details": object{"reason": "max_output_tokens"}, "usage": usage,
@@ -138,8 +135,7 @@ var lookup = llm.ToolDef{Type: "function", Function: llm.FunctionDef{
 	},
 }}
 
-// TestRequests: every shape of request nib's provider sends is a valid
-// request body, and carries no field the specification does not have.
+// TestRequests checks every request shape against the specification.
 func TestRequests(t *testing.T) {
 	t.Parallel()
 	spec, err := Load()
@@ -160,8 +156,7 @@ func TestRequests(t *testing.T) {
 		maxTokens int
 		messages  []llm.Message
 		tools     []llm.ToolDef
-		// sends are fields this request must carry, so a case cannot
-		// pass by leaving out what it is there to check.
+		// sends are fields this request must carry.
 		sends []string
 	}{
 		{
@@ -191,8 +186,7 @@ func TestRequests(t *testing.T) {
 			sends: []string{"tools"},
 		},
 		{
-			// The cap is the caller's and is sent as given: one under the
-			// release's floor of 16 is the endpoint's to refuse.
+			// The cap is sent as the caller gave it.
 			name:      "a raised output cap",
 			maxTokens: 4096,
 			messages:  []llm.Message{{Role: "user", Content: "go on"}},
@@ -220,7 +214,7 @@ func TestRequests(t *testing.T) {
 					t.Errorf("the body lacks %q: %s", field, body)
 				}
 			}
-			// A false is valid too, but the endpoint then answers with JSON.
+			// With stream false the endpoint answers with JSON.
 			if sent["stream"] != true {
 				t.Errorf("stream = %v; want true: %s", sent["stream"], body)
 			}
@@ -228,9 +222,7 @@ func TestRequests(t *testing.T) {
 	}
 }
 
-// fed are the specification's stream events TestStreams sends through
-// the provider; unfed are the ones it does not. Together they are all
-// of them, so a release that adds an event fails until it is placed.
+// unfed are the specification's stream events TestStreams never sends.
 var unfed = []string{
 	"response.output_text.annotation.added",
 	"response.queued",
@@ -240,9 +232,7 @@ var unfed = []string{
 	"response.reasoning_summary_text.done",
 }
 
-// TestStreams: streams made of valid events of the specification are
-// read as what they say. Each event is validated before it is served,
-// so a fixture cannot drift from the specification either.
+// TestStreams checks how valid specification streams are read.
 func TestStreams(t *testing.T) {
 	t.Parallel()
 	spec, err := Load()
@@ -304,8 +294,7 @@ func TestStreams(t *testing.T) {
 			wantText: "Hello", wantTruncated: true, wantUsage: true,
 		},
 		{
-			// No finished item follows, so the arguments read are the
-			// deltas alone: elsewhere the item's own copy replaces them.
+			// The arguments read are the deltas alone.
 			name: "cut off inside a tool call's arguments",
 			stream: []object{
 				{"type": "response.output_item.added", "output_index": 0, "item": call},
@@ -411,8 +400,7 @@ func TestStreams(t *testing.T) {
 	}
 }
 
-// TestSpec: the embedded document is the release it is named for and
-// has what the checks read from it.
+// TestSpec checks the embedded document's release and contents.
 func TestSpec(t *testing.T) {
 	t.Parallel()
 	spec, err := Load()

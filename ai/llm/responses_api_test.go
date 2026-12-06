@@ -11,9 +11,7 @@ import (
 	"testing"
 )
 
-// openResponsesStream is a spec-shaped Open Responses stream (2026-04-24):
-// a message and a function call framed by their added and done events,
-// an extension event on the way, and no [DONE] after the terminal one.
+// openResponsesStream is a spec-shaped Open Responses stream.
 var openResponsesStream = []string{
 	`{"type":"response.created","sequence_number":0,"response":{"id":"r1","status":"in_progress"}}`,
 	`{"type":"response.in_progress","sequence_number":1,"response":{"id":"r1","status":"in_progress"}}`,
@@ -33,12 +31,10 @@ var openResponsesStream = []string{
 	`{"type":"response.completed","sequence_number":15,"response":{"id":"r1","status":"completed","usage":{"input_tokens":12,"output_tokens":5,"total_tokens":17,"input_tokens_details":{"cached_tokens":4},"output_tokens_details":{"reasoning_tokens":0}}}}`,
 }
 
-// responsesServer serves frames as an Open Responses SSE stream, with
-// each event's name matching its type, and records the request.
+// responsesServer serves frames as SSE and records the request.
 func responsesServer(t *testing.T, frames []string) (*httptest.Server, *http.Request, *[]byte) {
 	t.Helper()
-	// Each frame's type is read here, on the test's goroutine: a bad
-	// fixture must stop the test, not the server's handler.
+	// Each frame's type is read on the test's goroutine.
 	var sse strings.Builder
 	for _, f := range frames {
 		var head struct {
@@ -66,9 +62,7 @@ func responsesServer(t *testing.T, frames []string) (*httptest.Server, *http.Req
 	return srv, &got, &body
 }
 
-// TestResponsesAPI_SpecStream: the provider follows the spec's client
-// rules: a JSON body to <base>/responses, a stream that ends without
-// [DONE] accepted at its terminal event, unknown events ignored.
+// TestResponsesAPI_SpecStream checks the provider follows the spec's client rules.
 func TestResponsesAPI_SpecStream(t *testing.T) {
 	srv, req, body := responsesServer(t, openResponsesStream)
 	r := NewResponsesAPI(srv.URL+"/v1/", "open-model", StaticKeyAuth("k"), "")
@@ -117,8 +111,7 @@ func TestResponsesAPI_SpecStream(t *testing.T) {
 	}
 }
 
-// TestResponsesAPI_InstructionsAndEffort: the first system message is
-// the instructions, later ones developer messages, and the effort is sent.
+// TestResponsesAPI_InstructionsAndEffort checks instructions, developer messages and the effort sent.
 func TestResponsesAPI_InstructionsAndEffort(t *testing.T) {
 	srv, _, body := responsesServer(t, openResponsesStream[len(openResponsesStream)-1:])
 	r := NewResponsesAPI(srv.URL, "m", StaticKeyAuth("k"), EffortHigh)
@@ -137,9 +130,7 @@ func TestResponsesAPI_InstructionsAndEffort(t *testing.T) {
 	}
 }
 
-// TestResponsesAPI_RefusalAndLimits: a refusal reaches the person as the
-// answer; a response with more tool calls than allowed ends in an error;
-// a negative cached count is not taken as cached.
+// TestResponsesAPI_RefusalAndLimits checks refusals, the tool-call limit and cached counts.
 func TestResponsesAPI_RefusalAndLimits(t *testing.T) {
 	stream := func(frames []string) []StreamEvent {
 		t.Helper()
@@ -172,8 +163,7 @@ func TestResponsesAPI_RefusalAndLimits(t *testing.T) {
 	}
 }
 
-// TestResponsesAPI_RedirectStaysOnOrigin: the key is not sent where the
-// endpoint redirects.
+// TestResponsesAPI_RedirectStaysOnOrigin checks the key stays off redirect targets.
 func TestResponsesAPI_RedirectStaysOnOrigin(t *testing.T) {
 	var leaked bool
 	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { leaked = true }))
@@ -190,8 +180,7 @@ func TestResponsesAPI_RedirectStaysOnOrigin(t *testing.T) {
 	}
 }
 
-// TestResponsesStream_Thinking: a reasoning summary streams as thinking,
-// and a later part opens with a paragraph break, the first one with none.
+// TestResponsesStream_Thinking checks a reasoning summary streams as thinking.
 func TestResponsesStream_Thinking(t *testing.T) {
 	s := &responsesStreamState{calls: map[int]*pendingCall{}}
 	for _, c := range []struct{ typ, delta, want string }{

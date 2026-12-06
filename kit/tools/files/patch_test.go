@@ -16,15 +16,14 @@ func patchCall(t *testing.T, patch string) map[string]any {
 	return map[string]any{"input": patch}
 }
 
-// TestPatch_AllKinds: one patch adds, updates (after an anchor, with a
-// blank context line and loose spacing), moves and deletes files.
+// TestPatch_AllKinds checks a patch adds, updates, moves and deletes.
 func TestPatch_AllKinds(t *testing.T) {
 	root, _ := workspace(t)
 	ft, err := New(root, filepath.Join(root, "pkg"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = ft.Close() }() // nothing buffered
+	defer func() { _ = ft.Close() }() // close error dropped
 	write := func(name, body string) {
 		if err := os.WriteFile(filepath.Join(root, "pkg", name), []byte(body), 0o644); err != nil {
 			t.Fatal(err)
@@ -33,7 +32,7 @@ func TestPatch_AllKinds(t *testing.T) {
 	write("u.go", "package pkg\n\nfunc A() {\n\treturn\n}\n\nfunc B() {\n\treturn\n}\n")
 	write("old.txt", "keep\n")
 	write("gone.txt", "bye\n")
-	// Built line by line: the removed line's trailing spaces are not in the file.
+	// The removed line carries trailing spaces the file lacks.
 	patch := strings.Join([]string{
 		"*** Begin Patch",
 		"*** Add File: new.txt",
@@ -78,15 +77,14 @@ func TestPatch_AllKinds(t *testing.T) {
 	}
 }
 
-// TestPatch_CheckedBeforeWriting: one bad file leaves every file alone,
-// and the preview says why.
+// TestPatch_CheckedBeforeWriting checks one bad file leaves every file alone.
 func TestPatch_CheckedBeforeWriting(t *testing.T) {
 	root, _ := workspace(t)
 	ft, err := New(root, filepath.Join(root, "pkg"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = ft.Close() }() // nothing buffered
+	defer func() { _ = ft.Close() }() // close error dropped
 	patch := "*** Begin Patch\n*** Add File: first.txt\n+x\n*** Update File: a.go\n-func Missing() {}\n+func M() {}\n*** End Patch"
 	args := mustJSON(t, patchCall(t, patch))
 	if got := ft.PreviewPatch(args); !strings.HasPrefix(got, "(the patch would fail: chunk 1 was not found in a.go") {
@@ -113,8 +111,7 @@ func TestPatch_CheckedBeforeWriting(t *testing.T) {
 	}
 }
 
-// TestPatch_EndOfFile: a chunk marked as ending the file matches its last
-// lines, not an earlier copy.
+// TestPatch_EndOfFile checks an end-of-file chunk matches the last lines.
 func TestPatch_EndOfFile(t *testing.T) {
 	op := patchOp{path: "f", chunks: []chunk{{old: []string{"x"}, new: []string{"y"}, eof: true}}}
 	if got, err := op.apply("x\nmid\nx\n"); err != nil || got != "x\nmid\ny\n" {
@@ -137,8 +134,7 @@ func mustJSON(t *testing.T, v any) string {
 	return string(data)
 }
 
-// TestPatch_KeepsTheFileIndentation: a chunk written with spaces for a
-// file indented with tabs is found, and its new lines take the tabs.
+// TestPatch_KeepsTheFileIndentation checks a spaced chunk takes the file's tabs.
 func TestPatch_KeepsTheFileIndentation(t *testing.T) {
 	op := patchOp{path: "f.go", chunks: []chunk{{old: []string{"    return 1"}, new: []string{"    x := 2", "    return x"}}}}
 	got, err := op.apply("func f() {\n\treturn 1\n}\n")
@@ -147,9 +143,7 @@ func TestPatch_KeepsTheFileIndentation(t *testing.T) {
 	}
 }
 
-// TestPatch_EdgeCases: a loose deletion leaves no blank line, a move alone
-// keeps the bytes, one file under two names is refused, and an added file
-// over the cap fails before anything is written.
+// TestPatch_EdgeCases checks loose deletions, bare moves, duplicates, oversized adds.
 func TestPatch_EdgeCases(t *testing.T) {
 	del := patchOp{path: "f", chunks: []chunk{{old: []string{"    x"}}}}
 	if got, err := del.apply("\tx\n"); err != nil || got != "" {
@@ -163,7 +157,7 @@ func TestPatch_EdgeCases(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = ft.Close() }() // nothing buffered
+	defer func() { _ = ft.Close() }() // close error dropped
 	twice := "*** Begin Patch\n*** Update File: a.go\n-func A() {}\n+func A1() {}\n*** Update File: ./a.go\n-func B() {}\n+func B1() {}\n*** End Patch"
 	if _, err := ft.planPatch(t.Context(), twice); err == nil || !strings.Contains(err.Error(), "twice") {
 		t.Errorf("one file under two names: %v; want it refused", err)
@@ -177,8 +171,7 @@ func TestPatch_EdgeCases(t *testing.T) {
 	}
 }
 
-// TestPatch_LinkedNameIsTheSameFile: a link and its target in one patch
-// are one file named twice.
+// TestPatch_LinkedNameIsTheSameFile checks a link and target are one file.
 func TestPatch_LinkedNameIsTheSameFile(t *testing.T) {
 	root, _ := workspace(t)
 	if err := os.WriteFile(filepath.Join(root, "pkg", "f.txt"), []byte("A\nB\n"), 0o644); err != nil {
@@ -191,7 +184,7 @@ func TestPatch_LinkedNameIsTheSameFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = ft.Close() }() // nothing buffered
+	defer func() { _ = ft.Close() }() // close error dropped
 	patch := "*** Begin Patch\n*** Update File: f.txt\n-A\n+A1\n*** Update File: alias.txt\n-B\n+B1\n*** End Patch"
 	if _, err := ft.planPatch(t.Context(), patch); err == nil || !strings.Contains(err.Error(), "twice") {
 		t.Errorf("a link and its target: %v; want them refused as one file", err)

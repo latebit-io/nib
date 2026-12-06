@@ -15,25 +15,23 @@ import (
 	"github.com/latebit-io/nib/kit/internal/termsafe"
 )
 
-// Polling a task that is still running when the call returns.
+// Poll intervals for a task that is still running.
 const (
 	firstPoll = 500 * time.Millisecond
 	maxPoll   = 5 * time.Second
 )
 
-// callTimeout bounds one call, the send and any polling together. An
-// agent's task can be long work, so the bound is generous.
+// callTimeout bounds one call: the send and polling together.
 const callTimeout = 30 * time.Minute
 
-// Text from a card is cut to these lengths in a tool's description.
+// A tool's description cuts card text to these lengths.
 const (
 	maxDescription      = 600
 	maxSkillDescription = 200
 	maxSkills           = 10
 )
 
-// remote is one connected agent and its tool. It keeps no conversation:
-// each answer names its own, so callers that share the tool stay apart.
+// remote is one connected agent and its tool.
 type remote struct {
 	agent   Agent
 	client  *a2aclient.Client
@@ -41,7 +39,7 @@ type remote struct {
 	timeout time.Duration // for one call
 }
 
-// newRemote returns the tool for a's agent, described from its card.
+// newRemote returns a's tool, described from its card.
 func newRemote(a Agent, card *a2a.AgentCard, c *a2aclient.Client) *remote {
 	var desc strings.Builder
 	fmt.Fprintf(&desc, "Sends a message to %s, a remote agent, over A2A and returns its answer. ", termsafe.Line(card.Name, 80))
@@ -69,8 +67,7 @@ func newRemote(a Agent, card *a2a.AgentCard, c *a2aclient.Client) *remote {
 // Definition implements [agent.Tool].
 func (r *remote) Definition() llm.ToolDef { return r.def }
 
-// Execute implements [agent.Tool]: it sends the message and waits for
-// the agent's answer, or for its question when it needs more.
+// Execute implements [agent.Tool]: sends the message, awaits an answer.
 func (r *remote) Execute(ctx context.Context, call llm.ToolCall) agent.ToolResult {
 	args, err := llm.DecodeArguments[struct {
 		Message      string `json:"message"`
@@ -83,8 +80,7 @@ func (r *remote) Execute(ctx context.Context, call llm.ToolCall) agent.ToolResul
 	if strings.TrimSpace(args.Message) == "" {
 		return failed("message is empty")
 	}
-	// One bound for the send and the polling: an agent that never answers
-	// must not hold the run for as long as the run lives.
+	// One bound covers the send and the polling.
 	ctx, cancel := context.WithTimeoutCause(ctx, r.timeout, errCallTimeout)
 	defer cancel()
 	msg := a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart(args.Message))
@@ -106,8 +102,7 @@ func (r *remote) Execute(ctx context.Context, call llm.ToolCall) agent.ToolResul
 	return failed("%s answered with %T, which nib does not read", r.agent.Name, res)
 }
 
-// callFailed is the result for a call that err ended, naming the bound
-// when that is what ended it.
+// callFailed is the failed call's result, naming a timeout.
 func (r *remote) callFailed(ctx context.Context, err error) agent.ToolResult {
 	if errors.Is(context.Cause(ctx), errCallTimeout) {
 		return failed("%s gave no answer within %v", r.agent.Name, r.timeout)
@@ -118,7 +113,7 @@ func (r *remote) callFailed(ctx context.Context, err error) agent.ToolResult {
 // finish polls task until it ends or asks for something.
 func (r *remote) finish(ctx context.Context, task *a2a.Task) (*a2a.Task, error) {
 	wait := firstPoll
-	none := 0 // the answer is in the status and artifacts, not the history
+	none := 0 // no history is asked for
 	for !task.Status.State.Terminal() && !paused(task.Status.State) {
 		select {
 		case <-ctx.Done():
@@ -140,7 +135,7 @@ func paused(s a2a.TaskState) bool {
 	return s == a2a.TaskStateInputRequired || s == a2a.TaskStateAuthRequired
 }
 
-// answer is the tool result for a task that ended or paused.
+// answer is an ended or paused task's tool result.
 func (r *remote) answer(task *a2a.Task) agent.ToolResult {
 	var status string
 	if task.Status.Message != nil {
@@ -167,8 +162,7 @@ func (r *remote) answer(task *a2a.Task) agent.ToolResult {
 	return failed("%s: the task ended %s: %s", r.agent.Name, stateName(task.Status.State), status)
 }
 
-// footer names the conversation an answer belongs to, and the task that
-// waits for input, so the next call can go on with them.
+// footer names the conversation and any task awaiting input.
 func footer(conversation string, waiting a2a.TaskID) string {
 	switch {
 	case waiting != "":
@@ -179,12 +173,12 @@ func footer(conversation string, waiting a2a.TaskID) string {
 	return ""
 }
 
-// stateName is a task state as a person reads it: TASK_STATE_FAILED is "failed".
+// stateName is a readable task state: TASK_STATE_FAILED is "failed".
 func stateName(s a2a.TaskState) string {
 	return strings.ReplaceAll(strings.ToLower(strings.TrimPrefix(s.String(), "TASK_STATE_")), "_", " ")
 }
 
-// text joins the text of parts and names the parts that are not text.
+// text joins parts' text and names the non-text parts.
 func text(parts a2a.ContentParts) string {
 	var out []string
 	for _, p := range parts {
@@ -213,5 +207,5 @@ func failed(format string, args ...any) agent.ToolResult {
 	return agent.ToolResult{Content: "Error: " + fmt.Sprintf(format, args...), IsError: true}
 }
 
-// errCallTimeout is why a call that ran out of time ended.
+// errCallTimeout is the cause when a call times out.
 var errCallTimeout = errors.New("a2a: no answer in time")

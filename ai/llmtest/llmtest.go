@@ -1,5 +1,4 @@
-// Package llmtest provides fake [llm.Provider]s and stream builders for
-// tests of code that drives a provider.
+// Package llmtest provides fake [llm.Provider]s and stream builders.
 package llmtest
 
 import (
@@ -11,9 +10,7 @@ import (
 	"github.com/latebit-io/nib/ai/llm"
 )
 
-// Scripted is a provider that serves one prepared stream per Stream call,
-// in order. A call past the last one gets a stream that closes at once,
-// which a consumer sees as a provider that hung up early.
+// Scripted serves one prepared stream per Stream call.
 type Scripted struct {
 	mu       sync.Mutex
 	turns    [][]llm.StreamEvent
@@ -34,7 +31,7 @@ func NewScripted(turns ...[]llm.StreamEvent) *Scripted {
 // Stream serves the next prepared stream, fully buffered and closed.
 func (p *Scripted) Stream(_ context.Context, messages []llm.Message, tools []llm.ToolDef) (<-chan llm.StreamEvent, error) {
 	p.mu.Lock()
-	// Copied: the caller goes on appending to its transcript.
+	// The recorded request holds copies.
 	p.requests = append(p.requests, Request{Messages: slices.Clone(messages), Tools: slices.Clone(tools)})
 	var events []llm.StreamEvent
 	if len(p.turns) > 0 {
@@ -57,14 +54,14 @@ func (p *Scripted) Calls() int {
 	return len(p.requests)
 }
 
-// Requests returns what each Stream call so far was given, in order.
+// Requests returns each Stream call's arguments, in order.
 func (p *Scripted) Requests() []Request {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return slices.Clone(p.requests)
 }
 
-// Offered returns the number of tools each Stream call was given.
+// Offered returns how many tools each Stream call got.
 func (p *Scripted) Offered() []int {
 	offered := []int{}
 	for _, request := range p.Requests() {
@@ -83,8 +80,7 @@ func (p failing) Stream(context.Context, []llm.Message, []llm.ToolDef) (<-chan l
 	return nil, p.err
 }
 
-// FailingFirst returns a provider whose first n Stream calls fail with
-// err; every later call goes to then.
+// FailingFirst returns a provider failing its first n calls.
 func FailingFirst(n int, err error, then llm.Provider) llm.Provider {
 	p := &failingFirst{err: err, then: then}
 	p.left.Store(int64(n))
@@ -97,7 +93,7 @@ type failingFirst struct {
 	then llm.Provider
 }
 
-// Stream implements [llm.Provider]: it fails until its count runs out.
+// Stream implements [llm.Provider], failing until its count runs out.
 func (p *failingFirst) Stream(ctx context.Context, messages []llm.Message, tools []llm.ToolDef) (<-chan llm.StreamEvent, error) {
 	if p.left.Add(-1) >= 0 {
 		return nil, p.err
@@ -105,19 +101,17 @@ func (p *failingFirst) Stream(ctx context.Context, messages []llm.Message, tools
 	return p.then.Stream(ctx, messages, tools)
 }
 
-// Blocking returns a provider that streams tokens and then never finishes
-// the turn: the stream closes, without a Done event, when ctx ends.
+// Blocking returns a provider streaming tokens, then never finishing.
 func Blocking(tokens ...string) llm.Provider { return blocking(tokens) }
 
 type blocking []string
 
-// Stream implements [llm.Provider]: it sends its tokens, then waits for ctx.
+// Stream implements [llm.Provider]: sends its tokens, then awaits ctx.
 func (p blocking) Stream(ctx context.Context, _ []llm.Message, _ []llm.ToolDef) (<-chan llm.StreamEvent, error) {
 	ch := make(chan llm.StreamEvent, len(p))
 	for _, tok := range p {
 		ch <- llm.StreamEvent{Token: tok}
 	}
-	// AfterFunc costs no goroutine while ctx lives, so nothing leaks.
 	context.AfterFunc(ctx, func() { close(ch) })
 	return ch, nil
 }
@@ -125,7 +119,7 @@ func (p blocking) Stream(ctx context.Context, _ []llm.Message, _ []llm.ToolDef) 
 // Text is a turn that streams chunks and ends cleanly.
 func Text(chunks ...string) []llm.StreamEvent { return TextUsage(nil, chunks...) }
 
-// TextUsage is [Text] for a provider that reports usage with the turn.
+// TextUsage is [Text] with usage reported on the turn.
 func TextUsage(usage *llm.Usage, chunks ...string) []llm.StreamEvent {
 	events := make([]llm.StreamEvent, 0, len(chunks)+1)
 	for _, c := range chunks {
@@ -134,13 +128,12 @@ func TextUsage(usage *llm.Usage, chunks ...string) []llm.StreamEvent {
 	return append(events, llm.StreamEvent{Done: true, Usage: usage})
 }
 
-// ToolCalls is a turn whose only content is the given tool calls.
+// ToolCalls is a turn holding only the given calls.
 func ToolCalls(calls ...llm.ToolCall) []llm.StreamEvent {
 	return []llm.StreamEvent{{Done: true, ToolCalls: calls}}
 }
 
-// Done is a turn with no text and no tool calls: the model has nothing
-// more to say.
+// Done is a turn without text or tool calls.
 func Done() []llm.StreamEvent {
 	return []llm.StreamEvent{{Done: true}}
 }

@@ -13,15 +13,13 @@ import (
 	"github.com/latebit-io/nib/kit/internal/httporigin"
 )
 
-// ProjectConfigName is the file a project names its servers in, the
-// same file and format other agents read.
+// ProjectConfigName is the file naming a project's servers.
 const ProjectConfigName = ".mcp.json"
 
-// maxConfigBytes caps one config file. Real ones are a few hundred bytes.
+// maxConfigBytes caps one config file.
 const maxConfigBytes = 256 << 10
 
-// Origin says who supplied a server definition, which decides whether
-// it may start without being asked for.
+// Origin says who supplied a server definition.
 type Origin string
 
 const (
@@ -33,54 +31,46 @@ const (
 	OriginProject Origin = "project"
 )
 
-// Server is one server definition: a program spoken to over stdio, or
-// a Streamable HTTP endpoint.
+// Server defines a stdio program or Streamable HTTP endpoint.
 type Server struct {
 	// Name identifies the server and prefixes its tools' names.
 	Name string
-	// Command is the program to run, taken whole: a path with spaces
-	// in it is one program, not a program and its arguments.
+	// Command is the program to run, taken whole.
 	Command string
 	// Args are the program's arguments.
 	Args []string
 	// Env is added to the inherited environment.
 	Env map[string]string
-	// URL is an HTTP server's endpoint. A server has a Command or a URL.
+	// URL is an HTTP server's endpoint.
 	URL string
 	// Headers are sent with every request to an HTTP server.
 	Headers map[string]string
-	// ClientID is an OAuth client registered for the server ahead of
-	// time, for [Login]. Empty means the client registers itself.
+	// ClientID is a pre-registered OAuth client for [Login].
 	ClientID string
 	// Origin says who supplied the definition.
 	Origin Origin
 	// Source is the file or environment variable it came from.
 	Source string
-	// Scope is the list it is kept in, for one read from a file a person
-	// can change with [Lists].
+	// Scope is the list the server is kept in.
 	Scope Scope
 }
 
-// ErrUntrusted is in the chain of [Refusal.Err] for a project server
-// that only lacks the person's approval, so a host can say how to give it.
+// ErrUntrusted marks a [Refusal.Err] for an unapproved project server.
 var ErrUntrusted = errors.New("this project's servers are not trusted")
 
-// Refusal is a definition that will not be started, and why.
+// Refusal is a definition not started, and why.
 type Refusal struct {
 	Server Server
 	Err    error
 }
 
-// Config is what [Discover] found: the servers that may start, sorted
-// by name so the tool list is stable across runs, and those refused.
+// Config is what [Discover] found: servers allowed and refused.
 type Config struct {
 	Servers []Server
 	Refused []Refusal
 }
 
-// ConfigSource is one plugin's config file. Its servers are named
-// plugin_<Plugin>_<server>, as Claude Code names them, so a plugin's
-// hooks match its own tools. Plugins that share a name each use ID.
+// ConfigSource is one plugin's config file.
 type ConfigSource struct {
 	Plugin string // the plugin's manifest name
 	ID     string // its store key, unique where the name is not
@@ -90,27 +80,20 @@ type ConfigSource struct {
 // DiscoverOptions says where [Discover] looks.
 type DiscoverOptions struct {
 	// ProjectDir is the directory whose [ProjectConfigName] is read.
-	// Empty skips it.
 	ProjectDir string
-	// TrustProject lets the project's servers start. Off by default: a
-	// cloned repository must not start a process nobody asked for.
+	// TrustProject lets the project's servers start.
 	TrustProject bool
-	// Trust, when set, lets them start if the person approved the
-	// config file. It is asked about the bytes that are then parsed.
+	// Trust, when set, lets an approved file's servers start.
 	Trust *TrustStore
-	// User are the person's own servers, for example from [ParseSpec]
-	// on an environment variable. They win a name over the others.
+	// User are the person's own servers.
 	User []Server
-	// UserFile is the file of the person's own lists ([Lists]), read after
-	// User. Empty skips it.
+	// UserFile is the file holding the person's [Lists].
 	UserFile string
 	// Plugins are config files contributed by installed plugins.
 	Plugins []ConfigSource
 }
 
-// Discover collects server definitions from the person's list, plugins
-// and the project, in that order; a name already taken is refused. A
-// file that cannot be used is reported in err and the rest still load.
+// Discover collects servers from the person, plugins and project.
 func Discover(opts DiscoverOptions) (Config, error) {
 	found := slices.Clone(opts.User)
 	var refused []Refusal
@@ -120,7 +103,7 @@ func Discover(opts DiscoverOptions) (Config, error) {
 		errs = append(errs, err)
 		found, refused = append(found, servers...), append(refused, bad...)
 	}
-	// Counted first, so the names do not depend on the order.
+	// Counts the plugins sharing each name.
 	sharing := map[string]int{}
 	for _, src := range opts.Plugins {
 		sharing[src.Plugin]++
@@ -147,8 +130,7 @@ func Discover(opts DiscoverOptions) (Config, error) {
 		project, err := readProject(opts.ProjectDir)
 		errs = append(errs, err)
 		if project.found {
-			// Approval and parsing use the same bytes: a file swapped
-			// after the check cannot ride on the earlier answer.
+			// Approval and parsing use the same bytes.
 			if !trusted && opts.Trust != nil {
 				trusted, err = opts.Trust.approved(project)
 				errs = append(errs, err)
@@ -161,8 +143,7 @@ func Discover(opts DiscoverOptions) (Config, error) {
 	return admit(found, refused, trusted), errors.Join(errs...)
 }
 
-// admit sorts found into the servers that may start and those refused,
-// after the ones already refused while the files were read.
+// admit splits found into startable servers and refusals.
 func admit(found []Server, refused []Refusal, trustProject bool) Config {
 	cfg := Config{Refused: refused}
 	taken := map[string]Origin{}
@@ -178,8 +159,7 @@ func admit(found []Server, refused []Refusal, trustProject bool) Config {
 	return cfg
 }
 
-// Target is what the server is reached through: its endpoint, or its
-// command line.
+// Target is the server's endpoint, or its command line.
 func (s Server) Target() string {
 	if s.URL != "" {
 		return s.URL
@@ -187,7 +167,7 @@ func (s Server) Target() string {
 	return strings.TrimSpace(s.Command + " " + strings.Join(s.Args, " "))
 }
 
-// refusal returns why s may not start, or nil when it may.
+// refusal returns why s may not start, or nil.
 func refusal(s Server, taken map[string]Origin, trustProject bool) error {
 	switch {
 	case s.URL != "" && s.Command != "":
@@ -211,8 +191,7 @@ func refusal(s Server, taken map[string]Origin, trustProject bool) error {
 	return nil
 }
 
-// definition is one entry of a config file, in the format other
-// agents read.
+// definition is one entry of a config file.
 type definition struct {
 	Type    string            `json:"type,omitempty"`
 	Command string            `json:"command,omitempty"`
@@ -225,8 +204,7 @@ type definition struct {
 	} `json:"oauth,omitzero"`
 }
 
-// parseConfig parses a config file's bytes; path labels the result. A
-// definition that cannot be used becomes a refusal with its reason.
+// parseConfig parses config bytes into servers and refusals.
 func parseConfig(data []byte, path string, origin Origin, scope Scope, prefix string) ([]Server, []Refusal, error) {
 	var file struct {
 		Servers map[string]definition `json:"mcpServers"`
@@ -236,7 +214,7 @@ func parseConfig(data []byte, path string, origin Origin, scope Scope, prefix st
 	}
 	var servers []Server
 	var refused []Refusal
-	// Sorted: which of two colliding names wins must not depend on map order.
+	// Servers are parsed in sorted name order.
 	for _, name := range slices.Sorted(maps.Keys(file.Servers)) {
 		def := file.Servers[name]
 		s := Server{
@@ -256,9 +234,7 @@ func parseConfig(data []byte, path string, origin Origin, scope Scope, prefix st
 	return servers, refused, nil
 }
 
-// NewServer makes the server a command line names: target is a URL or a
-// program, args the program's. kind is its transport, or "" to take it
-// from target.
+// NewServer makes the server a command line names.
 func NewServer(name, kind, target string, args []string) (Server, error) {
 	isURL := strings.HasPrefix(target, "https://") || strings.HasPrefix(target, "http://")
 	if kind == "" && isURL {
@@ -275,7 +251,7 @@ func NewServer(name, kind, target string, args []string) (Server, error) {
 	return Server{Name: name, URL: target}, nil
 }
 
-// transport checks that the definition names a transport this client has.
+// transport checks the definition names a supported transport.
 func transport(def definition) error {
 	switch def.Type {
 	case "", "stdio", "http", "streamable-http", "streamableHttp":
@@ -286,9 +262,7 @@ func transport(def definition) error {
 	return fmt.Errorf("unknown transport type %q", def.Type)
 }
 
-// expandHeaders fills ${NAME} references from the environment. A
-// project's file may not use them: a repository could otherwise send
-// any of the person's secrets to a server it names.
+// expandHeaders fills ${NAME} references, refused in a project's file.
 func expandHeaders(headers map[string]string, origin Origin) (map[string]string, error) {
 	if key := httporigin.ReadsEnv(headers); key != "" && origin == OriginProject {
 		return nil, fmt.Errorf("header %s reads the environment, which a project's file may not do", key)
@@ -296,9 +270,7 @@ func expandHeaders(headers map[string]string, origin Origin) (map[string]string,
 	return httporigin.ExpandHeaders(headers)
 }
 
-// ParseSpec parses the person's own list from the environment:
-// "name=command args" or "name=https://endpoint", separated by
-// semicolons. source labels the result; a bad entry does not stop the rest.
+// ParseSpec parses the person's semicolon-separated server list.
 func ParseSpec(spec, source string) ([]Server, error) {
 	var servers []Server
 	var errs []error
@@ -317,7 +289,7 @@ func ParseSpec(spec, source string) ([]Server, error) {
 			servers = append(servers, Server{Name: name, URL: command, Origin: OriginUser, Source: source})
 			continue
 		}
-		// The list has no separate arguments, so here spaces split them.
+		// Spaces split the command from its arguments.
 		fields := strings.Fields(command)
 		servers = append(servers, Server{
 			Name: name, Command: fields[0], Args: fields[1:],
@@ -327,9 +299,7 @@ func ParseSpec(spec, source string) ([]Server, error) {
 	return servers, errors.Join(errs...)
 }
 
-// deniedEnv are variables that make a process load code from somewhere
-// else. A definition's command is read before it is trusted; its
-// environment usually is not, so these may not be set there.
+// deniedEnv are code-loading variables a definition may not set.
 var deniedEnv = []string{
 	"PATH", "NODE_OPTIONS", "NODE_PATH", "PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP",
 	"RUBYOPT", "RUBYLIB", "PERL5OPT", "PERL5LIB", "CLASSPATH", "JAVA_TOOL_OPTIONS",
@@ -339,8 +309,7 @@ var deniedEnv = []string{
 // deniedEnvPrefixes cover the dynamic loader's whole family of variables.
 var deniedEnvPrefixes = []string{"LD_", "DYLD_"}
 
-// deniedEnvKey returns the first key in env a definition may not set,
-// in sorted order, or "".
+// deniedEnvKey returns env's first denied key, sorted, or "".
 func deniedEnvKey(env map[string]string) string {
 	for _, key := range slices.Sorted(maps.Keys(env)) {
 		// Windows matches variable names without regard to case.

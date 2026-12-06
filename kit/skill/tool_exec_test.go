@@ -49,7 +49,7 @@ func TestSkillTool_Execute_GatesDynamicContext(t *testing.T) {
 		t.Errorf("expected the command to run once, got %v", r.ran)
 	}
 
-	// Prompt-only skill (no Bash grant): the directive is blocked, never run.
+	// Without a Bash grant the directive is blocked.
 	r2 := &recordingRunner{out: "NOPE"}
 	promptOnly := skillTool{
 		def:    llm.ToolDef{},
@@ -79,10 +79,7 @@ func TestSkillTool_Execute_PassthroughWhenNoDirectives(t *testing.T) {
 	}
 }
 
-// TestSkillTool_BindShell_ReturnsReboundCopy: BindShell hands back a copy
-// running directives via the new runner and leaves the original on its
-// own runner — one discovered tool is shared between a parent agent and
-// its children, each binding its own gate.
+// TestSkillTool_BindShell_ReturnsReboundCopy checks BindShell rebinds a copy, not the original.
 func TestSkillTool_BindShell_ReturnsReboundCopy(t *testing.T) {
 	t.Parallel()
 

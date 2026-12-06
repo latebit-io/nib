@@ -21,8 +21,7 @@ import (
 	"github.com/latebit-io/nib/kit/repl"
 )
 
-// session is an interactive session's agent and the blocks behind it.
-// Switching an extension replaces the agent and keeps the blocks.
+// session is an interactive session's agent and its blocks.
 type session struct {
 	root     string              // the directory the session was started for
 	resolved *llmconfig.Resolved // the model profile; /model changes its model
@@ -30,13 +29,11 @@ type session struct {
 	switches extension.Switches
 	assembly *nib.Assembly
 	agent    *kit.Agent
-	// setMode, when set, is how /approve switches the mode: a frontend
-	// with a mode switch of its own keeps the two in step.
+	// setMode, when set, is how /approve switches the mode.
 	setMode func(permission.Mode)
 }
 
-// frontend is what a session's commands need of whoever shows it: the
-// REPL, or an editor over ACP.
+// frontend is what commands need from REPL or editor.
 type frontend interface {
 	command.Session
 	// Swap makes next the session's agent and keeps the conversation.
@@ -49,10 +46,10 @@ type frontend interface {
 	Post(fn func())
 }
 
-// newSession assembles the blocks for root and an agent on them.
+// newSession assembles root's blocks and an agent on them.
 func newSession(ctx context.Context, root, prompt string, resolved *llmconfig.Resolved, provider llm.Provider, chosen choices) (*session, error) {
 	s := &session{root: root, resolved: resolved, provider: provider, switches: chosen.switches}
-	// A subagent's model follows /model: the profile is read when it starts.
+	// A subagent reads the session's profile when it starts.
 	chosen.providerFor = providerFor(func() *llmconfig.Resolved { return s.resolved })
 	assembly, err := assemble(ctx, root, prompt, chosen)
 	if err != nil {
@@ -68,9 +65,7 @@ func newSession(ctx context.Context, root, prompt string, resolved *llmconfig.Re
 	return s, nil
 }
 
-// attach makes f the session's frontend: given the commands, its own
-// among them, and rebuilt when a server's tools change. It starts in
-// the approve mode when the person chose it. The caller sets who is asked.
+// attach makes f the session's frontend with its commands.
 func (s *session) attach(f frontend, own []command.Command, approve bool) error {
 	if approve {
 		s.assembly.Permission.SetMode(permission.Approve)
@@ -81,7 +76,7 @@ func (s *session) attach(f frontend, own []command.Command, approve bool) error 
 		return fmt.Errorf("command: %w", err)
 	}
 	f.SetCommands(reg)
-	// One rebuild waits at a time; a burst of changes is followed once.
+	// A burst of server changes queues one rebuild.
 	var waiting atomic.Bool
 	s.assembly.WatchServers(func() {
 		if waiting.CompareAndSwap(false, true) {
@@ -94,20 +89,17 @@ func (s *session) attach(f frontend, own []command.Command, approve bool) error 
 	return nil
 }
 
-// close stops the agent and the blocks it ran on. reason is what the
-// SessionEnd hooks are told.
+// close stops agent and blocks; SessionEnd hooks get reason.
 func (s *session) close(reason string) {
 	s.agent.Close()
 	s.assembly.EndSession(context.Background(), reason)
 	closeAssembly(s.assembly)
 }
 
-// endedByPerson is the SessionEnd reason for a session the person left.
+// endedByPerson is the SessionEnd reason when the person leaves.
 const endedByPerson = "prompt_input_exit"
 
-// runInteractive is the line-based session: the default when nib is
-// started without a message. Ctrl-C cancels startCtx until started is
-// called; from then on interrupt delivers it to the session.
+// runInteractive runs the line-based session started without a message.
 func runInteractive(ctx, startCtx context.Context, started func(), root string, chosen choices, interrupt <-chan os.Signal) error {
 	resolved, provider, err := newProvider(root)
 	if err != nil {
@@ -130,7 +122,7 @@ func runInteractive(ctx, startCtx context.Context, started func(), root string, 
 		Agent: s.agent, SystemPrompt: s.assembly.SystemPrompt,
 		In: os.Stdin, Out: os.Stdout, Interrupt: interrupt,
 	}
-	// Bound whether or not a plugin listens now: one switched on later may.
+	// The hooks are bound even when no plugin listens.
 	opts.OnPrompt, opts.OnStop = s.assembly.Hooks.Prompt, s.assembly.Hooks.Stop
 	r, err := repl.New(opts)
 	if err != nil {
@@ -145,8 +137,7 @@ func runInteractive(ctx, startCtx context.Context, started func(), root string, 
 	return r.Run(ctx)
 }
 
-// extensionCommand is /extension: it lists the extensions, or switches
-// one for the rest of the session and gives the session a new agent.
+// extensionCommand is /extension: it lists extensions or switches one.
 type extensionCommand struct {
 	session *session
 	front   frontend
@@ -161,9 +152,7 @@ func (c *extensionCommand) Definition() command.Definition {
 	return def
 }
 
-// registry returns the session's own commands, those of every extension
-// that is on, and the file and server ones it does not leave out. It is
-// built fresh each time: a command cannot be taken out of a registry.
+// registry returns a fresh registry of the session's commands.
 func (c *extensionCommand) registry() (*command.Registry, error) {
 	reg := command.NewRegistry()
 	s := c.session
@@ -182,8 +171,7 @@ func (c *extensionCommand) registry() (*command.Registry, error) {
 	return reg, nil
 }
 
-// outputStyle is /output-style: it lists the output styles the plugins
-// offer, or has the session answer in one from the next message.
+// outputStyle is /output-style: lists plugin styles or sets one.
 func (c *extensionCommand) outputStyle(sess command.Session, args string) error {
 	s := c.session
 	name := strings.TrimSpace(args)
@@ -210,7 +198,7 @@ func (c *extensionCommand) outputStyle(sess command.Session, args string) error 
 	if err := s.assembly.SetOutputStyle(name); err != nil {
 		return err
 	}
-	// The system prompt changed: the session needs an agent on the new one.
+	// The agent is rebuilt on the new system prompt.
 	if err := c.rebuild(); err != nil {
 		return err
 	}
@@ -227,8 +215,7 @@ func (c *extensionCommand) outputStyle(sess command.Session, args string) error 
 	return nil
 }
 
-// note prints the problems the session has not shown yet: the registry
-// is rebuilt on every switch, and a file's clash would repeat each time.
+// note prints problems the session has not shown yet.
 func (c *extensionCommand) note(problems []error) {
 	if c.noted == nil {
 		c.noted = map[string]bool{}
@@ -276,11 +263,9 @@ func (c *extensionCommand) Handle(ctx context.Context, sess command.Session, arg
 		return err
 	}
 	printWarnings(s.assembly.Warnings[seen:], s.root)
-	// Changed can be another extension: a default that failed before can
-	// start now, even when the one asked for does not.
+	// changed may reflect an extension other than name.
 	if changed {
-		// Checked before anything else changes: a command that clashes with
-		// one the session has must undo the switch, not half apply it.
+		// A command clash undoes the switch.
 		reg, err := c.registry()
 		if err != nil {
 			if _, undoErr := s.assembly.Switch(ctx, s.switches); undoErr != nil {
@@ -305,9 +290,7 @@ func (c *extensionCommand) Handle(ctx context.Context, sess command.Session, arg
 	return nil
 }
 
-// replaceAgent gives the session an agent built from the blocks as they
-// are now, and the commands in reg; the conversation carries over. The
-// old agent still holds the tools as they were.
+// replaceAgent swaps in a new agent, keeping the conversation.
 func (c *extensionCommand) replaceAgent(reg *command.Registry) error {
 	s := c.session
 	agent, err := s.assembly.Agent(s.provider)
@@ -315,7 +298,7 @@ func (c *extensionCommand) replaceAgent(reg *command.Registry) error {
 		err = c.front.Swap(agent, s.assembly.SystemPrompt)
 	}
 	if err != nil {
-		// No agent matches the blocks any more; the session cannot go on.
+		// Without a usable agent the session ends.
 		c.front.Quit()
 		if agent != nil {
 			agent.Close()
@@ -328,8 +311,7 @@ func (c *extensionCommand) replaceAgent(reg *command.Registry) error {
 	return nil
 }
 
-// rebuild gives the session an agent on the assembly as it now is, after
-// its tools, commands or prompt changed.
+// rebuild replaces the session's agent from the current assembly.
 func (c *extensionCommand) rebuild() error {
 	reg, err := c.registry()
 	if err != nil {
@@ -338,8 +320,7 @@ func (c *extensionCommand) rebuild() error {
 	return c.replaceAgent(reg)
 }
 
-// serversChanged follows an MCP server whose tools or prompts changed.
-// It runs in the session's loop while the agent is not working.
+// serversChanged rebuilds the agent after an MCP server changes.
 func (c *extensionCommand) serversChanged() {
 	c.session.assembly.Refresh()
 	if err := c.rebuild(); err != nil {
@@ -362,7 +343,7 @@ func (c *extensionCommand) list() string {
 	for _, e := range c.session.assembly.Extensions() {
 		row(e.On, e.Name, e.Description)
 	}
-	// Plugins are the extensions installed on demand: one list for both.
+	// Installed plugins are listed with the extensions.
 	for _, p := range c.session.assembly.Installed() {
 		what := "plugin " + p.Version
 		if !p.Trusted {
@@ -376,8 +357,7 @@ func (c *extensionCommand) list() string {
 	return strings.Join(lines, "\n")
 }
 
-// switchPlugin switches an installed plugin, reporting whether name is
-// one: what it brings is there, or gone, from the next message on.
+// switchPlugin switches plugin name, reporting whether it is installed.
 func (c *extensionCommand) switchPlugin(ctx context.Context, sess command.Session, name, state string) (bool, error) {
 	s := c.session
 	seen := len(s.assembly.Warnings)
@@ -393,7 +373,7 @@ func (c *extensionCommand) switchPlugin(ctx context.Context, sess command.Sessio
 	return true, nil
 }
 
-// handler is a slash command that is one function on the session.
+// handler is a slash command running one session function.
 type handler struct {
 	def command.Definition
 	run func(sess command.Session, args string) error
@@ -415,8 +395,7 @@ func builtin(name, description string) command.Definition {
 	}
 }
 
-// approve is /approve: it shows the permission mode, or switches it
-// for the rest of the session.
+// approve is /approve: shows or switches the permission mode.
 func (s *session) approve(sess command.Session, args string) error {
 	gate := s.assembly.Permission
 	set := gate.SetMode
@@ -440,15 +419,14 @@ func (s *session) approve(sess command.Session, args string) error {
 	return nil
 }
 
-// model is /model: it shows the model in use, or switches to another
-// model of the same provider from the next request on.
+// model is /model: shows or switches the provider's model.
 func (s *session) model(sess command.Session, args string) error {
 	name := strings.TrimSpace(args)
 	if name == "" {
 		sess.Display("Model: " + s.resolved.DisplayModel())
 		return nil
 	}
-	// A copy: a model the provider cannot build must leave the session as it is.
+	// A failed build leaves the session's profile unchanged.
 	next := *s.resolved
 	next.Model = name
 	provider := next.NewProvider()
@@ -469,7 +447,7 @@ func (s *session) usage(sess command.Session, _ string) error {
 	return nil
 }
 
-// compact frees context: older tool output goes as a line from the next request.
+// compact frees context: older tool outputs become one line.
 func (s *session) compact(sess command.Session, _ string) error {
 	if !s.assembly.Compact() {
 		return errors.New("tool output trimming is off (" + envToolOutputCapDisabled + ")")
@@ -478,8 +456,7 @@ func (s *session) compact(sess command.Session, _ string) error {
 	return nil
 }
 
-// newProvider resolves the model profile for root and builds its
-// provider, or says which credentials are missing.
+// newProvider resolves root's model profile and builds its provider.
 func newProvider(root string) (*llmconfig.Resolved, llm.Provider, error) {
 	resolved, err := nib.ResolveProvider(root)
 	if err != nil {

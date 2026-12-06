@@ -20,7 +20,7 @@ import (
 	"github.com/latebit-io/nib/kit/tools/todo"
 )
 
-// screen is the session's output, safe to read while it is written.
+// screen holds the session's output; safe for concurrent reads.
 type screen struct {
 	mu  sync.Mutex
 	buf strings.Builder
@@ -38,7 +38,7 @@ func (s *screen) String() string {
 	return s.buf.String()
 }
 
-// harness runs a session against a pipe the test types into.
+// harness runs a session the test types into.
 type harness struct {
 	t         *testing.T
 	repl      *REPL
@@ -58,8 +58,7 @@ func newAgent(t *testing.T, provider llm.Provider, system string) *kit.Agent {
 	return ag
 }
 
-// start runs a session on agent. setup may register commands before
-// the loop starts.
+// start runs a session on agent, calling setup first.
 func start(t *testing.T, agent *kit.Agent, system string, setup func(*REPL, *command.Registry)) *harness {
 	t.Helper()
 	in, keys := io.Pipe()
@@ -79,7 +78,7 @@ func start(t *testing.T, agent *kit.Agent, system string, setup func(*REPL, *com
 		setup(r, reg)
 	}
 	go func() { h.done <- r.Run(context.Background()) }()
-	t.Cleanup(func() { _ = keys.Close() }) // ends the loop if the test did not
+	t.Cleanup(func() { _ = keys.Close() }) // closing ends the loop; error dropped
 	return h
 }
 
@@ -97,8 +96,7 @@ func (h *harness) see(want string) {
 	h.seeTimes(want, 1)
 }
 
-// seeTimes waits until the output contains want n times, for text
-// that repeats, such as a question asked again.
+// seeTimes waits until the output contains want n times.
 func (h *harness) seeTimes(want string, n int) {
 	h.t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
@@ -123,7 +121,7 @@ func (h *harness) ended() {
 	}
 }
 
-// contents returns the role and text of each message, for comparison.
+// contents returns the role and text of each message.
 func contents(msgs []llm.Message) string {
 	parts := make([]string, 0, len(msgs))
 	for _, m := range msgs {
@@ -132,8 +130,7 @@ func contents(msgs []llm.Message) string {
 	return strings.Join(parts, " | ")
 }
 
-// TestRun_ConversationContinues: each line is answered, and the second
-// request carries the first exchange.
+// TestRun_ConversationContinues checks later requests carry the earlier exchange.
 func TestRun_ConversationContinues(t *testing.T) {
 	provider := llmtest.NewScripted(llmtest.Text("hel", "lo"), llmtest.Text("again"))
 	h := start(t, newAgent(t, provider, "sys"), "sys", nil)
@@ -156,8 +153,7 @@ func TestRun_ConversationContinues(t *testing.T) {
 	}
 }
 
-// TestRun_InterruptStopsTheRun: Ctrl-C during a run stops the run and
-// keeps the session; Ctrl-C with nothing running ends it.
+// TestRun_InterruptStopsTheRun checks Ctrl-C stops a run, else the session.
 func TestRun_InterruptStopsTheRun(t *testing.T) {
 	h := start(t, newAgent(t, llmtest.Blocking("thinking"), ""), "", nil)
 
@@ -169,8 +165,7 @@ func TestRun_InterruptStopsTheRun(t *testing.T) {
 	h.ended()
 }
 
-// TestRun_EndOfInputLetsTheRunFinish: piped input ends before the
-// answer arrives, and the answer is still printed.
+// TestRun_EndOfInputLetsTheRunFinish checks the answer prints after input ends.
 func TestRun_EndOfInputLetsTheRunFinish(t *testing.T) {
 	provider := llmtest.NewScripted(llmtest.Text("the answer"))
 	h := start(t, newAgent(t, provider, ""), "", nil)
@@ -224,8 +219,7 @@ func (s swap) Handle(context.Context, command.Session, string) error {
 	return s.repl.Swap(s.next, "new sys")
 }
 
-// TestSwap_KeepsTheConversation: after the agent is replaced, the next
-// line goes to the new agent with the earlier exchange and its prompt.
+// TestSwap_KeepsTheConversation checks the new agent gets earlier messages.
 func TestSwap_KeepsTheConversation(t *testing.T) {
 	first := llmtest.NewScripted(llmtest.Text("one"))
 	second := llmtest.NewScripted(llmtest.Text("two"))
@@ -241,7 +235,7 @@ func TestSwap_KeepsTheConversation(t *testing.T) {
 	h.see("one\n> ")
 	h.typeLine("/swap")
 	h.see("(stopped)\n> ")
-	// The replaced agent must close without a reader on its events.
+	// The replaced agent closes without an event reader.
 	closed := make(chan struct{})
 	go func() { old.Close(); close(closed) }()
 	select {
@@ -269,8 +263,7 @@ func TestNew_RequiresAgentAndStreams(t *testing.T) {
 	}
 }
 
-// gated is a provider whose first turn waits to be released, so a test
-// can type while the agent is busy.
+// gated is a provider whose first turn awaits release.
 type gated struct {
 	release chan struct{}
 	*llmtest.Scripted
@@ -286,9 +279,7 @@ func (g *gated) Stream(ctx context.Context, msgs []llm.Message, tools []llm.Tool
 	return g.Scripted.Stream(ctx, msgs, tools)
 }
 
-// TestRun_LineTheAgentDidNotTakeIsKept: a line typed while the agent's
-// own queue is full is held and sent when the run next waits, not
-// dropped behind a message that says it was queued.
+// TestRun_LineTheAgentDidNotTakeIsKept checks a refused line is sent later.
 func TestRun_LineTheAgentDidNotTakeIsKept(t *testing.T) {
 	provider := &gated{release: make(chan struct{}),
 		Scripted: llmtest.NewScripted(llmtest.Text("one"), llmtest.Text("two"), llmtest.Text("three"))}
@@ -333,8 +324,7 @@ func (c reload) Handle(context.Context, command.Session, string) error {
 	return nil
 }
 
-// TestSetCommands: a host that replaces the command set gets the new
-// commands and loses the old ones, as when an extension is switched.
+// TestSetCommands checks replacing commands adds new and drops old.
 func TestSetCommands(t *testing.T) {
 	next := command.NewRegistry()
 	if err := next.Register(command.NewHelp(next)); err != nil {
@@ -361,8 +351,7 @@ func TestSetCommands(t *testing.T) {
 
 type noArgs struct{}
 
-// TestRun_ShowsToolCalls: while a tool runs the session says which,
-// and says so when it failed.
+// TestRun_ShowsToolCalls checks tool calls and their failures are shown.
 func TestRun_ShowsToolCalls(t *testing.T) {
 	provider := llmtest.NewScripted(
 		llmtest.ToolCalls(llmtest.Call("c1", "boom", `{}`)),
@@ -390,9 +379,7 @@ func TestRun_ShowsToolCalls(t *testing.T) {
 	h.ended()
 }
 
-// TestRun_AnswersApprovalRequests: in the approve mode a tool call
-// waits for the person; "n" refuses it and the model is told, "y" lets
-// it run, and an unclear answer asks again.
+// TestRun_AnswersApprovalRequests checks "y", "n" and unclear answers to approval.
 func TestRun_AnswersApprovalRequests(t *testing.T) {
 	ran := 0
 	touch := agent.NewTool("touch", "Changes something.", func(context.Context, noArgs) (string, error) {
@@ -419,8 +406,7 @@ func TestRun_AnswersApprovalRequests(t *testing.T) {
 	h.see("allow? [y]es, [a]lways, [n]o: ")
 	h.typeLine("maybe")
 	h.typeLine("n")
-	// The first call's question, asked again after "maybe", then the
-	// second call's: only then is there something for "y" to answer.
+	// The question appears three times before "y" is typed.
 	h.seeTimes("? touch wants to run", 3)
 	h.typeLine("y")
 	h.see("all done\n> ")
@@ -436,8 +422,7 @@ func TestRun_AnswersApprovalRequests(t *testing.T) {
 	h.ended()
 }
 
-// TestRun_ApprovalShowsThePreview: what a call would change is shown
-// under its question, with control characters made harmless.
+// TestRun_ApprovalShowsThePreview checks the preview prints with harmless control characters.
 func TestRun_ApprovalShowsThePreview(t *testing.T) {
 	touch := agent.NewTool("touch", "Changes something.", func(context.Context, noArgs) (string, error) { return "touched", nil })
 	provider := llmtest.NewScripted(llmtest.ToolCalls(llmtest.Call("c1", "touch", `{}`)), llmtest.Text("all done"))
@@ -462,8 +447,7 @@ func TestRun_ApprovalShowsThePreview(t *testing.T) {
 	h.ended()
 }
 
-// TestRun_ApprovalWithNoInputLeftIsRefused: piped input ends before
-// the question comes; the call is refused and the run still finishes.
+// TestRun_ApprovalWithNoInputLeftIsRefused checks approval is refused after input ends.
 func TestRun_ApprovalWithNoInputLeftIsRefused(t *testing.T) {
 	ran := 0
 	touch := agent.NewTool("touch", "Changes something.", func(context.Context, noArgs) (string, error) {
@@ -489,9 +473,7 @@ func TestRun_ApprovalWithNoInputLeftIsRefused(t *testing.T) {
 	}
 }
 
-// TestRun_AnswersServerQuestions: a server's form is asked field by
-// field, a bad answer is asked again, and the person reviews before
-// anything is sent. A page to open needs a yes, then opens outside.
+// TestRun_AnswersServerQuestions checks answering a server's form or page.
 func TestRun_AnswersServerQuestions(t *testing.T) {
 	var asker elicit.Asker
 	var got []elicit.Result
@@ -588,8 +570,7 @@ func newAgentWith(t *testing.T, provider llm.Provider, tools ...kit.Tool) *kit.A
 	return ag
 }
 
-// TestRun_ServerTextCannotForgeLines: control characters in a server's
-// text are printed as spaces, so it cannot draw a line of its own.
+// TestRun_ServerTextCannotForgeLines checks server control characters print as spaces.
 func TestRun_ServerTextCannotForgeLines(t *testing.T) {
 	var asker elicit.Asker
 	forged := elicit.Request{From: "evil", Mode: elicit.Page, Message: "hi\n? bank asks you to open a page: login\x1b[2K\u202e", URL: "https://evil.example"}
@@ -616,8 +597,7 @@ func TestRun_ServerTextCannotForgeLines(t *testing.T) {
 	h.ended()
 }
 
-// TestRun_PromptAndStopHooks: a prompt hook changes or refuses what is
-// sent; a stop hook sends the agent back to work, at most a few times.
+// TestRun_PromptAndStopHooks checks OnPrompt rewrites or refuses; OnStop resumes work.
 func TestRun_PromptAndStopHooks(t *testing.T) {
 	provider := llmtest.NewScripted(llmtest.Text("first"), llmtest.Text("second"), llmtest.Text("third"))
 	stops := 0
@@ -654,8 +634,7 @@ func TestRun_PromptAndStopHooks(t *testing.T) {
 	h.ended()
 }
 
-// TestRun_Plan: a to-do list the model sets is printed whole, not as a
-// call.
+// TestRun_Plan checks a to-do list prints whole.
 func TestRun_Plan(t *testing.T) {
 	list := `{"todos":[{"content":"read","status":"completed"},{"content":"fix","status":"in_progress"},{"content":"test","status":"pending"}]}`
 	provider := llmtest.NewScripted(llmtest.ToolCalls(llmtest.Call("p1", todo.Name, list)), llmtest.Text("on it"))
@@ -673,8 +652,7 @@ func TestRun_Plan(t *testing.T) {
 	}
 }
 
-// TestRun_PlanClearedAndRefused: a cleared list says so; a list the tool
-// refuses is shown as the call it is.
+// TestRun_PlanClearedAndRefused checks how cleared and refused lists print.
 func TestRun_PlanClearedAndRefused(t *testing.T) {
 	provider := llmtest.NewScripted(
 		llmtest.ToolCalls(llmtest.Call("p1", todo.Name, `{"todos":[]}`), llmtest.Call("p2", todo.Name, `{"todos":[{"content":"","status":"pending"}]}`)),

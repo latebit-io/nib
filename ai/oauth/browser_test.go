@@ -16,7 +16,7 @@ func TestStartCallbackServer_BusyPortFailsWithoutFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	defer func() { _ = ln.Close() }() // test cleanup
+	defer func() { _ = ln.Close() }() // close error dropped
 	port := ln.Addr().(*net.TCPAddr).Port
 
 	cb, err := startCallbackServer("127.0.0.1", port, "state", "/auth/callback")
@@ -54,7 +54,7 @@ func TestCallbackServer_PageReflectsExchangeResult(t *testing.T) {
 					got <- page{err: err}
 					return
 				}
-				defer func() { _ = resp.Body.Close() }() // test cleanup
+				defer func() { _ = resp.Body.Close() }() // close error dropped
 				b, err := io.ReadAll(resp.Body)
 				got <- page{body: string(b), err: err}
 			}()
@@ -89,8 +89,7 @@ func TestCallbackServer_PageReflectsExchangeResult(t *testing.T) {
 	}
 }
 
-// A handler that delivered its code must not hold close for the full
-// shutdown timeout when the flow ends without exchanging it.
+// TestCallbackServer_CloseReleasesWaitingHandler checks close releases a handler awaiting an exchange.
 func TestCallbackServer_CloseReleasesWaitingHandler(t *testing.T) {
 	cb, err := startCallbackServer("127.0.0.1", 0, "st", "/auth/callback")
 	if err != nil {
@@ -103,7 +102,7 @@ func TestCallbackServer_CloseReleasesWaitingHandler(t *testing.T) {
 			body <- err.Error()
 			return
 		}
-		defer func() { _ = resp.Body.Close() }() // test cleanup
+		defer func() { _ = resp.Body.Close() }() // close error dropped
 		b, _ := io.ReadAll(resp.Body)            // empty body fails the assertion below
 		body <- string(b)
 	}()
@@ -141,8 +140,7 @@ func TestBrowserFlow_CanceledContextOpensNothing(t *testing.T) {
 	}
 }
 
-// With no browser, a flow that handed out its URL waits for the person to
-// open it by hand; one that did not has nobody to tell and fails.
+// TestBrowserFlow_NoBrowser checks the flow when no browser opens.
 func TestBrowserFlow_NoBrowser(t *testing.T) {
 	orig := openBrowser
 	t.Cleanup(func() { openBrowser = orig })
@@ -161,8 +159,7 @@ func TestBrowserFlow_NoBrowser(t *testing.T) {
 	}
 }
 
-// A stale tab's callback (wrong state) must be rejected without ending the
-// flow, so the real callback can still complete it.
+// TestCallbackServer_StateMismatchKeepsWaiting checks a wrong-state callback leaves the flow waiting.
 func TestCallbackServer_StateMismatchKeepsWaiting(t *testing.T) {
 	cb, err := startCallbackServer("127.0.0.1", 0, "st", "/auth/callback")
 	if err != nil {
@@ -175,7 +172,7 @@ func TestCallbackServer_StateMismatchKeepsWaiting(t *testing.T) {
 		t.Fatalf("GET stale callback: %v", err)
 	}
 	b, err := io.ReadAll(resp.Body)
-	_ = resp.Body.Close() // test cleanup
+	_ = resp.Body.Close() // close error dropped
 	if err != nil {
 		t.Fatalf("read: %v", err)
 	}
@@ -192,7 +189,7 @@ func TestCallbackServer_StateMismatchKeepsWaiting(t *testing.T) {
 
 	go func() {
 		if resp, err := http.Get(cb.redirectURI + "?state=st&code=real"); err == nil {
-			_ = resp.Body.Close() // test cleanup
+			_ = resp.Body.Close() // close error dropped
 		}
 	}()
 	select {
@@ -206,8 +203,7 @@ func TestCallbackServer_StateMismatchKeepsWaiting(t *testing.T) {
 	cb.resultCh <- nil // release the waiting handler
 }
 
-// A retried callback after the flow drained the first code (exchange in
-// progress) must be refused, not accepted as a second code.
+// TestCallbackServer_AcceptsOneCodePerFlow checks a retried callback is refused.
 func TestCallbackServer_AcceptsOneCodePerFlow(t *testing.T) {
 	cb, err := startCallbackServer("127.0.0.1", 0, "st", "/auth/callback")
 	if err != nil {
@@ -217,7 +213,7 @@ func TestCallbackServer_AcceptsOneCodePerFlow(t *testing.T) {
 
 	go func() {
 		if resp, err := http.Get(cb.redirectURI + "?state=st&code=first"); err == nil {
-			_ = resp.Body.Close() // test cleanup
+			_ = resp.Body.Close() // close error dropped
 		}
 	}()
 	select {
@@ -226,13 +222,13 @@ func TestCallbackServer_AcceptsOneCodePerFlow(t *testing.T) {
 		t.Fatal("first callback never delivered its code")
 	}
 
-	client := &http.Client{Timeout: 3 * time.Second} // an accepted retry would block on the exchange
+	client := &http.Client{Timeout: 3 * time.Second} // bounds a retry that blocks on the exchange
 	resp, err := client.Get(cb.redirectURI + "?state=st&code=retry")
 	if err != nil {
 		t.Fatalf("GET retry: %v (accepted as a second code?)", err)
 	}
 	b, err := io.ReadAll(resp.Body)
-	_ = resp.Body.Close() // test cleanup
+	_ = resp.Body.Close() // close error dropped
 	if err != nil {
 		t.Fatalf("read: %v", err)
 	}

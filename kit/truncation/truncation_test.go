@@ -23,9 +23,7 @@ func TestEscalated(t *testing.T) {
 	}
 }
 
-// TestHooks_RetriesThenGivesUp: two cut-off responses in a row are
-// retried, with the limit raised and each unfinished call answered; the
-// third ends the run with an error.
+// TestHooks_RetriesThenGivesUp checks two cut-offs are retried; the third errors.
 func TestHooks_RetriesThenGivesUp(t *testing.T) {
 	out := &limit{max: 4096}
 	onTruncated := Hooks(out).OnTruncated
@@ -47,8 +45,7 @@ func TestHooks_RetriesThenGivesUp(t *testing.T) {
 	}
 }
 
-// TestHooks_NoToolCallsAndNoLimit: with nothing to refuse, the model is
-// told to continue; having no output limit to raise is not a problem.
+// TestHooks_NoToolCallsAndNoLimit checks recovery without tool calls or a limit.
 func TestHooks_NoToolCallsAndNoLimit(t *testing.T) {
 	res, err := Hooks(nil).OnTruncated(context.Background(), kit.TruncationInput{Consecutive: 1})
 	if err != nil || !res.Retry || len(res.Messages) != 1 || res.Messages[0].Role != "user" {

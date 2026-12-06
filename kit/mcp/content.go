@@ -9,8 +9,7 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// renderResult turns a tool result's blocks into text and the images a
-// model can be shown. An image that cannot be shown stays a note.
+// renderResult turns a result's blocks into text and images.
 func renderResult(blocks []sdk.Content) (string, []llm.Image) {
 	var images []llm.Image
 	parts := make([]string, 0, len(blocks))
@@ -21,7 +20,7 @@ func renderResult(blocks []sdk.Content) (string, []llm.Image) {
 				err = picture.Fits(append(images[:len(images):len(images)], img))
 			}
 			if err != nil {
-				// Said to the model: it knows a picture is missing, and why.
+				// An unshown image becomes a note for the model.
 				parts = append(parts, fmt.Sprintf("[image, %s, %d bytes, not shown: %v]", b.MIMEType, len(b.Data), err))
 				continue
 			}
@@ -56,8 +55,7 @@ func renderBlock(block sdk.Content) string {
 	return ""
 }
 
-// renderResource renders a resource's contents: its text, or a line
-// naming binary data.
+// renderResource returns a resource's text or a binary-data note.
 func renderResource(r *sdk.ResourceContents) string {
 	if r.Text != "" || len(r.Blob) == 0 {
 		return r.Text

@@ -85,8 +85,7 @@ func TestWrite_ConcurrentWritersLeaveValidJSON(t *testing.T) {
 	}
 }
 
-// tempLeft lists the temporary files left in dir. The directory is read,
-// not globbed: its own name may hold pattern characters such as [.
+// tempLeft lists the temporary files left in dir.
 func tempLeft(t *testing.T, dir string) []string {
 	t.Helper()
 	entries, err := os.ReadDir(dir)

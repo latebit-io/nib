@@ -13,15 +13,13 @@ import (
 	"github.com/latebit-io/nib/ai/llm"
 )
 
-// ToolNamePrefix starts every MCP tool's name, followed by the server
-// and the server's own tool name, so no two servers can collide.
+// ToolNamePrefix starts every MCP tool's name.
 const ToolNamePrefix = "mcp__"
 
 // maxToolName is the longest tool name every provider accepts.
 const maxToolName = 64
 
-// maxResultBytes caps one tool reply. Above bash's cap: servers return
-// documents, not command output.
+// maxResultBytes caps one tool reply, in bytes.
 const maxResultBytes = 32 << 10
 
 // maxArgBytes caps the argument payload of one call.
@@ -41,9 +39,7 @@ type tool struct {
 	readOnly bool
 }
 
-// ReadOnlyTool is a server's tool, which can say whether the server
-// declares it read-only. That is the server's word: a host acts on it
-// only for a server the person chose to run.
+// ReadOnlyTool is a server tool reporting its read-only declaration.
 type ReadOnlyTool interface {
 	agent.Tool
 	// ReadOnly reports the server's readOnlyHint for the tool.
@@ -53,13 +49,12 @@ type ReadOnlyTool interface {
 // ReadOnly implements [ReadOnlyTool].
 func (t *tool) ReadOnly() bool { return t.readOnly }
 
-// ToolName returns the name the model sees for a server's tool.
-// Characters a provider would reject are replaced.
+// ToolName returns the model-facing name of a server's tool.
 func ToolName(server, name string) string {
 	return ToolNamePrefix + sanitize(server) + "__" + sanitize(name)
 }
 
-// sanitize keeps the characters every provider allows in a tool name.
+// sanitize replaces characters a provider rejects with underscores.
 func sanitize(s string) string {
 	return strings.Map(func(r rune) rune {
 		switch {
@@ -70,8 +65,7 @@ func sanitize(s string) string {
 	}, s)
 }
 
-// newTool adapts info, a tool of the named server. It fails when the
-// resulting name is longer than providers accept.
+// newTool adapts a server's tool; overlong names fail.
 func newTool(client caller, server string, info ToolInfo) (agent.Tool, error) {
 	name := ToolName(server, info.Name)
 	if len(name) > maxToolName {
@@ -87,9 +81,7 @@ func newTool(client caller, server string, info ToolInfo) (agent.Tool, error) {
 	}}, nil
 }
 
-// parameters converts a server's input schema. One the typed form
-// cannot hold becomes an open object: the tool stays callable and the
-// server validates the arguments itself.
+// parameters converts input schemas; unrepresentable ones become open objects.
 func parameters(name string, schema json.RawMessage) llm.FunctionParams {
 	open := llm.FunctionParams{Type: "object"}
 	if len(schema) == 0 {
@@ -108,9 +100,7 @@ func parameters(name string, schema json.RawMessage) llm.FunctionParams {
 	return params
 }
 
-// representable reports whether p and everything under it decoded
-// with a type. A keyword the typed form lacks (anyOf, $ref) leaves the
-// type empty, and a provider rejects the whole request over that.
+// representable reports whether p and its descendants have types.
 func representable(p llm.FunctionParam) bool {
 	if p.Type == "" || (p.Type == "array" && p.Items == nil) {
 		return false
@@ -126,8 +116,7 @@ func representable(p llm.FunctionParam) bool {
 	return true
 }
 
-// decodeArgs decodes a call's arguments object. Numbers keep their
-// digits: as float64 an identifier above 2^53 would change value.
+// decodeArgs decodes a call's arguments object, keeping numbers' digits.
 func decodeArgs(raw string) (map[string]any, error) {
 	args := map[string]any{}
 	if strings.TrimSpace(raw) == "" {
@@ -150,8 +139,7 @@ func decodeArgs(raw string) (map[string]any, error) {
 // Definition returns the tool's schema for the model.
 func (t *tool) Definition() llm.ToolDef { return t.def }
 
-// Execute forwards the call to the server. A failure the server reports
-// comes back as an error result the model can react to.
+// Execute forwards the call; server failures become error results.
 func (t *tool) Execute(ctx context.Context, call llm.ToolCall) agent.ToolResult {
 	raw := call.Function.Arguments
 	if len(raw) > maxArgBytes {
@@ -175,8 +163,7 @@ func (t *tool) Execute(ctx context.Context, call llm.ToolCall) agent.ToolResult 
 // capText cuts a reply to [maxResultBytes].
 func capText(text string) string { return truncate(text, maxResultBytes, "\n[... output truncated]") }
 
-// truncate cuts text to n bytes and marks the cut. It cuts on a rune
-// boundary: a split rune would garble the tail.
+// truncate cuts text to n bytes, rune-aligned, appending mark.
 func truncate(text string, n int, mark string) string {
 	if len(text) <= n {
 		return text

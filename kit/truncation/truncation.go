@@ -1,6 +1,4 @@
-// Package truncation recovers when a provider cuts a response off at
-// its output limit: the unfinished tool calls are refused, the limit is
-// raised where the provider allows it, and the turn is tried again.
+// Package truncation recovers from provider output-limit cut-offs.
 package truncation
 
 import (
@@ -13,9 +11,9 @@ import (
 )
 
 const (
-	// maxRetries is how many cut-off responses in a row are retried.
+	// maxRetries is the cut-off responses retried in a row.
 	maxRetries = 2
-	// firstEscalation is the output limit a first retry asks for at least.
+	// firstEscalation is a first retry's minimum output limit.
 	firstEscalation = 32768
 	// ceiling is the highest output limit a retry asks for.
 	ceiling = 65536
@@ -26,8 +24,7 @@ const (
 	nudge   = "Your last response was cut off at the output limit. Continue from where it stopped."
 )
 
-// Hooks returns the recovery hook. limit, when not nil, is the output
-// limit to raise before a retry, usually the provider itself.
+// Hooks returns the recovery hook.
 func Hooks(limit llm.OutputCapEscalator) kit.Hooks {
 	return kit.Hooks{
 		OnTruncated: func(_ context.Context, in kit.TruncationInput) (kit.TruncationResult, error) {
@@ -41,8 +38,7 @@ func Hooks(limit llm.OutputCapEscalator) kit.Hooks {
 				limit.SetMaxTokens(raised)
 			}
 			slog.Info("truncation: retrying a cut-off response", "attempt", in.Consecutive, "output_limit", raised)
-			// The calls are never run: their arguments may be half written.
-			// Each still needs a reply, or the transcript is invalid.
+			// Every cut-off call gets a refusal reply, never run.
 			msgs := make([]llm.Message, 0, len(in.ToolCalls))
 			for _, c := range in.ToolCalls {
 				msgs = append(msgs, llm.Message{Role: "tool", ToolCallID: c.ID, Content: refused})
@@ -55,9 +51,7 @@ func Hooks(limit llm.OutputCapEscalator) kit.Hooks {
 	}
 }
 
-// escalated returns the output limit to try after one of cur was hit:
-// double, at least the first step, at most the ceiling. A limit already
-// above the ceiling is kept: recovery must never give the model less room.
+// escalated returns the output limit to try after cur.
 func escalated(cur int) int {
 	if cur >= ceiling {
 		return cur

@@ -12,7 +12,7 @@ import (
 	"github.com/latebit-io/nib/kit/tools/bash"
 )
 
-// shell is a bash tool that records the calls it gets.
+// shell is a bash tool recording its calls.
 type shell struct {
 	calls  []llm.ToolCall
 	result agent.ToolResult
@@ -27,7 +27,7 @@ func (s *shell) Execute(_ context.Context, call llm.ToolCall) agent.ToolResult {
 	return s.result
 }
 
-// directed is a tool with a shell of its own, as a skill has.
+// directed is a tool with its own shell.
 type directed struct{ runner dyncontext.Runner }
 
 func (d directed) Definition() llm.ToolDef {
@@ -50,8 +50,7 @@ func bound(t *testing.T, tools []kit.Tool, hooks kit.Hooks) dyncontext.Runner {
 	return nil
 }
 
-// TestBind: a directive is a bash call the hooks see first and may
-// refuse, and whose result they may change.
+// TestBind checks hooks can refuse or alter a directive.
 func TestBind(t *testing.T) {
 	ctx := context.Background()
 	sh := &shell{result: agent.ToolResult{Content: "hi\n"}}

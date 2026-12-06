@@ -1,5 +1,4 @@
-// Package atomicfile replaces a file's content in one step, so a crash
-// leaves either the old file or the new one, never half of either.
+// Package atomicfile replaces a file's content in one step.
 package atomicfile
 
 import (
@@ -8,8 +7,7 @@ import (
 	"path/filepath"
 )
 
-// Write puts data at path, creating its directory with dirPerm. The
-// data is written beside the target, synced, then renamed over it.
+// Write puts data at path, creating its directory with dirPerm.
 func Write(path string, data []byte, dirPerm, filePerm os.FileMode) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, dirPerm); err != nil {
@@ -19,15 +17,14 @@ func Write(path string, data []byte, dirPerm, filePerm os.FileMode) error {
 	if err != nil {
 		return err
 	}
-	defer func() { _ = os.Remove(tmp.Name()) }() // gone already after a successful rename
+	defer func() { _ = os.Remove(tmp.Name()) }() // remove error dropped
 	if err := write(tmp, data, filePerm); err != nil {
 		return err
 	}
 	return os.Rename(tmp.Name(), path)
 }
 
-// write fills and closes tmp. The sync matters: without it a crash
-// after the rename can leave an empty file under the final name.
+// write fills tmp, sets perm, syncs and closes it.
 func write(tmp *os.File, data []byte, perm os.FileMode) error {
 	_, err := tmp.Write(data)
 	if err == nil {

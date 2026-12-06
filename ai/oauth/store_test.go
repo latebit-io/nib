@@ -105,7 +105,7 @@ func TestStoreMissingFile(t *testing.T) {
 		t.Fatalf("NewStore should not error for missing file: %v", err)
 	}
 
-	// Should work — creates dirs on first write.
+	// Put creates the directories on first write.
 	tok := &Token{AccessToken: "test"}
 	if err := store.Put(ProviderCopilot, tok); err != nil {
 		t.Fatalf("Put: %v", err)
@@ -147,8 +147,7 @@ func TestStorePutRejectsNilAndCopies(t *testing.T) {
 	}
 }
 
-// openStore opens a second Store on path, standing in for another process
-// with its own cache.
+// openStore opens a second Store on path.
 func openStore(t *testing.T, path string) *Store {
 	t.Helper()
 	s, err := NewStore(path)
@@ -169,7 +168,7 @@ func TestStoreDeleteIfSeesAnotherProcessRotation(t *testing.T) {
 		t.Fatalf("rotate: %v", err)
 	}
 
-	// b's refresh with r1 was rejected; its stale match must not delete r2.
+	// b's stale match on r1 must not delete r2.
 	if err := b.DeleteIf(ProviderOpenAI, func(cur Token) bool { return cur.RefreshToken == "r1" }); err != nil {
 		t.Fatalf("DeleteIf: %v", err)
 	}

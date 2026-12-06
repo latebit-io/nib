@@ -10,8 +10,7 @@ import (
 	"time"
 )
 
-// TestRunSuccess verifies a normal command completes with exit 0 and
-// output captured.
+// TestRunSuccess checks a normal command exits 0 with output.
 func TestRunSuccess(t *testing.T) {
 	t.Parallel()
 
@@ -46,9 +45,7 @@ func TestRunNonzeroExit(t *testing.T) {
 	}
 }
 
-// TestRunTimeout verifies the timeout fires and the process group is
-// killed. The sentinel uses `sleep 10` which would otherwise hang the
-// test.
+// TestRunTimeout checks a timeout kills the process group.
 func TestRunTimeout(t *testing.T) {
 	t.Parallel()
 
@@ -67,9 +64,7 @@ func TestRunTimeout(t *testing.T) {
 	}
 }
 
-// TestRunCancelled verifies parent-context cancellation reports
-// Cancelled (not TimedOut), letting callers distinguish "user pressed
-// Esc" from "command took too long."
+// TestRunCancelled checks parent-context cancellation reports Cancelled, not TimedOut.
 func TestRunCancelled(t *testing.T) {
 	t.Parallel()
 
@@ -112,14 +107,12 @@ func TestHeadTailNoTruncation(t *testing.T) {
 	}
 }
 
-// TestHeadTailTruncation verifies the collapse marker appears when
-// total output exceeds HeadCap + TailCap. The first HeadCap bytes and
-// the last TailCap bytes are preserved.
+// TestHeadTailTruncation checks truncation keeps head, marker and tail.
 func TestHeadTailTruncation(t *testing.T) {
 	t.Parallel()
 
 	w := NewHeadTailWriter(10, 10)
-	// 30 bytes of distinct content so we can verify head and tail.
+	// 30 bytes: distinct head, middle and tail.
 	head := "AAAAAAAAAA" // 10 A's
 	mid := "BBBBBBBBBB"  // 10 B's (will be discarded)
 	tail := "CCCCCCCCCC" // 10 C's
@@ -140,11 +133,7 @@ func TestHeadTailTruncation(t *testing.T) {
 	}
 }
 
-// TestRunParentDeadlineSurfacesAsCancelled verifies that when the
-// parent context expires (deadline shorter than Request.Timeout),
-// the result reports Cancelled rather than TimedOut. Without the
-// child-first-check fix, the inherited DeadlineExceeded on cmdCtx
-// would be mis-attributed to Request.Timeout firing.
+// TestRunParentDeadlineSurfacesAsCancelled checks a parent deadline reports Cancelled, not TimedOut.
 func TestRunParentDeadlineSurfacesAsCancelled(t *testing.T) {
 	t.Parallel()
 
@@ -167,23 +156,11 @@ func TestRunParentDeadlineSurfacesAsCancelled(t *testing.T) {
 	}
 }
 
-// TestRunWaitDelayBackgroundedChildSucceeds verifies the
-// exec.ErrWaitDelay path is treated as success rather than a
-// StartErr. The shell command exits cleanly while a backgrounded
-// `sleep` still holds the stdout pipe — exec.Run surfaces this as
-// ErrWaitDelay after WaitDelay (1s by default in proc) expires, but
-// the parent process succeeded so ExitCode must be 0.
-//
-// Without the explicit ErrWaitDelay branch in Run, this test would
-// fail because the error would land in StartErr ("proc: …
-// ErrWaitDelay"), mislabeling a clean exit as a fork failure.
+// TestRunWaitDelayBackgroundedChildSucceeds checks a clean exit with ErrWaitDelay succeeds.
 func TestRunWaitDelayBackgroundedChildSucceeds(t *testing.T) {
 	t.Parallel()
 
-	// `( sleep 5 & ) 2>/dev/null` backgrounds sleep with no output;
-	// `printf done` forces final stdout that the parent uses cleanly.
-	// The parent exits 0 immediately; the daemonised sleep keeps a
-	// pipe open until WaitDelay (1s) forces close → ErrWaitDelay.
+	// The shell exits; a backgrounded sleep holds the pipe.
 	res := Run(context.Background(), Request{
 		Shell:   "( sleep 5 ) & printf done",
 		Timeout: 10 * time.Second,
@@ -199,25 +176,14 @@ func TestRunWaitDelayBackgroundedChildSucceeds(t *testing.T) {
 	}
 }
 
-// TestRunWaitDelayReapsDescendants verifies that a backgrounded
-// pipe-holding child is killed via the process group on the
-// ErrWaitDelay path. Without explicit reaping, the descendant
-// survives Run's return and pollutes subsequent invocations
-// (stealing ports, mutating shared state). The test uses a
-// sentinel-touch trick: the backgrounded process tries to write a
-// file 2 seconds after fork. If the file exists when we look, the
-// process survived and the regression has returned.
+// TestRunWaitDelayReapsDescendants checks ErrWaitDelay kills a backgrounded pipe-holding child.
 func TestRunWaitDelayReapsDescendants(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
 	sentinel := filepath.Join(dir, "lingered.txt")
 
-	// `( sleep 2; touch SENTINEL )` is the descendant. `printf done`
-	// makes the parent shell exit cleanly. WaitDelay (1s) fires
-	// because the descendant still holds the pipe → ErrWaitDelay
-	// path → must reap.
-	// Dir + relative name keeps the temp path out of the shell string.
+	// The descendant touches lingered.txt after 2s unless reaped.
 	res := Run(context.Background(), Request{
 		Shell:   "( sleep 2; touch lingered.txt ) & printf done",
 		Dir:     dir,
@@ -227,8 +193,7 @@ func TestRunWaitDelayReapsDescendants(t *testing.T) {
 		t.Fatalf("StartErr = %v", res.StartErr)
 	}
 
-	// Wait long enough for the would-be sleep to elapse + filesystem
-	// flush. If reaping worked, the touch never fires.
+	// Waits out the descendant's sleep before checking the sentinel.
 	time.Sleep(3 * time.Second)
 	if _, err := os.Stat(sentinel); err == nil {
 		t.Errorf("sentinel %q exists — backgrounded descendant survived ErrWaitDelay reaping", sentinel)
@@ -237,11 +202,7 @@ func TestRunWaitDelayReapsDescendants(t *testing.T) {
 	}
 }
 
-// TestNewHeadTailWriterDefaultsZeroAndNegative verifies the constructor
-// substitutes DefaultHead / DefaultTail when given zero or negative
-// caps. Without this, tailCap=0 would make Write spin forever (chunk
-// size stays zero in the ring-buffer copy) and negative values would
-// panic in make([]byte, …).
+// TestNewHeadTailWriterDefaultsZeroAndNegative checks zero or negative caps become the defaults.
 func TestNewHeadTailWriterDefaultsZeroAndNegative(t *testing.T) {
 	t.Parallel()
 
@@ -258,8 +219,7 @@ func TestNewHeadTailWriterDefaultsZeroAndNegative(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			w := NewHeadTailWriter(tc.headCap, tc.tailCap)
-			// Write some bytes — must not panic, must not spin forever,
-			// must produce a non-empty output via String().
+			// Write must return promptly and String() must be non-empty.
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
@@ -279,16 +239,13 @@ func TestNewHeadTailWriterDefaultsZeroAndNegative(t *testing.T) {
 	}
 }
 
-// TestRunDefaultsHeadTailViaWriter verifies that a Request with zero
-// HeadCap/TailCap still produces useful output — the defaulting now
-// lives inside NewHeadTailWriter, not Run, so this confirms the
-// single-source-of-truth refactor preserves behaviour.
+// TestRunDefaultsHeadTailViaWriter checks zero HeadCap/TailCap still produces output.
 func TestRunDefaultsHeadTailViaWriter(t *testing.T) {
 	t.Parallel()
 
 	res := Run(context.Background(), Request{
 		Shell: "printf hello",
-		// HeadCap and TailCap left zero — should default to DefaultHead/DefaultTail.
+		// HeadCap and TailCap left zero default to DefaultHead/DefaultTail.
 	})
 	if res.StartErr != nil {
 		t.Fatalf("StartErr = %v", res.StartErr)
@@ -310,16 +267,14 @@ func TestRunDirRespected(t *testing.T) {
 	if res.StartErr != nil {
 		t.Fatalf("StartErr = %v", res.StartErr)
 	}
-	// On macOS /tmp is symlinked to /private/tmp; pwd may report the
-	// resolved path. Substring match keeps the test portable.
+	// Matches dir with or without the /private prefix.
 	if !strings.HasSuffix(strings.TrimSpace(res.Output), strings.TrimPrefix(dir, "/private")) &&
 		!strings.HasSuffix(strings.TrimSpace(res.Output), dir) {
 		t.Errorf("pwd = %q, expected suffix %q", res.Output, dir)
 	}
 }
 
-// TestExec_NoShell: arguments reach the program as they are, never
-// parsed by a shell.
+// TestExec_NoShell checks arguments reach the program unparsed.
 func TestExec_NoShell(t *testing.T) {
 	res := Exec(context.Background(), Command{Name: "echo", Args: []string{"a; echo b", "$HOME"}})
 	if res.StartErr != nil || res.ExitCode != 0 || res.Output != "a; echo b $HOME\n" {

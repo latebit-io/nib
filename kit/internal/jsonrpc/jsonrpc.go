@@ -1,6 +1,4 @@
-// Package jsonrpc is a JSON-RPC 2.0 connection over a pair of streams,
-// with requests going both ways: what the LSP client and the ACP server
-// share. The framing is the caller's choice.
+// Package jsonrpc is a two-way JSON-RPC 2.0 stream connection.
 package jsonrpc
 
 import (
@@ -19,8 +17,7 @@ import (
 const (
 	// outboxSize is how many messages may wait to be written.
 	outboxSize = 256
-	// MaxMessageSize bounds one message either way unless [Options] says
-	// otherwise: the other side's framing is not trusted with memory.
+	// MaxMessageSize bounds one message unless [Options] says otherwise.
 	MaxMessageSize = 10 << 20
 )
 
@@ -35,8 +32,7 @@ const (
 	CodeInternal       = -32603
 )
 
-// Error is an error response, either way. A handler that returns one
-// answers with it as it is; any other error answers [CodeInternal].
+// Error is an error response; a handler's is sent unchanged.
 type Error struct {
 	Code    int             `json:"code"`
 	Message string          `json:"message"`
@@ -46,7 +42,7 @@ type Error struct {
 // Error implements error.
 func (e *Error) Error() string { return fmt.Sprintf("error %d: %s", e.Code, e.Message) }
 
-// message is any JSON-RPC message; which fields are set says which kind.
+// message is any JSON-RPC message; its fields tell which.
 type message struct {
 	JSONRPC string          `json:"jsonrpc"`
 	ID      json.RawMessage `json:"id,omitempty"` // a number or a string; ours are numbers
@@ -68,17 +64,13 @@ type Options struct {
 	Name string
 	// Framing delimits messages: [Headers] or [Lines].
 	Framing Framing
-	// Block makes a send wait for room in a full write queue. Without
-	// it the send fails, so a caller holding a lock is never held up.
+	// Block makes sends wait for room; unset, they fail.
 	Block bool
-	// MaxMessageSize, when above zero, replaces the package's bound on
-	// one message, for a protocol that carries images.
+	// MaxMessageSize, when above zero, replaces the package's message bound.
 	MaxMessageSize int
 }
 
-// Conn is one connection. Writes are queued; a reader routes responses
-// to their callers and the other side's notifications and requests to
-// handlers.
+// Conn is one connection: queued writes, a routing reader.
 type Conn struct {
 	opts   Options
 	r      *bufio.Reader
@@ -92,11 +84,10 @@ type Conn struct {
 	flushed  chan struct{}  // the writer has stopped
 	handlers sync.WaitGroup // requests being answered
 	once     sync.Once
-	// admit is held for reading by a send. Close takes it to set stopped,
-	// so no message is queued behind the writer's last look.
+	// admit is read-held by a send; Close takes it.
 	admit   sync.RWMutex
 	stopped bool
-	// ctx ends with the connection: a handler still working can stop.
+	// ctx ends with the connection; handlers receive it.
 	ctx    context.Context
 	cancel context.CancelFunc
 
@@ -111,17 +102,13 @@ type Conn struct {
 // Handler answers one request. Its ctx ends with the connection.
 type Handler func(ctx context.Context, params json.RawMessage) (any, error)
 
-// After is a handler's result with something to do once the response
-// is queued: what the handler sends from Then reaches the other side
-// after its answer.
+// After is a handler's result; Then runs once queued.
 type After struct {
 	Result any
 	Then   func()
 }
 
-// New returns a connection that reads r and writes w once [Conn.Start]
-// is called; Close closes both. Set the handlers in between, so the
-// other side's first message finds them.
+// New returns an unstarted connection over r and w.
 func New(r io.ReadCloser, w io.WriteCloser, opts Options) *Conn {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Conn{
@@ -148,37 +135,30 @@ func (c *Conn) Start() {
 	go c.write()
 }
 
-// Stalled returns a connection whose other side never reads: up to room
-// messages queue, then a send fails; take removes the oldest. It is for
-// tests of what sits on a connection, and is not to be closed.
+// Stalled returns a test connection whose peer never reads.
 func Stalled(opts Options, room int) (c *Conn, take func()) {
 	c = &Conn{opts: opts, outbox: make(chan []byte, room), closed: make(chan struct{}), done: make(chan struct{}), pending: map[int]chan reply{}}
 	return c, func() { <-c.outbox }
 }
 
-// Done is closed once the reader has stopped: the other side is gone,
-// or Close was called.
+// Done is closed once the reader has stopped.
 func (c *Conn) Done() <-chan struct{} { return c.done }
 
-// OnNotification handles the other side's notifications for method.
-// They run on the reader, in the order they came: a slow one holds up
-// everything behind it.
+// OnNotification handles method's notifications on the reader, in order.
 func (c *Conn) OnNotification(method string, handle func(json.RawMessage)) {
 	c.mu.Lock()
 	c.notify[method] = handle
 	c.mu.Unlock()
 }
 
-// OnRequest answers the other side's requests for method, each on its
-// own goroutine. A method with no handler gets "method not found".
+// OnRequest answers method's requests, each on its own goroutine.
 func (c *Conn) OnRequest(method string, handle Handler) {
 	c.mu.Lock()
 	c.requests[method] = handle
 	c.mu.Unlock()
 }
 
-// Call sends a request and waits for its response, ctx or the end. ctx
-// also bounds the wait for room in a full write queue.
+// Call sends a request and waits for its response.
 func (c *Conn) Call(ctx context.Context, method string, params any) (json.RawMessage, error) {
 	p, err := c.begin(ctx, method, params)
 	if err != nil {
@@ -187,15 +167,14 @@ func (c *Conn) Call(ctx context.Context, method string, params any) (json.RawMes
 	return p.Wait(ctx)
 }
 
-// Pending is a request sent, its response not yet waited for.
+// Pending is a sent request not yet waited for.
 type Pending struct {
 	c  *Conn
 	id int
 	ch chan reply
 }
 
-// Begin queues a request: what is queued after it reaches the other
-// side after it. With Block it waits for room; [Conn.Call] bounds that.
+// Begin queues a request; later sends arrive after it.
 func (c *Conn) Begin(method string, params any) (Pending, error) {
 	return c.begin(context.Background(), method, params)
 }
@@ -218,7 +197,7 @@ func (c *Conn) begin(ctx context.Context, method string, params any) (Pending, e
 	return Pending{c: c, id: id, ch: ch}, nil
 }
 
-// Wait waits for the response to a call Begin queued, ctx or the end.
+// Wait waits for the response, ctx or the end.
 func (p Pending) Wait(ctx context.Context) (json.RawMessage, error) {
 	c, id, ch := p.c, p.id, p.ch
 	select {
@@ -231,7 +210,7 @@ func (p Pending) Wait(ctx context.Context) (json.RawMessage, error) {
 		c.forget(id)
 		return nil, ctx.Err()
 	case <-c.done:
-		// An answer that came just before the end is still the answer.
+		// An answer that arrived before the end is returned.
 		select {
 		case r, ok := <-ch:
 			if ok {
@@ -253,13 +232,10 @@ func (c *Conn) Notify(method string, params any) error {
 	return c.send(context.Background(), message{JSONRPC: "2.0", Method: method, Params: raw}, false)
 }
 
-// closeGrace bounds how long Close waits for handlers to answer, and
-// again for what is queued to be written.
+// closeGrace bounds Close's waits for handlers and queued writes.
 const closeGrace = time.Second
 
-// Close ends the connection. Handlers are told to stop and given a
-// moment to answer, and what is queued is written: a side that hangs up
-// after its last request still gets the answer. The write side closes first.
+// Close stops handlers, writes what is queued, then closes.
 func (c *Conn) Close() {
 	c.once.Do(func() {
 		c.cancel()
@@ -299,8 +275,7 @@ func wait(until func()) {
 // errClosed is [ErrClosed] under the connection's name.
 func (c *Conn) errClosed() error { return fmt.Errorf("%s: %w", c.opts.Name, ErrClosed) }
 
-// encodeParams marshals params, or nothing for nil: JSON-RPC wants
-// absent params left out, not null.
+// encodeParams marshals params, or nothing for nil.
 func (c *Conn) encodeParams(params any) (json.RawMessage, error) {
 	if params == nil {
 		return nil, nil
@@ -323,9 +298,7 @@ func (c *Conn) maxSize() int {
 // errTooLarge is a message over [MaxMessageSize].
 var errTooLarge = errors.New("message over the size cap")
 
-// send queues one message, framed. A reply still goes out after the
-// reader has stopped: the other side may have closed only its output.
-// Anything else is refused then, as nothing can answer or act on it.
+// send queues a message; non-replies fail once reading stops.
 func (c *Conn) send(ctx context.Context, m message, reply bool) error {
 	body, err := json.Marshal(m)
 	if err != nil {
@@ -335,7 +308,7 @@ func (c *Conn) send(ctx context.Context, m message, reply bool) error {
 		return fmt.Errorf("%s: %w: %d bytes, the cap is %d", c.opts.Name, errTooLarge, len(body), c.maxSize())
 	}
 	framed := c.opts.Framing.frame(body)
-	// A call whose context has ended sends nothing; a reply still goes.
+	// An ended context stops a call, not a reply.
 	if err := ctx.Err(); err != nil && !reply {
 		return err
 	}
@@ -374,7 +347,7 @@ func (c *Conn) send(ctx context.Context, m message, reply bool) error {
 }
 
 func (c *Conn) write() {
-	// Closed before Close is called from here: it waits for this.
+	// Close waits for flushed, closed when the writer returns.
 	defer close(c.flushed)
 	for {
 		select {
@@ -384,8 +357,7 @@ func (c *Conn) write() {
 				case <-c.closed: // expected while closing
 				default:
 					slog.Debug(c.opts.Name+": write", "err", err)
-					// A side that takes no input cannot answer: end it all,
-					// so no call waits for a reply that will not come.
+					// A failed write closes the whole connection.
 					go c.Close()
 				}
 				return
@@ -456,7 +428,7 @@ func (c *Conn) read() {
 // deliver hands a response to its caller.
 func (c *Conn) deliver(m message) {
 	id, err := strconv.Atoi(string(m.ID))
-	if err != nil { // not one of ours (a null id, say): no call of ours is dropped for it
+	if err != nil { // not one of ours, such as a null id
 		slog.Debug(c.opts.Name+": a response nobody waits for", "id", string(m.ID))
 		return
 	}
@@ -478,7 +450,7 @@ func (c *Conn) deliver(m message) {
 	}
 }
 
-// answer replies to one request, with its id as it came.
+// answer replies to one request under its own id.
 func (c *Conn) answer(id json.RawMessage, method string, params json.RawMessage) {
 	defer c.handlers.Done()
 	c.mu.Lock()
@@ -500,10 +472,10 @@ func (c *Conn) answer(id json.RawMessage, method string, params json.RawMessage)
 			out.Error, then = asError(err), nil
 		}
 	}
-	// Not c.ctx: an answer is still sent while the connection closes.
+	// An answer is still sent while the connection closes.
 	err := c.send(context.Background(), out, true)
 	if errors.Is(err, errTooLarge) {
-		// The other side still waits under this id: it is told why.
+		// An oversized result is answered as an error.
 		out.Result, out.Error, then = nil, &Error{Code: CodeInternal, Message: "the result is over the message size cap"}, nil
 		err = c.send(context.Background(), out, true)
 	}
@@ -531,7 +503,7 @@ func (c *Conn) forget(id int) {
 	c.mu.Unlock()
 }
 
-// drain ends every waiting call: the other side is gone.
+// drain ends every waiting call.
 func (c *Conn) drain() {
 	c.mu.Lock()
 	defer c.mu.Unlock()

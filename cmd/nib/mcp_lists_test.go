@@ -7,8 +7,7 @@ import (
 	"github.com/latebit-io/nib/kit/mcp"
 )
 
-// TestMCPAddRemove: the command lines a plugin written for Claude Code
-// gives keep a server and take it out again.
+// TestMCPAddRemove checks command lines adding and removing a server.
 func TestMCPAddRemove(t *testing.T) {
 	isolate(t)
 	root := t.TempDir()

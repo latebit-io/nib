@@ -13,8 +13,7 @@ import (
 	"github.com/latebit-io/nib/ai/llmtest"
 )
 
-// TestSend_SlowConsumerLosesNoControlEvent: with no buffer and a reader
-// that lags, every control event must still arrive, in order.
+// TestSend_SlowConsumerLosesNoControlEvent checks every control event reaches a slow reader.
 func TestSend_SlowConsumerLosesNoControlEvent(t *testing.T) {
 	t.Parallel()
 
@@ -62,8 +61,7 @@ func TestSend_SlowConsumerLosesNoControlEvent(t *testing.T) {
 	}
 }
 
-// TestSend_ClosedAgentAndAgentEnd runs under a fake clock. Without Close
-// AgentEnd waits for its reader; after Close the reader has endGrace left.
+// TestSend_ClosedAgentAndAgentEnd checks a closed agent's AgentEnd waits endGrace.
 func TestSend_ClosedAgentAndAgentEnd(t *testing.T) {
 	t.Parallel()
 

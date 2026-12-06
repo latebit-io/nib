@@ -9,8 +9,7 @@ import (
 	"github.com/latebit-io/nib/ai/oauth"
 )
 
-// isolateConfig keeps the person's llm.json, tokens, keys and key
-// variables out of a test.
+// isolateConfig hides the person's llm.json, tokens, keys and key variables.
 func isolateConfig(t *testing.T) {
 	t.Helper()
 	isolateHome(t)
@@ -19,8 +18,7 @@ func isolateConfig(t *testing.T) {
 	}
 }
 
-// TestLogin_Refuses: only a profile that signs in with OAuth can log in;
-// nothing is started for the others.
+// TestLogin_Refuses checks only an OAuth profile can log in.
 func TestLogin_Refuses(t *testing.T) {
 	isolateConfig(t)
 	dir := t.TempDir()
@@ -33,15 +31,14 @@ func TestLogin_Refuses(t *testing.T) {
 			t.Errorf("Login(%s) = %v, want it to say %q", profile, err, want)
 		}
 	}
-	// A profile a session would refuse is refused before the sign-in.
+	// An invalid profile is refused before the sign-in.
 	t.Setenv("LLM_EFFORT", "hihg")
 	if err := Login(context.Background(), dir, "chatgpt", LoginOptions{}); err == nil || !strings.Contains(err.Error(), "unknown effort") {
 		t.Errorf("Login(chatgpt) with a bad effort = %v, want it refused", err)
 	}
 }
 
-// TestResolveProvider_SavedKey: a key saved for the active profile is
-// used when the environment has none.
+// TestResolveProvider_SavedKey checks the active profile's saved key is used.
 func TestResolveProvider_SavedKey(t *testing.T) {
 	isolateConfig(t)
 	write(t, llmconfig.GlobalConfigPath(), `{"active":"anthropic"}`)

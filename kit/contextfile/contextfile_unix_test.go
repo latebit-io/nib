@@ -8,8 +8,7 @@ import (
 	"testing"
 )
 
-// TestLoadChain_FIFOIsRefused: a pipe named AGENTS.md is reported
-// instead of holding the session up waiting for a writer.
+// TestLoadChain_FIFOIsRefused checks a pipe named AGENTS.md is reported.
 func TestLoadChain_FIFOIsRefused(t *testing.T) {
 	root := t.TempDir()
 	if err := syscall.Mkfifo(filepath.Join(root, "AGENTS.md"), 0o644); err != nil {

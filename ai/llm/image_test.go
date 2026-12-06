@@ -6,8 +6,7 @@ import (
 	"testing"
 )
 
-// imageTurn is a conversation with a picture from the person and one
-// from a tool: a prompt, a call, two results (one with a picture), text.
+// imageTurn is a conversation with user and tool pictures.
 func imageTurn() []Message {
 	png := Image{MediaType: "image/png", Data: []byte("PNG")}
 	jpg := Image{MediaType: "image/jpeg", Data: []byte("JPG")}
@@ -33,9 +32,7 @@ func body(t *testing.T, v any) string {
 	return string(data)
 }
 
-// TestImages_Anthropic: an image is a block in the user's message and
-// inside the tool result it came with; a message of images alone has no
-// empty text block.
+// TestImages_Anthropic checks image blocks in messages and tool results.
 func TestImages_Anthropic(t *testing.T) {
 	a := NewAnthropicAPI("https://x", "claude-sonnet-4-5", AnthropicKeyAuth("k"), false, "")
 	got := body(t, a.buildAnthropicRequest(imageTurn(), nil).Messages)
@@ -51,8 +48,7 @@ func TestImages_Anthropic(t *testing.T) {
 	}
 }
 
-// TestImages_ChatCompletions: an image is a part of a user message; a
-// tool message is text, and its images follow the tool messages.
+// TestImages_ChatCompletions checks tool images follow the tool messages.
 func TestImages_ChatCompletions(t *testing.T) {
 	got := body(t, chatMessages(hoistToolImages(imageTurn())))
 	for _, want := range []string{
@@ -71,8 +67,7 @@ func TestImages_ChatCompletions(t *testing.T) {
 	}
 }
 
-// TestImages_Responses: an image is an input_image part of a user
-// message; a function output is text, and its images follow.
+// TestImages_Responses checks tool images follow the function outputs.
 func TestImages_Responses(t *testing.T) {
 	_, items := messagesToResponsesInput(imageTurn())
 	got := body(t, items)
@@ -87,7 +82,7 @@ func TestImages_Responses(t *testing.T) {
 	}
 }
 
-// TestImages_Estimate: an image counts toward the size of a request.
+// TestImages_Estimate checks an image counts toward request size.
 func TestImages_Estimate(t *testing.T) {
 	without := estimateMessage(Message{Role: "user", Content: "hi"})
 	with := estimateMessage(Message{Role: "user", Content: "hi", Images: []Image{{}, {}}})
@@ -104,8 +99,7 @@ func TestToolImagesNote(t *testing.T) {
 	}
 }
 
-// TestImages_ChatImageOnlyToolResult: a tool result of pictures alone
-// still has the content a tool message must have.
+// TestImages_ChatImageOnlyToolResult checks a picture-only tool result has content.
 func TestImages_ChatImageOnlyToolResult(t *testing.T) {
 	msgs := []Message{
 		{Role: "assistant", ToolCalls: []ToolCall{{ID: "c1", Type: "function", Function: FunctionCall{Name: "shot", Arguments: "{}"}}}},

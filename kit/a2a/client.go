@@ -21,24 +21,19 @@ import (
 // connectTimeout bounds fetching one agent's card.
 const connectTimeout = 10 * time.Second
 
-// maxResponseBytes caps every response from a remote agent: the SDK
-// reads bodies whole, and a card or an answer is far smaller.
+// maxResponseBytes caps every response from a remote agent.
 const maxResponseBytes = 8 << 20
 
-// Session is the person's agents, connected for one nib session. Each
-// gets a tool; Close the session when done.
+// Session holds the person's agents connected for one session.
 type Session struct {
-	// Refused are the agents the config left out; Failed, those that
-	// could not be connected. Each carries its reason.
+	// Refused are config-rejected agents; Failed could not be connected.
 	Refused, Failed []Refusal
-	// Warnings are what the person should know about the agents, failed
-	// or not, such as headers sent to one over plain http.
+	// Warnings are notices for the person about the agents.
 	Warnings []error
 	agents   []*remote
 }
 
-// Connect fetches the card of every agent in cfg at once, each within
-// ten seconds. An agent that fails is recorded; the rest connect.
+// Connect fetches every agent's card in cfg at once.
 func Connect(ctx context.Context, cfg Config) *Session {
 	s := &Session{Refused: cfg.Refused}
 	results := make([]*remote, len(cfg.Agents))
@@ -53,7 +48,7 @@ func Connect(ctx context.Context, cfg Config) *Session {
 	}
 	wg.Wait()
 	for i, r := range results {
-		// An agent that failed may have had the headers already, with its card.
+		// Plain-http headers are warned about for failed agents too.
 		if a := cfg.Agents[i]; len(a.Headers) > 0 {
 			if w := httporigin.CleartextWarning(a.URL); w != nil {
 				s.Warnings = append(s.Warnings, fmt.Errorf("A2A agent %s: %w", a.Name, w))
@@ -68,7 +63,7 @@ func Connect(ctx context.Context, cfg Config) *Session {
 	return s
 }
 
-// Tools returns a tool per connected agent, in the order they were named.
+// Tools returns a tool per connected agent, in order.
 func (s *Session) Tools() []kit.Tool {
 	if s == nil {
 		return nil
@@ -95,8 +90,7 @@ func (s *Session) Close() error {
 	return errors.Join(errs...)
 }
 
-// Plugins returns the manifest rows: a tool per connected agent, and a
-// line for each agent that failed or was refused.
+// Plugins returns the manifest rows for s's agents.
 func Plugins(s *Session) []kit.Plugin {
 	if s == nil {
 		return nil
@@ -116,13 +110,12 @@ func Plugins(s *Session) []kit.Plugin {
 	return out
 }
 
-// agentEntry is the manifest line for an agent that offers no tool.
+// agentEntry is the manifest line of a tool-less agent.
 func agentEntry(a Agent, status string) kit.Plugin {
 	return kit.Plugin{Kind: kit.KindTool, Name: ToolNamePrefix + a.Name, Description: status, Source: "a2a:" + a.Source}
 }
 
-// connect fetches a's card and opens a client on an interface on a's own
-// origin, which alone gets the headers.
+// connect fetches a's card and opens a same-origin client.
 func connect(ctx context.Context, a Agent) (*remote, error) {
 	if _, err := httporigin.Page(a.URL); err != nil {
 		return nil, err
@@ -148,7 +141,7 @@ func connect(ctx context.Context, a Agent) (*remote, error) {
 	return newRemote(a, card, c), nil
 }
 
-// confined sends requests to one origin only and caps each response.
+// confined confines requests to one origin and caps responses.
 type confined struct {
 	origin string
 	base   http.RoundTripper // nil is http.DefaultTransport
@@ -171,7 +164,7 @@ func (t *confined) RoundTrip(req *http.Request) (*http.Response, error) {
 	return resp, nil
 }
 
-// capped fails a read past its limit instead of buffering without end.
+// capped fails a read past its limit.
 type capped struct {
 	io.ReadCloser
 	left int64

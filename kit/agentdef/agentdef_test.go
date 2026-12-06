@@ -105,8 +105,7 @@ func TestParse_Rejects(t *testing.T) {
 
 func TestParse_PermissionsFailClosed(t *testing.T) {
 	t.Parallel()
-	// A Definition built with a malformed deny must deny-all (defense in
-	// depth — Parse already rejects, but Permissions is also safe).
+	// A Definition with a malformed deny permits nothing.
 	d := Definition{AllowedTools: []string{"Bash(*)"}, DisallowedTools: []string{"Bash(rm *"}}
 	if d.Permissions().Allows("Bash", "rm -rf /") {
 		t.Errorf("malformed deny must fail closed")

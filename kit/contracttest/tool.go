@@ -9,30 +9,7 @@ import (
 	"github.com/latebit-io/nib/kit"
 )
 
-// Tool runs the [kit.Tool] contract suite against tools returned by
-// ctor.
-//
-// Contract preconditions on the ctor'd tool:
-//
-//   - Definition() returns a stable, well-formed schema with a non-empty
-//     Function.Name and Type="function".
-//   - Execute() handles malformed argument JSON by returning a
-//     [kit.ToolResult] with IsError=true rather than panicking.
-//   - Execute() is safe to call concurrently from multiple goroutines.
-//
-// Subtests verify the invariants above. The fixture does NOT verify
-// tool-specific success paths — those depend on the tool's args and
-// backing resources, and belong in the tool's own test file. The
-// contract suite enforces the cross-cutting discipline every tool
-// must hold.
-//
-// Apply to a new tool implementation by adding a single test:
-//
-//	func TestMyToolContract(t *testing.T) {
-//	    contracttest.Tool(t, func() kit.Tool {
-//	        return mytool.New(...)
-//	    })
-//	}
+// Tool runs the [kit.Tool] contract suite against ctor's tools.
 func Tool(t *testing.T, ctor func() kit.Tool) {
 	t.Helper()
 	if ctor == nil {
@@ -70,9 +47,7 @@ func Tool(t *testing.T, ctor func() kit.Tool) {
 	t.Run("ExecuteHandlesMalformedArgs", func(t *testing.T) {
 		t.Parallel()
 		tool := ctor()
-		// Malformed arguments must come back as a ToolResult (IsError by
-		// convention). The agent recovers a panicking tool, but only as a
-		// last resort that hides what was wrong with the input.
+		// Malformed arguments must return a ToolResult, not panic.
 		defer func() {
 			if r := recover(); r != nil {
 				t.Fatalf("contract: Execute panicked on malformed args: %v", r)
@@ -86,11 +61,7 @@ func Tool(t *testing.T, ctor func() kit.Tool) {
 				Arguments: "{not valid json",
 			},
 		})
-		// Either IsError=true with explanatory content, or some
-		// no-args-required tool that genuinely accepts an empty call
-		// and produces a result. We don't enforce IsError specifically
-		// because the invariant is "no panic" — the broader claim
-		// (tool result must reflect failure) is tool-specific.
+		// The result is not checked: only a panic fails.
 		_ = res
 	})
 
@@ -102,8 +73,7 @@ func Tool(t *testing.T, ctor func() kit.Tool) {
 				t.Fatalf("contract: Execute panicked on empty args object: %v", r)
 			}
 		}()
-		// Result ignored: the invariant under test is "no panic",
-		// not any particular output for empty args.
+		// Result ignored: only a panic fails this subtest.
 		_ = tool.Execute(context.Background(), llm.ToolCall{
 			ID:   "contracttest-empty",
 			Type: "function",
@@ -128,8 +98,7 @@ func Tool(t *testing.T, ctor func() kit.Tool) {
 						t.Errorf("contract: concurrent Execute panicked (goroutine %d): %v", i, r)
 					}
 				}()
-				// Result ignored: the invariant under test is
-				// "no panic under concurrency", not the output.
+				// Result ignored: only a concurrent panic fails this subtest.
 				_ = tool.Execute(context.Background(), llm.ToolCall{
 					ID:   "contracttest-concurrent",
 					Type: "function",

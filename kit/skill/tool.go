@@ -17,16 +17,10 @@ import (
 	"github.com/latebit-io/nib/kit/toolperm"
 )
 
-// ToolNamePrefix namespaces skill tool names so a skill can never
-// shadow (and be silently dropped by) a built-in tool — built-ins are
-// registered first and win on name collision. Exported so the prompt
-// layer can detect skill tools without re-deriving the convention.
+// ToolNamePrefix namespaces skill tool names.
 const ToolNamePrefix = "skill_"
 
-// skillTool adapts a [Skill] into an [agent.Tool]. The description is
-// advertised in the tool list; Execute returns the body so the
-// instructions load only when the model invokes the skill, expanding any
-// dynamic-context directives gated by the skill's tool grants.
+// skillTool adapts a [Skill] into an [agent.Tool].
 type skillTool struct {
 	def    llm.ToolDef
 	skill  Skill
@@ -34,13 +28,10 @@ type skillTool struct {
 	runner dyncontext.Runner
 }
 
-// Definition returns the advertised schema: the skill's description and
-// one optional argument, for reading a bundled file instead of the body.
+// Definition returns the description and an optional file argument.
 func (t skillTool) Definition() llm.ToolDef { return t.def }
 
-// Execute returns the skill body, then its [Skill.ResourceNote]; with a
-// file argument it returns that bundled file instead. A dynamic-context
-// directive in the body runs only if the skill's grants permit it.
+// Execute returns the body, or a requested bundled file.
 func (t skillTool) Execute(ctx context.Context, call llm.ToolCall) upagent.ToolResult {
 	args, err := llm.DecodeArguments[resourceArgs](t.def.Function.Parameters, call.Function.Arguments)
 	if err != nil {
@@ -60,18 +51,13 @@ func (t skillTool) Execute(ctx context.Context, call llm.ToolCall) upagent.ToolR
 	return upagent.ToolResult{Content: body + t.skill.ResourceNote(t.def.Function.Name)}
 }
 
-// BindShell implements [kit.ShellBinder]: a copy of the tool whose
-// directives run through r, the host's bash, under its gates. Value
-// receiver: a tool shared between agents binds independently for each.
+// BindShell implements [kit.ShellBinder]: a copy running directives through r.
 func (t skillTool) BindShell(r dyncontext.Runner) upagent.Tool {
 	t.runner = r
 	return t
 }
 
-// adaptTool builds the agent.Tool for a skill, wiring its permission
-// matcher and the default shell runner so dynamic-context directives are
-// gated by the skill's grants at invocation time. Agents with a shell
-// gate rebind the runner via [skillTool.BindShell].
+// adaptTool builds s's tool, its matcher and default runner.
 func adaptTool(s Skill) skillTool {
 	return skillTool{
 		def: llm.ToolDef{
@@ -100,19 +86,15 @@ func ProjectDir(projectRoot string) string {
 	return filepath.Join(projectRoot, ".project", "skills")
 }
 
-// sharedDir is the skills directory, relative to a project root or the
-// user's home, that Agent Skills clients share (agentskills.io).
+// sharedDir is the skills directory Agent Skills clients share.
 var sharedDir = filepath.Join(".agents", "skills")
 
-// SharedProjectDir returns the cross-client project skills directory,
-// <projectRoot>/.agents/skills. [ProjectDir] shadows it by name.
+// SharedProjectDir returns the cross-client project skills directory, <projectRoot>/.agents/skills.
 func SharedProjectDir(projectRoot string) string {
 	return filepath.Join(projectRoot, sharedDir)
 }
 
-// SharedGlobalDir returns the cross-client user skills directory,
-// ~/.agents/skills, and true, or ("", false) when the home directory
-// cannot be resolved. [GlobalDir] shadows it by name.
+// SharedGlobalDir returns the cross-client user skills directory, ~/.agents/skills.
 func SharedGlobalDir() (string, bool) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -122,13 +104,10 @@ func SharedGlobalDir() (string, bool) {
 	return filepath.Join(home, sharedDir), true
 }
 
-// EnvGlobalDir overrides the user-global skills directory when set
-// non-empty; project skills are unaffected.
+// EnvGlobalDir overrides the user-global skills directory when set non-empty.
 const EnvGlobalDir = brand.EnvPrefix + "GLOBAL_SKILLS_DIR"
 
-// GlobalDir returns the user-global skills directory and true, or
-// ("", false) when the user config directory cannot be resolved. The
-// default is "skills" in nib's config directory; [EnvGlobalDir] overrides.
+// GlobalDir returns the user-global skills directory and true.
 func GlobalDir() (string, bool) {
 	dir, err := userconfig.PathOr(EnvGlobalDir, "skills")
 	if err != nil {
@@ -138,41 +117,28 @@ func GlobalDir() (string, bool) {
 	return dir, true
 }
 
-// Result is the outcome of [Discover]: the adapted tools plus the skills
-// that loaded, were refused, or were shadowed, so the wiring site can
-// surface each (e.g. via --plugins). Loaded[i] corresponds to Tools[i].
+// Result is the outcome of [Discover].
 type Result struct {
-	// Tools are the agent-compatible adapters for supported skills,
-	// ready to pass as extra tools at agent construction.
+	// Tools are the agent-compatible adapters for supported skills.
 	Tools []upagent.Tool
 	// Loaded are the skills adapted into Tools, parallel to Tools.
 	Loaded []Skill
-	// Skipped are the plugin shell/fork skills refused because their
-	// plugin is untrusted, with the reason logged. Surfaced so the
-	// refusal is visible, not silent.
+	// Skipped are the shell/fork skills of untrusted plugins, refused.
 	Skipped []Skill
-	// Shadowed are the skills hidden by a higher-precedence same-name
-	// skill (a project skill shadows a global one). Surfaced so the
-	// override is visible, not silent.
+	// Shadowed are skills hidden by a higher-precedence same-name skill.
 	Shadowed []Skill
-	// Refused are the project skills whose link resolves outside the
-	// project. A cloned repository may not pull in a directory beyond it.
+	// Refused are project skills whose link leaves the project.
 	Refused []Skill
-	// Forking are skills with `context: fork`: each runs as a child
-	// agent, so no prompt tool is made and the host turns it into a
-	// spawn tool. A plugin's is here only when the plugin is trusted.
+	// Forking are skills with `context: fork`.
 	Forking []Skill
 }
 
-// Discover loads project skills ([ProjectDir], [SharedProjectDir]) and
-// user skills ([GlobalDir], [SharedGlobalDir]), merges them ([Merge]), and
-// adapts the survivors. Skills that parsed are returned even with an error.
+// Discover loads, merges and adapts project and user skills.
 func Discover(projectRoot string) (Result, error) {
 	return DiscoverWithPlugins(projectRoot, nil, nil)
 }
 
-// PluginSkillSource locates one enabled plugin's converted skills
-// directory together with the plugin id the trust gate keys on.
+// PluginSkillSource pairs a plugin's skills directory with its id.
 type PluginSkillSource struct {
 	// ID is the managed-plugin id (stamped onto each loaded skill).
 	ID string
@@ -180,35 +146,14 @@ type PluginSkillSource struct {
 	Dir string
 }
 
-// TrustFunc reports whether a managed plugin is trusted to run shell.
-// Supplied by the wiring layer (backed by the plugin store's persisted
-// trust grant). A nil TrustFunc means no plugin is trusted.
+// TrustFunc reports whether a managed plugin may run shell.
 type TrustFunc func(pluginID string) bool
 
-// DiscoverWithPlugins extends [Discover] with skills imported from
-// managed plugins. Each [PluginSkillSource] contributes its converted
-// skills as the lowest-precedence layer ([SourcePlugin]); a same-named
-// project or global skill shadows them, so a user's own skills always
-// win over a third-party import.
-//
-// A plugin's shell-bearing skill ([Skill.NeedsShell]) loads only when
-// trusted reports true for its plugin: trusting a plugin (via `/plugin
-// trust`) opts its shell skills in, because third-party provenance needs
-// a vouch before its instructions enter the prompt at all. Project and
-// global shell skills load unconditionally — the per-command bash
-// approval surface is the backstop for the shell they request. Nil
-// pluginSkills + nil trusted reproduces the [Discover] behavior.
-//
-// This gate decides whether a shell skill's instructions LOAD. Which
-// shell commands those instructions may actually run is enforced
-// per-command at invocation: the skill's [toolperm.Matcher] over its
-// dynamic-context directives (see [skillTool.Execute] / [dyncontext]),
-// then the hosting agent's bash gate once it rebinds the runner.
+// DiscoverWithPlugins extends [Discover] with skills imported from managed plugins.
 func DiscoverWithPlugins(projectRoot string, pluginSkills []PluginSkillSource, trusted TrustFunc) (Result, error) {
 	var errs []error
 
-	// Within a scope nib's own directory comes first, so it wins a name
-	// clash with the cross-client .agents/skills directory.
+	// Within a scope nib's directory comes first and wins clashes.
 	var globalDirs []string
 	if dir, ok := GlobalDir(); ok {
 		globalDirs = append(globalDirs, dir)
@@ -228,8 +173,7 @@ func DiscoverWithPlugins(projectRoot string, pluginSkills []PluginSkillSource, t
 		return layer
 	}
 	project := load(SourceProject, ProjectDir(projectRoot), SharedProjectDir(projectRoot))
-	// A cloned repository is untrusted: a project skill link may not name
-	// a directory outside it. User-scope links may point anywhere.
+	// Project skill links leaving the project are refused.
 	var res Result
 	root, rootErr := realDir(projectRoot)
 	project = slices.DeleteFunc(project, func(s Skill) bool {
@@ -246,9 +190,7 @@ func DiscoverWithPlugins(projectRoot string, pluginSkills []PluginSkillSource, t
 
 	var plugin []Skill
 	for _, src := range pluginSkills {
-		// An empty id cannot be a trust key — every trust lookup would
-		// collapse onto trusted(""). Skip such a source rather than load
-		// skills whose provenance cannot be verified.
+		// A source with an empty id is skipped.
 		if src.ID == "" {
 			slog.Warn("skill: skipping plugin skills source with empty id", "dir", src.Dir)
 			continue
@@ -263,8 +205,7 @@ func DiscoverWithPlugins(projectRoot string, pluginSkills []PluginSkillSource, t
 		plugin = append(plugin, ps...)
 	}
 
-	// Precedence high→low: project shadows global shadows plugin. Pass in
-	// that order so earlier layers' names win.
+	// Precedence high→low: project, global, plugin.
 	winners, shadowed := Merge(project, global, plugin)
 
 	res.Shadowed = shadowed
@@ -273,9 +214,7 @@ func DiscoverWithPlugins(projectRoot string, pluginSkills []PluginSkillSource, t
 			"skill", s.Name, "source", s.Source, "path", s.Path)
 	}
 	for _, s := range winners {
-		// A forking skill runs as a child agent, so the host gets it and
-		// no prompt tool is made. A plugin's needs trust: it can spawn
-		// an agent with tools, as much as a shell skill can do.
+		// Fork skills go to Forking; untrusted plugins' are skipped.
 		if s.IsFork() {
 			if s.Source == SourcePlugin && !shellTrusted(s, trusted) {
 				res.Skipped = append(res.Skipped, s)
@@ -303,11 +242,7 @@ func DiscoverWithPlugins(projectRoot string, pluginSkills []PluginSkillSource, t
 	return res, nil
 }
 
-// shellTrusted reports whether a plugin's shell-bearing (or forking)
-// skill may load: the plugin id is non-empty and the user has trusted
-// it. The empty-id guard is defense-in-depth against an unidentified
-// plugin collapsing onto trusted(""). Callers gate on Source themselves;
-// project/global skills never reach this predicate.
+// shellTrusted reports whether s's plugin is identified and trusted.
 func shellTrusted(s Skill, trusted TrustFunc) bool {
 	return s.Source == SourcePlugin && s.PluginID != "" && trusted != nil && trusted(s.PluginID)
 }

@@ -28,12 +28,10 @@ import (
 	"github.com/latebit-io/nib/kit/internal/userconfig"
 )
 
-// ErrNoLoginNeeded is returned by [Login] for a server that did not ask
-// anyone to sign in.
+// ErrNoLoginNeeded is [Login]'s error when no sign-in was asked.
 var ErrNoLoginNeeded = errors.New("the server did not ask for a sign-in")
 
-// LoginRequiredError is a server that needs the person to sign in,
-// where nobody can be asked: a session only uses sign-ins [Login] kept.
+// LoginRequiredError reports a server that needs a sign-in.
 type LoginRequiredError struct{ Server string }
 
 // Error implements error.
@@ -44,18 +42,16 @@ func (e *LoginRequiredError) Error() string {
 // maxTokenFileBytes caps the token file.
 const maxTokenFileBytes = 1 << 20
 
-// TokenStore keeps sign-ins to HTTP servers, one per server address,
-// with what refreshing a token needs. The file is the person's alone.
+// TokenStore keeps sign-ins to HTTP servers, one per address.
 type TokenStore struct {
 	path string
 	mu   sync.Mutex
 }
 
-// OpenTokenStore returns the store kept at path, created on the first sign-in.
+// OpenTokenStore returns the store kept at path.
 func OpenTokenStore(path string) *TokenStore { return &TokenStore{path: path} }
 
-// DefaultTokenPath is where a binary keeps the store: in the user's
-// config directory, which a repository cannot write to.
+// DefaultTokenPath is the store's default path in nib's directory.
 func DefaultTokenPath() (string, error) {
 	path, err := userconfig.Path("mcp-auth.json")
 	if err != nil {
@@ -70,7 +66,7 @@ type grant struct {
 	ClientSecret string           `json:"client_secret,omitempty"`
 	TokenURL     string           `json:"token_url"`
 	AuthStyle    oauth2.AuthStyle `json:"auth_style,omitempty"`
-	// Resource is the audience the token was granted for, sent again on refresh.
+	// Resource is the token's audience, sent again on refresh.
 	Resource string        `json:"resource"`
 	Token    *oauth2.Token `json:"token"`
 }
@@ -79,7 +75,7 @@ type tokenFile struct {
 	Servers map[string]grant `json:"servers"`
 }
 
-// read returns the file's content; a missing file is an empty store.
+// read returns the file's content; missing means empty.
 func (s *TokenStore) read() (tokenFile, error) {
 	f := tokenFile{Servers: map[string]grant{}}
 	if _, err := filecap.ReadJSON(s.path, maxTokenFileBytes, "MCP token store", &f); err != nil {
@@ -106,8 +102,7 @@ func (s *TokenStore) load(endpoint string) (*grant, error) {
 	return &g, nil
 }
 
-// update changes one entry. The read, the change and the write hold a
-// lock shared with other nib processes, so none drops another's sign-in.
+// update changes one entry under a cross-process lock.
 func (s *TokenStore) update(endpoint string, g *grant) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -132,9 +127,7 @@ func (s *TokenStore) update(endpoint string, g *grant) error {
 	return atomicfile.Write(s.path, data, 0o700, 0o600)
 }
 
-// canonical is a server address as a key: lowercase scheme and host,
-// default port, fragment and trailing slash dropped. The path stays
-// escaped: /a%2Fb and /a/b are different servers.
+// canonical normalizes a server address into a store key.
 func canonical(endpoint string) string {
 	u, err := url.Parse(endpoint)
 	if err != nil {
@@ -154,22 +147,18 @@ func canonical(endpoint string) string {
 	return u.String()
 }
 
-// authHandler gives the SDK's HTTP transport the stored token for one
-// server. A session cannot sign anyone in: a refused request is a
-// [LoginRequiredError]. [Login] uses the SDK's own handler instead.
+// authHandler gives the SDK's transport one server's stored token.
 type authHandler struct {
 	server, endpoint string
 	store            *TokenStore
-	noTLS            error // why the endpoint may not carry a token, if it may not
+	noTLS            error // why the endpoint may not carry a token
 
 	mu     sync.Mutex
-	loaded bool // the store was read; a server without a sign-in is not read again
+	loaded bool // the store was read
 	source oauth2.TokenSource
 }
 
-// newAuthHandler is the sign-in handler for server. A bearer token goes
-// only over TLS (or to this machine), as OAuth requires, whatever the
-// server's own address may be.
+// newAuthHandler returns server's handler; tokens need TLS or localhost.
 func newAuthHandler(server Server, store *TokenStore) *authHandler {
 	return &authHandler{server: server.Name, endpoint: server.URL, store: store, noTLS: requireTLS(server.URL)}
 }
@@ -195,8 +184,7 @@ func (h *authHandler) TokenSource(context.Context) (oauth2.TokenSource, error) {
 	return h.source, nil
 }
 
-// Authorize implements [sdkauth.OAuthHandler]: the server refused the
-// request. The store is read again next time: a sign-in may have come since.
+// Authorize implements [sdkauth.OAuthHandler]; the store is reread next time.
 func (h *authHandler) Authorize(_ context.Context, _ *http.Request, resp *http.Response) error {
 	h.mu.Lock()
 	h.loaded, h.source = false, nil
@@ -213,8 +201,7 @@ func (h *authHandler) Authorize(_ context.Context, _ *http.Request, resp *http.R
 // refreshTimeout bounds a token refresh, which gets no context.
 const refreshTimeout = 30 * time.Second
 
-// grantSource hands out a sign-in's token, refreshed by oauth2 when it
-// expires, and keeps each new one in the store.
+// grantSource supplies a sign-in's token, refreshing and storing it.
 type grantSource struct {
 	server, endpoint string
 	store            *TokenStore
@@ -228,7 +215,7 @@ type grantSource struct {
 func newGrantSource(server, endpoint string, store *TokenStore, g grant) *grantSource {
 	cfg := &oauth2.Config{ClientID: g.ClientID, ClientSecret: g.ClientSecret,
 		Endpoint: oauth2.Endpoint{TokenURL: g.TokenURL, AuthStyle: g.AuthStyle}}
-	// The refresh token is in the body: it must not follow a redirect off the token endpoint.
+	// Redirects stay within the token endpoint's origin.
 	client := httporigin.Client(g.TokenURL, nil)
 	client.Timeout, client.Transport = refreshTimeout, resourceParam{resource: g.Resource}
 	ctx := context.WithValue(context.Background(), oauth2.HTTPClient, client)
@@ -236,8 +223,7 @@ func newGrantSource(server, endpoint string, store *TokenStore, g grant) *grantS
 		base: cfg.TokenSource(ctx, g.Token), grant: g, saved: *g.Token}
 }
 
-// Token implements [oauth2.TokenSource]. The lock covers the refresh and
-// the save, so a caller holding an older token cannot overwrite a newer one.
+// Token implements [oauth2.TokenSource]; the lock covers refresh and save.
 func (s *grantSource) Token() (*oauth2.Token, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -257,7 +243,7 @@ func (s *grantSource) Token() (*oauth2.Token, error) {
 	s.grant.Token = tok
 	if !sameToken(tok, &s.saved) {
 		if err := s.store.update(s.endpoint, &s.grant); err != nil {
-			// The token works for this session; the save is tried again on the next call.
+			// A failed save is retried on the next call.
 			slog.Warn("mcp: keep refreshed token", "server", s.server, "err", err)
 		} else {
 			s.saved = *tok
@@ -266,14 +252,12 @@ func (s *grantSource) Token() (*oauth2.Token, error) {
 	return tok, nil
 }
 
-// sameToken reports whether two tokens hold the same credentials. A
-// refresh can rotate the refresh token and keep the access token.
+// sameToken reports whether two tokens hold the same credentials.
 func sameToken(a, b *oauth2.Token) bool {
 	return a.AccessToken == b.AccessToken && a.RefreshToken == b.RefreshToken && a.Expiry.Equal(b.Expiry)
 }
 
-// resourceParam names the granted resource in a refresh, which oauth2
-// has no option for: the specification wants it in every token request.
+// resourceParam adds the granted resource to a refresh request.
 type resourceParam struct{ resource string }
 
 // RoundTrip implements [http.RoundTripper].
@@ -299,20 +283,17 @@ func (t resourceParam) RoundTrip(req *http.Request) (*http.Response, error) {
 	return http.DefaultTransport.RoundTrip(req)
 }
 
-// LoginOptions say how the person is taken to the sign-in page.
+// LoginOptions say how the person reaches the sign-in page.
 type LoginOptions struct {
 	// Open opens an address in the person's browser.
 	Open func(url string) error
-	// Notify tells the person what is happening, including the address
-	// to open by hand when no browser opens.
+	// Notify tells the person what is happening.
 	Notify func(msg string)
-	// Timeout bounds the wait for the person. Zero means five minutes.
+	// Timeout bounds the wait for the person.
 	Timeout time.Duration
 }
 
-// Login signs the person in to an HTTP server with OAuth in the browser
-// and keeps the sign-in in store, replacing an earlier one only once the
-// new one is granted. A server that never asks returns [ErrNoLoginNeeded].
+// Login runs a browser OAuth sign-in and keeps it.
 func Login(ctx context.Context, server Server, store *TokenStore, opts LoginOptions) error {
 	if server.URL == "" {
 		return fmt.Errorf("mcp: %s is not an HTTP server", server.Name)
@@ -402,7 +383,7 @@ func newCallback(ln net.Listener) *callback {
 	return cb
 }
 
-// serve takes one redirect. The page echoes nothing from the request.
+// serve takes one redirect; its page echoes nothing.
 func (cb *callback) serve(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/callback" {
 		http.NotFound(w, r)
@@ -418,9 +399,7 @@ func (cb *callback) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// wait sends the person to the sign-in page and waits for the redirect.
-// The SDK checks state and issuer; an error the server reports is not
-// shown, since it may come from a server that is not the issuer.
+// wait announces the sign-in address and awaits the redirect.
 func (cb *callback) wait(ctx context.Context, address string, opts LoginOptions) (*sdkauth.AuthorizationResult, error) {
 	if err := requireTLS(address); err != nil {
 		return nil, fmt.Errorf("mcp: refusing to open the sign-in page: %w", err)
@@ -456,9 +435,7 @@ func (cb *callback) close() {
 	}
 }
 
-// requireTLS refuses an address an OAuth exchange must not use: one that
-// is not https, unless it is on this machine. OAuth requires TLS there,
-// whatever the server's own address is allowed to be.
+// requireTLS refuses an address neither https nor local.
 func requireTLS(address string) error {
 	u, err := httporigin.Page(address)
 	if err != nil {

@@ -29,8 +29,7 @@ func loadedNames(res Result) []string {
 	return names
 }
 
-// TestSkill_PermissionsFromGrants checks allowed/disallowed-tools are
-// parsed and compile into a working matcher (deny wins).
+// TestSkill_PermissionsFromGrants checks grants compile into a matcher; deny wins.
 func TestSkill_PermissionsFromGrants(t *testing.T) {
 	dir := t.TempDir()
 	writeSkillFile(t, dir, "runner",
@@ -58,7 +57,7 @@ func TestSkill_PermissionsFromGrants(t *testing.T) {
 
 func TestSkill_PermissionsFailClosed(t *testing.T) {
 	t.Parallel()
-	// A broad allow plus a malformed deny must NOT leave the allow active.
+	// A broad allow with a malformed deny permits nothing.
 	s := Skill{
 		AllowedTools:    []string{"Bash(*)"},
 		DisallowedTools: []string{"Bash(rm *"}, // unbalanced paren
@@ -84,7 +83,7 @@ func TestDiscoverWithPlugins_EmptyIDNotTrusted(t *testing.T) {
 	pluginDir := t.TempDir()
 	writeSkillFile(t, pluginDir, "runner",
 		"---\ndescription: runs\nallowed-tools: Bash(git *)\n---\nrun\n")
-	// Empty ID + trust-everything must still NOT load the shell skill.
+	// An empty ID never loads the shell skill.
 	res, err := DiscoverWithPlugins(t.TempDir(),
 		[]PluginSkillSource{{ID: "", Dir: pluginDir}}, func(string) bool { return true })
 	if err != nil {
@@ -136,7 +135,7 @@ func TestDiscoverWithPlugins_ForkRouting(t *testing.T) {
 	writeSkillFile(t, pluginDir, "pforker", "---\ndescription: p forks\ncontext: fork\n---\nwork\n")
 	srcs := []PluginSkillSource{{ID: "demo", Dir: pluginDir}}
 
-	// Project fork → Forking (not a prompt tool). Untrusted plugin fork → Skipped.
+	// Project fork: Forking. Untrusted plugin fork: Skipped.
 	un, err := DiscoverWithPlugins(projectRoot, srcs, func(string) bool { return false })
 	if err != nil {
 		t.Fatal(err)
@@ -161,9 +160,7 @@ func TestDiscoverWithPlugins_ForkRouting(t *testing.T) {
 	}
 }
 
-// TestDiscoverWithPlugins_TrustGate covers the shell trust gate: a
-// plugin's shell-bearing skill loads only when its plugin is trusted;
-// untrusted it is refused, and a non-shell plugin skill always loads.
+// TestDiscoverWithPlugins_TrustGate checks plugin shell skills load only when trusted.
 func TestDiscoverWithPlugins_TrustGate(t *testing.T) {
 	isolateUser(t)
 	projectRoot := t.TempDir()
@@ -205,10 +202,9 @@ func TestDiscoverWithPlugins_TrustGate(t *testing.T) {
 	}
 }
 
-// TestDiscoverWithPlugins_LoadsAndShadows verifies plugin skills load as
-// the lowest layer and a same-named project skill shadows the plugin one.
+// TestDiscoverWithPlugins_LoadsAndShadows checks plugin skills load below project skills.
 func TestDiscoverWithPlugins_LoadsAndShadows(t *testing.T) {
-	// Isolate the global layer so the host's real skills don't leak in.
+	// The global layer is isolated from the host's skills.
 	isolateUser(t)
 
 	projectRoot := t.TempDir()
@@ -227,7 +223,7 @@ func TestDiscoverWithPlugins_LoadsAndShadows(t *testing.T) {
 	if got := loadedNames(res); !slices.Equal(got, []string{"plugonly", "projonly", "shared"}) {
 		t.Errorf("loaded = %v", got)
 	}
-	// The surviving "shared" must be the project one (project shadows plugin).
+	// The surviving "shared" is the project one.
 	for _, s := range res.Loaded {
 		if s.Name == "shared" && s.Source != SourceProject {
 			t.Errorf("shared skill source = %q, want project (project must shadow plugin)", s.Source)

@@ -10,16 +10,7 @@ import (
 	"github.com/latebit-io/nib/kit/dyncontext"
 )
 
-// ToolWrapper asserts that wrap forwards every optional interface kit
-// defines on a [kit.Tool] — [kit.ShellBinder], [kit.PromptContributor]
-// and [kit.Described] — from the wrapped tool through the wrapper. A
-// decorator or gate that drops one of these silently disables the
-// feature for the tools it wraps, which no unit test of the wrapper's
-// own behaviour would notice.
-//
-// wrap receives a fixture tool implementing all optional interfaces and
-// must return the wrapped [kit.Tool]. Add a subtest here whenever kit
-// gains a new optional tool interface.
+// ToolWrapper checks wrap forwards every optional [kit.Tool] interface.
 func ToolWrapper(t *testing.T, wrap func(kit.Tool) kit.Tool) {
 	t.Helper()
 	if wrap == nil {
@@ -52,8 +43,7 @@ func ToolWrapper(t *testing.T, wrap func(kit.Tool) kit.Tool) {
 		if inner.bound != nil {
 			t.Fatal("contract: BindShell must not mutate the wrapped tool")
 		}
-		// The rebound tool must still be wrapped and its inner must have
-		// been rebound: Execute through it reports the runner it saw.
+		// Execute on the rebound tool reports the runner seen.
 		res := rebound.Execute(context.Background(), llm.ToolCall{})
 		if res.Content != boundMarker {
 			t.Fatalf("contract: rebound wrapper did not rebind inner tool (Execute content %q)", res.Content)
@@ -64,8 +54,7 @@ func ToolWrapper(t *testing.T, wrap func(kit.Tool) kit.Tool) {
 // boundMarker is what fullTool.Execute returns once BindShell ran.
 const boundMarker = "bound"
 
-// fullTool implements every optional kit tool interface so a wrapper's
-// forwarding can be observed end to end.
+// fullTool implements every optional kit tool interface.
 type fullTool struct {
 	guidelines []string
 	plugin     kit.Plugin

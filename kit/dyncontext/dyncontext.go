@@ -1,18 +1,4 @@
-// Package dyncontext expands the dynamic-context directives that Claude
-// Code skill/command bodies embed — an inline “ !`cmd` “ or a fenced
-// ` ```! ` block whose command output is inlined when the artifact is
-// invoked.
-//
-// Every command is gated by a [toolperm.Matcher]: nib runs a directive
-// only if the artifact's grants permit `Bash(<command>)`. A denied
-// directive is replaced with a visible `[blocked: …]` marker and never
-// executed. This is the point where a plugin's `allowed-tools` /
-// `disallowed-tools` become real enforcement: a prompt-only skill (no
-// Bash grant) yields a deny-all matcher, so its directives never run; a
-// trusted plugin's shell skill runs only the commands its grants match.
-//
-// Execution itself is delegated to a [Runner] so the gate-and-inline
-// logic is testable without a real shell.
+// Package dyncontext expands dynamic-context directives in skill/command bodies.
 package dyncontext
 
 import (
@@ -24,35 +10,24 @@ import (
 	"github.com/latebit-io/nib/kit/toolperm"
 )
 
-// gateTool is the tool name directives are matched against. Dynamic
-// context is shell, so grants are evaluated as Bash(<command>).
+// gateTool is the tool name directives are matched against.
 const gateTool = "Bash"
 
-// Runner executes a shell command and returns its combined output.
-// Injected so [Expand] can be tested without spawning a process.
+// Runner runs a shell command, returning its combined output.
 type Runner interface {
 	Run(ctx context.Context, command string) (output string, err error)
 }
 
 var (
-	// fencedExecRe matches an executable ```! … ``` block; the command
-	// is captured.
+	// fencedExecRe matches a ```! block and captures its command.
 	fencedExecRe = regexp.MustCompile("(?s)```!\\s*\n(.*?)\n```")
 	// inlineRe matches an inline !`cmd` directive.
 	inlineRe = regexp.MustCompile("!`([^`]+)`")
-	// inlinePassRe matches EITHER a normal code fence (group 1) or an
-	// inline directive (group 2). Used for the inline pass so an example
-	// like !`git status` inside a documentation fence is left as literal
-	// text rather than executed.
+	// inlinePassRe matches a code fence or an inline directive.
 	inlinePassRe = regexp.MustCompile("(?s)(```.*?```)|!`([^`]+)`")
 )
 
-// Expand replaces every dynamic-context directive in body with its gated
-// output and returns the result. Executable ```! blocks are processed
-// first; then inline “ !`cmd` “ directives are expanded everywhere
-// EXCEPT inside normal code fences (so documentation snippets stay
-// literal). A nil matcher denies everything (fail closed); a nil runner
-// turns every otherwise-permitted directive into an error marker.
+// Expand replaces body's directives with their gated output.
 func Expand(ctx context.Context, body string, perm *toolperm.Matcher, runner Runner) string {
 	if perm == nil {
 		perm = toolperm.DenyAll()
@@ -71,9 +46,7 @@ func Expand(ctx context.Context, body string, perm *toolperm.Matcher, runner Run
 	return body
 }
 
-// HasDirectives reports whether body contains any dynamic-context
-// directive — a cheap pre-check so callers can skip Expand (and its
-// matcher/runner plumbing) for the common directive-free body.
+// HasDirectives reports whether body contains any dynamic-context directive.
 func HasDirectives(body string) bool {
 	return inlineRe.MatchString(body) || fencedExecRe.MatchString(body)
 }
@@ -86,11 +59,7 @@ func renderDirective(ctx context.Context, cmd string, perm *toolperm.Matcher, ru
 	if !perm.Allows(gateTool, cmd) {
 		return fmt.Sprintf("[blocked: command %q is not permitted by this skill's tool grants]", cmd)
 	}
-	// A matcher glob like `git *` matches the whole command string, so it
-	// would also match a chained `git x; rm -rf y`. Reject shell control
-	// operators outright so a grant cannot be escaped via chaining,
-	// subshells, redirects, or command substitution — the command must be
-	// a single simple invocation to run.
+	// A command containing a shell control operator is blocked.
 	if op, bad := shellControl(cmd); bad {
 		return fmt.Sprintf("[blocked: command %q contains shell operator %q, not permitted in dynamic context]", cmd, op)
 	}
@@ -104,10 +73,7 @@ func renderDirective(ctx context.Context, cmd string, perm *toolperm.Matcher, ru
 	return strings.TrimRight(out, "\n")
 }
 
-// shellControl reports whether cmd contains a shell control operator that
-// could chain, redirect, background, or substitute commands — the vectors
-// by which a matcher glob (`git *`) could be escaped. It returns the
-// offending token for a clear diagnostic.
+// shellControl returns a shell control operator found in cmd.
 func shellControl(cmd string) (string, bool) {
 	if i := strings.Index(cmd, "$("); i >= 0 {
 		return "$(", true

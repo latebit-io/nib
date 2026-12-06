@@ -10,39 +10,32 @@ import (
 	"time"
 )
 
-// statusOverloaded is the non-standard status Anthropic answers with when
-// its capacity is exhausted.
+// statusOverloaded is Anthropic's non-standard status for exhausted capacity.
 const statusOverloaded = 529
 
-// StatusError is a non-success HTTP response from a provider, other than
-// a rejected credential (see [AuthError]). Branch on it with errors.As
-// instead of matching the message.
+// StatusError is a non-success HTTP response from a provider.
 type StatusError struct {
 	// Provider names the provider that answered.
 	Provider string
 	// StatusCode is the HTTP status it returned.
 	StatusCode int
-	// Code is the provider's machine-readable error code or type (such as
-	// "rate_limit_error"); empty when the body carries none.
+	// Code is the provider's machine-readable error code or type.
 	Code string
 	// Detail is the provider's message, bounded and on one line.
 	Detail string
-	// RetryAfter is the wait the provider asked for; zero when it gave none.
+	// RetryAfter is the wait the provider asked for.
 	RetryAfter time.Duration
 }
 
-// Error keeps the "status NNN" wording that callers written before this
-// type match on.
+// Error returns the message, worded "status NNN".
 func (e *StatusError) Error() string {
 	return fmt.Sprintf("%s: api error: status %d: %s", e.Provider, e.StatusCode, e.Detail)
 }
 
-// codeQuotaExhausted is OpenAI's code for a 429 that no wait will cure:
-// the account has run out of credit.
+// codeQuotaExhausted is OpenAI's code for an out-of-credit 429.
 const codeQuotaExhausted = "insufficient_quota"
 
-// Temporary reports whether the same request may succeed later: a
-// timeout, a rate limit or a failure on the provider's side.
+// Temporary reports whether the same request may succeed later.
 func (e *StatusError) Temporary() bool {
 	if e.Code == codeQuotaExhausted {
 		return false
@@ -50,8 +43,7 @@ func (e *StatusError) Temporary() bool {
 	return temporaryStatus(e.StatusCode)
 }
 
-// temporaryStatus reports whether an HTTP status is a timeout, a rate
-// limit or a failure on the provider's side.
+// temporaryStatus reports a timeout, rate-limit or provider-failure status.
 func temporaryStatus(status int) bool {
 	switch status {
 	case http.StatusRequestTimeout, http.StatusTooManyRequests,
@@ -62,23 +54,20 @@ func temporaryStatus(status int) bool {
 	return false
 }
 
-// StreamError is a failure the provider reported inside a successful
-// (HTTP 200) response stream, such as Anthropic's overloaded_error. It is
-// the terminal [StreamEvent.Err]; what was streamed before it is partial.
+// StreamError is a failure reported inside a successful stream.
 type StreamError struct {
 	// Provider names the provider that reported it.
 	Provider string
-	// Code is the provider's machine-readable error code or type (some
-	// relays send an HTTP status as text); empty when it gave none.
+	// Code is the provider's machine-readable error code or type.
 	Code string
-	// Detail is the provider's code and message, bounded and on one line.
+	// Detail is the provider's code and message.
 	Detail string
 
 	what  string // how the provider framed it; empty means "stream error"
 	class string // the provider's error type, which Code hides when both came
 }
 
-// Error keeps the wording these failures had before they were typed.
+// Error returns the failure's text, prefixed with any Provider.
 func (e *StreamError) Error() string {
 	text := cmp.Or(e.what, "stream error") + ": " + e.Detail
 	if e.Provider == "" {
@@ -87,16 +76,13 @@ func (e *StreamError) Error() string {
 	return e.Provider + ": " + text
 }
 
-// temporaryCodes are the error codes and types providers stream for a
-// failure on their side or a rate limit.
+// temporaryCodes are codes for provider-side failures and rate limits.
 var temporaryCodes = []string{
 	"overloaded_error", "rate_limit_error", "api_error", "timeout_error", // Anthropic
 	"server_error", "rate_limit_exceeded", // OpenAI
 }
 
-// Temporary reports whether the same request may succeed later, going by
-// the provider's code and its error type. A numeric Code is read as the
-// HTTP status a relay passed on.
+// Temporary reports whether the same request may succeed later.
 func (e *StreamError) Temporary() bool {
 	if e.Code == codeQuotaExhausted || e.class == codeQuotaExhausted {
 		return false
@@ -107,8 +93,7 @@ func (e *StreamError) Temporary() bool {
 	return slices.Contains(temporaryCodes, e.Code) || slices.Contains(temporaryCodes, e.class)
 }
 
-// retryAfter reads a Retry-After header: delay seconds or an HTTP date.
-// Zero for a missing, malformed or already past value.
+// retryAfter reads a Retry-After header's seconds or HTTP date.
 func retryAfter(header string, now time.Time) time.Duration {
 	if header == "" {
 		return 0
@@ -122,8 +107,7 @@ func retryAfter(header string, now time.Time) time.Duration {
 	return 0
 }
 
-// codeOf extracts the provider's error code, or failing that its error
-// type, from an error body. Empty when the body is not an error envelope.
+// codeOf extracts an error body's code, else its type.
 func codeOf(body []byte) string {
 	var envelope struct {
 		Error apiError `json:"error"`

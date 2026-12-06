@@ -15,9 +15,7 @@ import (
 	"github.com/latebit-io/nib/kit/event"
 )
 
-// drainUntil reads from ch until pred returns true on a received event
-// or the 2s deadline expires. Returns every event drained including the
-// matching one.
+// drainUntil reads ch until pred matches or 2s pass.
 func drainUntil(ch <-chan event.Event, pred func(event.Event) bool) []event.Event {
 	out := make([]event.Event, 0, 8)
 	deadline := time.After(2 * time.Second)
@@ -39,16 +37,7 @@ func untilDone(ev event.Event) bool {
 	return ok
 }
 
-// subscribeEvents subscribes a default-policy [kit.Subscription] to a
-// and returns its inbox channel; the subscription is auto-Closed via
-// [t.Cleanup]. Replaces the legacy pattern of allocating a channel and
-// passing it through `Config.Events`.
-//
-// Default options preserve the pre-bus drop-streaming-block-control
-// behavior: a buffered inbox (64 slots) absorbs streaming bursts;
-// control events block the publisher if the test stops draining.
-// Override via the variadic SubscribeOptions for tests that need a
-// smaller buffer or different policy.
+// subscribeEvents subscribes to a and returns the inbox channel.
 func subscribeEvents(t *testing.T, a *kit.Agent, opts ...kit.SubscribeOptions) <-chan event.Event {
 	t.Helper()
 	o := kit.SubscribeOptions{}
@@ -63,8 +52,7 @@ func subscribeEvents(t *testing.T, a *kit.Agent, opts ...kit.SubscribeOptions) <
 	return sub.Events()
 }
 
-// nopTool implements [kit.Tool] with a no-op execute. Used only to
-// drive the facade — semantic tool tests live in the foundation.
+// nopTool implements [kit.Tool] with a no-op execute.
 type nopTool struct {
 	name string
 }
@@ -77,8 +65,7 @@ func (nopTool) Execute(_ context.Context, _ llm.ToolCall) kit.ToolResult {
 	return kit.ToolResult{Content: "ok"}
 }
 
-// brokenTool returns an empty tool name — exercises the foundation's
-// validation propagation through kit.New.
+// brokenTool is a tool with an empty name.
 type brokenTool struct{}
 
 func (brokenTool) Definition() llm.ToolDef                              { return llm.ToolDef{} }
@@ -114,7 +101,7 @@ func TestNew_RejectsNegativeMaxTurns(t *testing.T) {
 func TestMaxTurns_PublishesAgentMaxTurnsThenSuccessfulDone(t *testing.T) {
 	t.Parallel()
 
-	// Three tool-call turns scripted; the cap must stop the run after two.
+	// Three tool-call turns are scripted; the cap is two.
 	provider := llmtest.NewScripted(
 		llmtest.ToolCalls(llmtest.Call("c1", "nop", "{}")),
 		llmtest.ToolCalls(llmtest.Call("c2", "nop", "{}")),
@@ -136,7 +123,7 @@ func TestMaxTurns_PublishesAgentMaxTurnsThenSuccessfulDone(t *testing.T) {
 	}
 	got := drainUntil(events, untilDone)
 
-	// A turn-cap stop is a policy outcome, not a failure: Success stays true.
+	// A turn-cap stop ends with Success true.
 	want := []event.Event{event.AgentMaxTurns{Turns: 2}, event.AgentDone{
 		Success: true,
 		Reason:  event.EndMaxTurns,
@@ -165,9 +152,7 @@ func TestPrompt_StreamsTokensAndEndsSuccess(t *testing.T) {
 		t.Fatalf("Prompt: %v", err)
 	}
 
-	// Drain everything the run emits up to AgentTurnUsage so we can
-	// observe the streaming events. Then Cancel to unwind from the
-	// awaitReply park; AgentDone arrives with Success=false.
+	// Drain up to AgentTurnUsage, then Cancel the parked run.
 	got := drainUntil(events, func(ev event.Event) bool {
 		_, ok := ev.(event.AgentTurnUsage)
 		return ok
@@ -216,13 +201,7 @@ func TestPrompt_StreamsTokensAndEndsSuccess(t *testing.T) {
 	}
 }
 
-// TestPark_TranslatesAgentParkedToAgentWaitingInStreamOrder verifies
-// the kit translator emits [event.AgentWaiting] in stream order with
-// [event.AgentToken] when the foundation emits [agentevent.AgentParked].
-// This is the architectural fix for the historical race where the
-// AgentWaiting send originated from a coding hook on the foundation
-// goroutine and could overtake AgentTokens still queued in the
-// translator's foundationEvents buffer.
+// TestPark_TranslatesAgentParkedToAgentWaitingInStreamOrder checks [event.AgentWaiting] keeps stream order with [event.AgentToken].
 func TestPark_TranslatesAgentParkedToAgentWaitingInStreamOrder(t *testing.T) {
 	t.Parallel()
 
@@ -316,14 +295,7 @@ func TestStreamError_EmitsAgentErrorAndUnsuccessfulDone(t *testing.T) {
 	}
 }
 
-// TestSend_ControlEventsBlockNotDrop guards the contract that
-// terminal/control events are guaranteed delivery — never silently
-// dropped to a timeout. A slow consumer (here, an unbuffered channel
-// drained after a deliberate delay) must still receive AgentError
-// and AgentDone. The previous 5-second-timeout-then-drop policy
-// would have silently lost both signals under sustained
-// backpressure; the new blocking semantics block until the consumer
-// catches up.
+// TestSend_ControlEventsBlockNotDrop checks slow consumers still receive AgentError and AgentDone.
 func TestSend_ControlEventsBlockNotDrop(t *testing.T) {
 	t.Parallel()
 
@@ -334,24 +306,14 @@ func TestSend_ControlEventsBlockNotDrop(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 	defer a.Close()
-	// Tiny buffer so the second control event must back-pressure the
-	// publisher under the default Block policy. With BufferSize=1
-	// AgentError fits in the slot; AgentDone publish blocks until
-	// the consumer drains. If the bus dropped control events on full
-	// (the regression this test guards against) AgentDone would
-	// silently disappear.
+	// With BufferSize 1, the AgentDone publish blocks until drained.
 	events := subscribeEvents(t, a, kit.SubscribeOptions{BufferSize: 1})
 
 	if err := a.Prompt(context.Background(), "go"); err != nil {
 		t.Fatalf("Prompt: %v", err)
 	}
 
-	// Do not drain immediately. With the previous 5s drop policy a
-	// shorter sleep here would have left the test passing accidentally
-	// (events arrive within the timeout); a longer sleep would have
-	// dropped them. The new blocking policy delivers regardless of
-	// how long this sleep is — pick something well past any
-	// reasonable scheduler delay.
+	// Draining starts late; both events still arrive.
 	time.Sleep(100 * time.Millisecond)
 
 	var sawErr, sawDone bool
@@ -422,7 +384,7 @@ func TestState_DelegatesToFoundation(t *testing.T) {
 		drainUntil(events, untilDone)
 	}()
 
-	// Wait for the loop to start so the transcript is populated.
+	// Wait for an AgentToken: the loop has started.
 	deadline := time.After(2 * time.Second)
 	for {
 		select {
@@ -504,14 +466,12 @@ func TestFoundationObservability_NotInConsumerStream(t *testing.T) {
 
 	got := drainUntil(events, untilDone)
 
-	// Every event must be a kit/event type. The package-level type
-	// switch in this assertion documents the kit consumer surface.
+	// Every event must be a kit/event type.
 	for _, ev := range got {
 		switch ev.(type) {
 		case event.AgentToken, event.AgentTurnUsage, event.AgentError, event.AgentDone,
 			event.AgentToolCall, event.AgentToolResult, event.AgentWaiting, event.AgentMaxTurns:
-			// allowed — every kit/event type a Phase 2 facade can produce
-			// or that an application hook may have emitted directly.
+			// allowed: every kit/event type a consumer may receive
 		default:
 			t.Fatalf("unexpected event type %T leaked from foundation: %+v", ev, ev)
 		}
@@ -533,9 +493,7 @@ func TestClose_StopsTranslatorGoroutine(t *testing.T) {
 		t.Fatalf("Prompt: %v", err)
 	}
 
-	// Drain pending events on a background goroutine so Close's
-	// translator-drain phase has somewhere to send. The drainer
-	// returns once an AgentDone arrives — same as steady-state.
+	// A background goroutine drains events until AgentDone arrives.
 	drained := make(chan struct{})
 	go func() {
 		defer close(drained)
@@ -545,12 +503,7 @@ func TestClose_StopsTranslatorGoroutine(t *testing.T) {
 	a.Close()
 	<-drained
 
-	// Observable contract: after Close returns, the translator has
-	// fully exited, the bus has closed every subscription's inbox,
-	// and reader loops exit naturally. The range below sees a closed
-	// channel and returns immediately; if Close had returned early
-	// (before Bus.Close finished) the channel would still be open
-	// and the range would block until a 200ms watchdog fired.
+	// After Close returns, the range sees a closed channel.
 	closedSeen := make(chan struct{})
 	go func() {
 		defer close(closedSeen)
@@ -579,8 +532,7 @@ func TestClose_Idempotent(t *testing.T) {
 		t.Fatalf("Prompt: %v", err)
 	}
 
-	// First Close shuts down. Second Close must not panic on
-	// double-close of the done channel — sync.Once protects that.
+	// The second Close must not panic.
 	a.Close()
 	a.Close()
 
@@ -602,10 +554,7 @@ func TestClose_DeliversFinalAgentDone(t *testing.T) {
 		t.Fatalf("Prompt: %v", err)
 	}
 
-	// Close while the run is in flight. The translator's drain path
-	// must still surface AgentDone — without the post-Close drain,
-	// an early select on done would drop the final AgentEnd from
-	// the buffered foundation channel.
+	// Close mid-run; AgentDone must still be delivered.
 	a.Close()
 
 	got := drainUntil(events, untilDone)
@@ -659,9 +608,7 @@ func lastDone(evs []event.Event) (event.AgentDone, bool) {
 	return d, ok
 }
 
-// TestSubscribeProbeObservesAlongsideConsumer (P9): a probe subscriber
-// sees every event in publish order next to the consumer, and neither
-// blocks the other. A terminating tool hook ends the run without a Cancel.
+// TestSubscribeProbeObservesAlongsideConsumer checks two subscribers see the same ordered events.
 func TestSubscribeProbeObservesAlongsideConsumer(t *testing.T) {
 	t.Parallel()
 
@@ -685,9 +632,7 @@ func TestSubscribeProbeObservesAlongsideConsumer(t *testing.T) {
 
 	// Real consumer: the headless-style drain path.
 	consumer := subscribeEvents(t, a)
-	// Probe: observes the same stream without claiming the consumer
-	// position. A future audit logger / metrics emitter / test probe
-	// is the same shape.
+	// Probe: a second subscriber observing the same stream.
 	probe := subscribeEvents(t, a)
 
 	if err := a.Prompt(context.Background(), "go"); err != nil {
@@ -697,27 +642,19 @@ func TestSubscribeProbeObservesAlongsideConsumer(t *testing.T) {
 	consumerSeq := drainUntil(consumer, untilDone)
 	probeSeq := drainUntil(probe, untilDone)
 
-	// Both subscribers must see a terminal AgentDone — proof both
-	// received the full stream. Tool-call runs do not emit AgentToken
-	// (the foundation's MessageUpdate stream carries the tool-call
-	// id/args, not free text), so token concatenation is not part of
-	// the assertion; AgentToolCall + AgentDone are the visible signals.
+	// Both subscribers must see a terminal AgentDone.
 	_, consumerDone := pickTokenAndDone(consumerSeq)
 	_, probeDone := pickTokenAndDone(probeSeq)
 	if !consumerDone || !probeDone {
 		t.Fatalf("missing AgentDone — consumer=%v probe=%v", consumerDone, probeDone)
 	}
-	// Both subscribers see the same event-type sequence in the same
-	// order. Comparing the event-type slices is the structural P2
-	// (per-subscriber order) check at the kit level.
+	// Both subscribers see the same event types in order.
 	if got, want := eventTypeSeq(consumerSeq), eventTypeSeq(probeSeq); !slices.Equal(got, want) {
 		t.Errorf("subscriber sequences diverged\n  consumer: %v\n     probe: %v", got, want)
 	}
 }
 
-// eventTypeSeq returns the string type name of each event in evs, in
-// order. Used by [TestSubscribeProbeObservesAlongsideConsumer] to
-// compare what two subscribers saw.
+// eventTypeSeq returns each event's type name, in order.
 func eventTypeSeq(evs []event.Event) []string {
 	out := make([]string, len(evs))
 	for i, ev := range evs {
@@ -726,8 +663,7 @@ func eventTypeSeq(evs []event.Event) []string {
 	return out
 }
 
-// pickTokenAndDone returns the concatenated AgentToken text and a flag
-// indicating whether an AgentDone was observed. Helper for the P9 test.
+// pickTokenAndDone returns joined AgentToken text and whether AgentDone appeared.
 func pickTokenAndDone(evs []event.Event) (string, bool) {
 	var (
 		text string

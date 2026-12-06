@@ -45,7 +45,7 @@ func TestChatRequest_ReasoningEffortSerialization(t *testing.T) {
 	if !strings.Contains(string(data), `"reasoning_effort":"high"`) {
 		t.Errorf("want reasoning_effort in request; got %s", data)
 	}
-	// Empty → omitted, so non-reasoning models are unaffected.
+	// Empty effort omits reasoning_effort.
 	data = mustJSON(t, chatRequest{Model: "m"})
 	if strings.Contains(string(data), "reasoning_effort") {
 		t.Errorf("empty effort must omit reasoning_effort; got %s", data)
@@ -70,8 +70,7 @@ func TestResponsesRequest_ReasoningSerialization(t *testing.T) {
 	if strings.Contains(string(data), "reasoning") {
 		t.Errorf("nil reasoning must be omitted; got %s", data)
 	}
-	// Only the ChatGPT backend asks for a summary: OpenAI's API refuses one
-	// to an unverified account.
+	// Only the ChatGPT backend asks for a summary.
 	data = mustJSON(t, responsesRequest{Model: "m", Reasoning: NewCodexAPI("m", nil, "").reasoning()})
 	if !strings.Contains(string(data), `"reasoning":{"summary":"auto"}`) {
 		t.Errorf("Codex: want a summary asked for, no effort; got %s", data)
@@ -81,8 +80,7 @@ func TestResponsesRequest_ReasoningSerialization(t *testing.T) {
 	}
 }
 
-// TestOpenAIProviders_StoreEffort locks the constructor wiring: the effort
-// passed in is retained for the request builder to read.
+// TestOpenAIProviders_StoreEffort checks constructors retain the effort passed in.
 func TestOpenAIProviders_StoreEffort(t *testing.T) {
 	if c := NewCodexAPI("m", StaticKeyAuth("k"), EffortHigh); c.effort != EffortHigh {
 		t.Errorf("CodexAPI.effort = %q, want high", c.effort)

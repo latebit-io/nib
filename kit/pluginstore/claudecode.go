@@ -11,14 +11,12 @@ import (
 	"github.com/latebit-io/nib/kit/internal/filecap"
 )
 
-// maxClaudeList bounds Claude Code's list of plugins: a file nib does
-// not own.
+// maxClaudeList bounds Claude Code's list of plugins, in bytes.
 const maxClaudeList = 1 << 20
 
 // ClaudePlugin is a plugin Claude Code installed for this person.
 type ClaudePlugin struct {
-	// Name and Marketplace are the two halves of the name Claude Code
-	// knows it by.
+	// Name and Marketplace form the plugin's Claude Code name.
 	Name        string
 	Marketplace string
 	// Version is the one Claude Code has.
@@ -27,11 +25,10 @@ type ClaudePlugin struct {
 	Dir string
 }
 
-// Ref names the plugin as Claude Code does: <name>@<marketplace>.
+// Ref returns the plugin's Claude Code name: <name>@<marketplace>.
 func (p ClaudePlugin) Ref() string { return p.Name + "@" + p.Marketplace }
 
-// ClaudePlugins lists the plugins Claude Code has installed for this
-// person, by name. None, and no error, where Claude Code is not.
+// ClaudePlugins lists the person's Claude Code plugins, by name.
 func ClaudePlugins() ([]ClaudePlugin, error) {
 	dir := os.Getenv("CLAUDE_CONFIG_DIR")
 	if dir == "" {
@@ -71,8 +68,7 @@ func ClaudePlugins() ([]ClaudePlugin, error) {
 	return out, nil
 }
 
-// findClaudePlugin returns the plugin of Claude Code that name means:
-// its name, or <name>@<marketplace> where two marketplaces share one.
+// findClaudePlugin returns the Claude Code plugin that name means.
 func findClaudePlugin(name string) (ClaudePlugin, bool, error) {
 	plugins, err := ClaudePlugins()
 	if err != nil {
@@ -100,8 +96,7 @@ func findClaudePlugin(name string) (ClaudePlugin, bool, error) {
 	return ClaudePlugin{}, false, fmt.Errorf("pluginstore: Claude Code has %s more than once; name one of %s", name, strings.Join(refs, ", "))
 }
 
-// InstallSource reads the word `install` was given: a source as
-// [ParseSource] reads it, or else a plugin Claude Code has installed.
+// InstallSource reads the word `install` was given.
 func InstallSource(word string) (Source, error) {
 	src, err := ParseSource(word)
 	if err == nil {

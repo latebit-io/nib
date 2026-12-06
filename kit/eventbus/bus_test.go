@@ -190,7 +190,7 @@ func TestDefaultControlPublishBlocks(t *testing.T) {
 	}
 }
 
-// TestSubscribeRejectsInvalidPolicy prevents silent event loss.
+// TestSubscribeRejectsInvalidPolicy checks Subscribe returns ErrInvalidPolicy for unsupported policies.
 func TestSubscribeRejectsInvalidPolicy(t *testing.T) {
 	tests := []SubscribeOptions{
 		{OnStreamingFull: DropPolicy(-1)},
@@ -350,9 +350,7 @@ func TestSubscriptionCloseDoesNotWaitForAnotherSubscription(t *testing.T) {
 	}
 }
 
-// TestCloseDoesNotWaitForEarlierBlockedSubscriber covers the registry-order
-// case: the blocked subscriber is first, so sequential delivery would never
-// reach the later one and its Close would wait on the blocked consumer.
+// TestCloseDoesNotWaitForEarlierBlockedSubscriber checks a later subscriber still receives and closes.
 func TestCloseDoesNotWaitForEarlierBlockedSubscriber(t *testing.T) {
 	b := newTestBus()
 	t.Cleanup(b.Close)
@@ -453,9 +451,7 @@ func TestSubscribeRacingCloseIsSafe(t *testing.T) {
 	wg.Wait()
 }
 
-// TestPublishWaitsOnFullInboxesApart: two full Block inboxes wait side
-// by side, so one draining gets the event while the other stays full.
-// In a bubble, waits taken one at a time fail at once as a deadlock.
+// TestPublishWaitsOnFullInboxesApart checks two full Block inboxes wait concurrently.
 func TestPublishWaitsOnFullInboxesApart(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b := newTestBus()
@@ -464,7 +460,7 @@ func TestPublishWaitsOnFullInboxesApart(t *testing.T) {
 		second := mustSubscribe(t, b, SubscribeOptions{BufferSize: 1})
 		b.Publish(controlEvent{sequence: 1})
 
-		// Each full inbox asks ctx for Done once as it starts to wait.
+		// Each full inbox calls ctx.Done once when it waits.
 		ctx := &waitingContext{Context: context.Background(), waits: make(chan struct{}, 2)}
 		done := make(chan struct{})
 		go func() {
@@ -493,8 +489,7 @@ func TestPublishWaitsOnFullInboxesApart(t *testing.T) {
 	})
 }
 
-// TestPublishToInboxesWithRoomAllocatesOnce: fan-out to inboxes with room
-// starts no goroutine; the one allocation is the subscriber snapshot.
+// TestPublishToInboxesWithRoomAllocatesOnce checks publishing with room makes one allocation.
 func TestPublishToInboxesWithRoomAllocatesOnce(t *testing.T) {
 	b := newTestBus()
 	t.Cleanup(b.Close)
@@ -506,7 +501,7 @@ func TestPublishToInboxesWithRoomAllocatesOnce(t *testing.T) {
 	}
 }
 
-// waitingContext counts the waits on it: each call of Done sends on waits.
+// waitingContext sends on waits at each call of Done.
 type waitingContext struct {
 	context.Context
 	waits chan struct{}

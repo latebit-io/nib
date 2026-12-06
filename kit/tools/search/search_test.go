@@ -169,8 +169,7 @@ func TestNew_NilSearchFuncPanics(t *testing.T) {
 	New("/tmp", nil)
 }
 
-// TestTool_SatisfiesContract verifies the search tool conforms to the
-// [kit.Tool] contract when constructed with a benign no-op backend.
+// TestTool_SatisfiesContract checks the search tool meets the [kit.Tool] contract.
 func TestTool_SatisfiesContract(t *testing.T) {
 	contracttest.Tool(t, func() kit.Tool {
 		return New("/tmp", func(context.Context, string, string, Options) ([]Result, error) {
@@ -179,9 +178,7 @@ func TestTool_SatisfiesContract(t *testing.T) {
 	})
 }
 
-// TestExecute_IncompleteSearch: a backend that could not cover the
-// tree still has its matches shown, with the reason, and an empty
-// result does not read as "no matches anywhere".
+// TestExecute_IncompleteSearch checks incomplete searches show matches and the reason.
 func TestExecute_IncompleteSearch(t *testing.T) {
 	partial := []Result{{Path: "a.go", Line: 3, Text: "func A()"}}
 	for name, results := range map[string][]Result{"with matches": partial, "without": nil} {
@@ -198,8 +195,7 @@ func TestExecute_IncompleteSearch(t *testing.T) {
 	}
 }
 
-// TestExecute_IncompleteSearchWithCutPreview: when the matches alone
-// overflow the preview, the result still says the tree was not covered.
+// TestExecute_IncompleteSearchWithCutPreview checks an overflowing preview still says incomplete.
 func TestExecute_IncompleteSearchWithCutPreview(t *testing.T) {
 	many := make([]Result, 100)
 	for i := range many {

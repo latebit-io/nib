@@ -21,8 +21,7 @@ func answers(n int) [][]llm.StreamEvent {
 	return slices.Repeat([][]llm.StreamEvent{llmtest.Text("ok")}, n)
 }
 
-// TestAgentEnd_NextRunCanStartAtOnce: a consumer that answers AgentEnd
-// with the next prompt must never be told a run is still in progress.
+// TestAgentEnd_NextRunCanStartAtOnce checks Prompt is accepted right after AgentEnd.
 func TestAgentEnd_NextRunCanStartAtOnce(t *testing.T) {
 	t.Parallel()
 
@@ -54,9 +53,7 @@ func TestAgentEnd_NextRunCanStartAtOnce(t *testing.T) {
 	}
 }
 
-// TestAgentEnd_RunsDoNotInterleave: the next run is started the instant
-// the agent admits one, which is before the last AgentEnd is delivered.
-// Its events must still come after that AgentEnd.
+// TestAgentEnd_RunsDoNotInterleave checks the next run's events follow AgentEnd.
 func TestAgentEnd_RunsDoNotInterleave(t *testing.T) {
 	t.Parallel()
 
@@ -98,9 +95,7 @@ func TestAgentEnd_RunsDoNotInterleave(t *testing.T) {
 	}
 }
 
-// TestWaitForIdle_WaitsForAgentEndDelivery: the agent admits a run before
-// AgentEnd is delivered, but WaitForIdle still means the last run is all
-// the way done, AgentEnd included.
+// TestWaitForIdle_WaitsForAgentEndDelivery checks WaitForIdle returns only after AgentEnd's delivery.
 func TestWaitForIdle_WaitsForAgentEndDelivery(t *testing.T) {
 	t.Parallel()
 

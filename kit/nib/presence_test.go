@@ -17,7 +17,7 @@ import (
 	"github.com/latebit-io/nib/kit/presence"
 )
 
-// reporter sends what it is told, one line per status, to told.
+// reporter sends each status as one line to told.
 type reporter struct {
 	told chan string
 	mu   sync.Mutex
@@ -36,8 +36,7 @@ func (r *reporter) Release() error {
 	return nil
 }
 
-// await reads what the reporter was told up to want, and returns all it
-// has read since it began.
+// await reads up to want and returns everything read.
 func (r *reporter) await(want string) []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -50,9 +49,7 @@ func (r *reporter) await(want string) []string {
 	return slices.Clone(r.log)
 }
 
-// TestPresence_Run: an extension's reporter hears the agent blocked
-// while the gate asks and while a server's question waits, done at the
-// end, and released when the extension is switched off.
+// TestPresence_Run checks a reporter hears blocked, done and release.
 func TestPresence_Run(t *testing.T) {
 	_, sub := project(t)
 	r := newReporter()
@@ -66,7 +63,7 @@ func TestPresence_Run(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = a.Close() }() // nothing was started that can fail to stop
+	defer func() { _ = a.Close() }() // close error dropped
 
 	const asked = "blocked nib needs your permission to use host_tool"
 	a.Permission.SetMode(permission.Approve)
@@ -85,7 +82,7 @@ func TestPresence_Run(t *testing.T) {
 	if _, err := ag.Run(context.Background(), []llm.Message{{Role: "user", Content: "use it"}}); err != nil {
 		t.Fatal(err)
 	}
-	// Only the latest status is sent: the working between may be skipped.
+	// The working status in between may be skipped.
 	if log := r.await("done"); slices.Index(log, asked) < 1 {
 		t.Errorf("told %q; want idle, blocked on the gate, then done", log)
 	}
@@ -106,8 +103,7 @@ func TestPresence_Run(t *testing.T) {
 	r.await("released")
 }
 
-// TestEndSession: the reporters are released before the SessionEnd
-// hooks run, so no Notification hook runs after them.
+// TestEndSession checks reporters are released before SessionEnd hooks run.
 func TestEndSession(t *testing.T) {
 	_, sub := project(t)
 	r := newReporter()
@@ -121,7 +117,7 @@ func TestEndSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = a.Close() }() // nothing was started that can fail to stop
+	defer func() { _ = a.Close() }() // close error dropped
 	ag, err := a.Agent(llmtest.NewScripted(llmtest.Text("done")))
 	if err != nil {
 		t.Fatal(err)
@@ -139,8 +135,7 @@ func TestEndSession(t *testing.T) {
 	}
 }
 
-// TestNotifier: each question runs the hooks with Claude Code's type for
-// it; a status change runs nothing.
+// TestNotifier checks only questions run the Notification hooks.
 func TestNotifier(t *testing.T) {
 	var kinds []string
 	n := notifier(func(_ context.Context, kind, _ string) { kinds = append(kinds, kind) })

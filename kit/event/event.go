@@ -1,20 +1,7 @@
-// Package event defines the generic agent → frontend event vocabulary
-// shared across every kit-based agent. Coding, research, ops, or any
-// other specialization layered on the kit imports this package for the
-// [Event] interface and the lifecycle event types it owns; specializations
-// add their own domain events that also implement [Event] and flow on
-// the same channel.
-//
-// The interface uses an exported marker method ([Event.Event]) so types
-// declared outside this package can join the channel — the price of
-// extensibility is that the marker is positively opt-in rather than
-// package-sealed.
+// Package event defines the events agents send to frontends.
 package event
 
-// Event is the marker interface every type sent on a kit agent's event
-// channel implements. The marker method does nothing; types add it to
-// declare "I am an event." Frontends consume the channel and type-switch
-// on the concrete type to render or react.
+// Event marks types sent on an agent's event channel.
 type Event interface {
 	// Event marks the type as a kit agent event. No-op.
 	Event()
@@ -22,8 +9,7 @@ type Event interface {
 
 // --- Streaming + lifecycle events ---
 
-// AgentTurnStart signals the agent is starting a model turn: the run is
-// at work, after a prompt, a reply to a waiting run or a tool batch.
+// AgentTurnStart signals the agent is starting a model turn.
 type AgentTurnStart struct{}
 
 // AgentToken delivers streaming text from the LLM.
@@ -32,8 +18,7 @@ type AgentToken struct {
 	Text string
 }
 
-// AgentThought delivers the model's reasoning as it streams, as far as
-// the provider shows it: for a person to follow, not part of the answer.
+// AgentThought delivers the model's reasoning as it streams.
 type AgentThought struct {
 	// Text is the reasoning text delta.
 	Text string
@@ -41,21 +26,15 @@ type AgentThought struct {
 
 // AgentDone signals the agent loop has finished.
 type AgentDone struct {
-	// Success is true when the run completed or stopped by policy (turn
-	// cap, tool terminate); false when it was aborted, failed or truncated.
-	// A layer above the kit may clear it for reasons of its own.
+	// Success is true for a completed or policy-stopped run.
 	Success bool
 	// Reason says why the loop ended.
 	Reason EndReason
 	// Usage totals the run's turns.
 	Usage RunUsage
-	// FinalText is the last non-empty text the model wrote in this run
-	// since the last reply: the answer, with earlier narration superseded.
-	// A turn that broke off mid-stream counts with the text it streamed.
+	// FinalText is the last non-empty text the model wrote.
 	FinalText string
-	// Err is the error the run reported or, when Reason is aborted, the
-	// cause it was cancelled with: kit.ErrAborted for Cancel, a deadline, or
-	// the caller's own. Nil when it reported none, whatever Success says.
+	// Err is the run's error, or its cancellation cause.
 	Err error
 }
 
@@ -63,27 +42,23 @@ type AgentDone struct {
 type EndReason string
 
 const (
-	// EndCompleted: a one-shot run finished with nothing left to do. A
-	// run that waits for replies never completes; it ends another way.
+	// EndCompleted: a one-shot run finished with nothing left.
 	EndCompleted EndReason = "completed"
-	// EndAborted: the run was cancelled, by Cancel or the caller's context.
+	// EndAborted: Cancel or the caller's context cancelled the run.
 	EndAborted EndReason = "aborted"
 	// EndError: the run failed; an [AgentError] carries the cause.
 	EndError EndReason = "error"
 	// EndMaxTurns: the turn cap was reached; [AgentMaxTurns] precedes.
 	EndMaxTurns EndReason = "max_turns"
-	// EndTerminated: every tool result of a batch asked the run to stop.
+	// EndTerminated: a batch's tool results all asked to stop.
 	EndTerminated EndReason = "terminated"
-	// EndTruncated: the provider ran out of output budget and the turn
-	// was not retried.
+	// EndTruncated: the output budget ran out with no retry.
 	EndTruncated EndReason = "truncated"
 )
 
-// RunUsage totals the provider-reported usage of every turn in a run.
-// Unlike [AgentTurnUsage] events, which are dropped when a subscriber
-// lags, the total is always complete.
+// RunUsage totals the provider-reported usage of a run's turns.
 type RunUsage struct {
-	// Turns is the number of LLM turns that ran to their end.
+	// Turns counts LLM turns that ran to their end.
 	Turns int
 	// ToolCalls is the number of tool calls the model requested.
 	ToolCalls int
@@ -104,47 +79,38 @@ type AgentError struct {
 }
 
 // AgentToolCall signals the agent is invoking a tool.
-// Emitted before execution so the frontend can show what the agent is doing.
 type AgentToolCall struct {
 	// Name is the tool name (e.g., "search_project", "read_file").
 	Name string
 	// Args is the raw JSON arguments for the tool call.
 	Args string
-	// CallID identifies the call; its [AgentToolResult] carries the same
-	// one. Empty when the publisher does not track calls.
+	// CallID identifies the call; its [AgentToolResult] carries the same.
 	CallID string
 }
 
-// AgentToolResult signals a tool call finished. Calls that ran together
-// report as each one finishes. A call cut short by a cancelled run, or
-// refused before it ran, may have no result event at all.
+// AgentToolResult signals a tool call finished.
 type AgentToolResult struct {
 	// CallID is the [AgentToolCall.CallID] of the call that finished.
 	CallID string
 	// Name is the tool name, as in the call's [AgentToolCall].
 	Name string
-	// Args are the call's arguments at its end: a hook may have rewritten
-	// those its [AgentToolCall] carried, or blocked the call.
+	// Args are the call's arguments at its end.
 	Args string
 	// IsError is true when the tool reported a failure.
 	IsError bool
-	// Output is the text the model is given as the call's result.
+	// Output is the result text the model is given.
 	Output string
 }
 
-// AgentWaiting signals the agent finished its turn and is waiting for user input.
-// The frontend should enable the input prompt so the developer can continue
-// the conversation. The agent goroutine is blocked until Reply() is called.
+// AgentWaiting signals the agent is waiting for user input.
 type AgentWaiting struct {
-	// Finished is true when a BeforePark hook said the work is all done,
-	// so a frontend can tell that from "your turn to reply".
+	// Finished: a BeforePark hook said the work is done.
 	Finished bool
 }
 
-// AgentMaxTurns signals the run stopped at the configured turn cap. A
-// policy stop, not a failure: [AgentDone] follows with Success true.
+// AgentMaxTurns signals the run stopped at the turn cap.
 type AgentMaxTurns struct {
-	// Turns is the number of LLM turns taken since the last user input.
+	// Turns counts LLM turns since the last user input.
 	Turns int
 }
 
@@ -160,7 +126,7 @@ type AgentTurnUsage struct {
 	CompletionTokens int
 	// CachedTokens is the provider-reported cached input tokens (0 if unavailable).
 	CachedTokens int
-	// ToolCalls is the number of tool calls dispatched in this turn.
+	// ToolCalls counts the tool calls dispatched in this turn.
 	ToolCalls int
 }
 

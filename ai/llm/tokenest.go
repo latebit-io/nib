@@ -3,35 +3,25 @@ package llm
 import "encoding/json"
 
 // EstimateTokens returns a rough token count for a string.
-// Uses ~4 characters per token heuristic — accurate within ~15% for
-// English text and source code. Zero external dependencies.
 func EstimateTokens(s string) int {
 	return (len(s) + 3) / 4
 }
 
-// InputEstimate holds estimated token counts for each category of a
-// chat completion request. All values are client-side approximations.
+// InputEstimate holds a request's estimated token counts per category.
 type InputEstimate struct {
 	// System is the estimated system prompt tokens.
 	System int
 	// Tools is the estimated tool definition tokens.
 	Tools int
-	// History is the estimated tokens for all messages between the system
-	// prompt and the new content (the conversation prefix that grows each turn).
+	// History estimates messages between the system prompt and New.
 	History int
-	// New is the estimated tokens for the latest user/tool messages — the
-	// content added since the last turn.
+	// New estimates user/tool messages added since the last turn.
 	New int
 	// Total is the sum of all categories.
 	Total int
 }
 
-// EstimateMessageTokens breaks down a chat completion request into
-// estimated token counts per category. The categorization:
-//   - messages[0] with role "system" → System
-//   - tools (serialized) → Tools
-//   - messages between system and new content → History
-//   - trailing block of new messages (from the last assistant message onward) → New
+// EstimateMessageTokens estimates a request's tokens per category.
 func EstimateMessageTokens(messages []Message, tools []ToolDef) InputEstimate {
 	var est InputEstimate
 
@@ -54,12 +44,7 @@ func EstimateMessageTokens(messages []Message, tools []ToolDef) InputEstimate {
 		start = 1
 	}
 
-	// Find the boundary between history and new content.
-	// New content = the trailing run of messages after the last assistant message.
-	// In a typical multi-turn conversation:
-	//   [system, user, assistant, tool, tool, user] → new = [user] (last user msg)
-	//   [system, user, assistant, tool, tool, assistant, tool, user] → new = [user]
-	//   [system, user] → new = [user] (first turn, no history)
+	// New content is everything after the last assistant message.
 	newStart := findNewContentStart(messages, start)
 
 	// History = everything between system and new content.
@@ -76,10 +61,7 @@ func EstimateMessageTokens(messages []Message, tools []ToolDef) InputEstimate {
 	return est
 }
 
-// findNewContentStart returns the index where "new content" begins.
-// New content is the trailing block of messages that were added in the
-// current turn — everything after the last assistant message in the array.
-// If there's no assistant message, the first non-system message is new.
+// findNewContentStart returns the index where new content begins.
 func findNewContentStart(messages []Message, start int) int {
 	lastAssistant := -1
 	for i := start; i < len(messages); i++ {
@@ -93,8 +75,7 @@ func findNewContentStart(messages []Message, start int) int {
 	return lastAssistant + 1
 }
 
-// estimateMessage returns the estimated token count for a single message,
-// including role overhead (~4 tokens per message for role/formatting).
+// estimateMessage estimates one message's tokens, role overhead included.
 func estimateMessage(m Message) int {
 	tokens := 4 // per-message overhead (role, separators)
 	tokens += EstimateTokens(m.Content)

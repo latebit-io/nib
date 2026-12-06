@@ -9,8 +9,7 @@ import (
 	"github.com/latebit-io/nib/ai/llm"
 )
 
-// run builds one user turn followed by a tool round per body: an
-// assistant call and its result. Tools are named from names in order.
+// run builds a user turn and per-body tool rounds.
 func run(names []string, bodies ...string) []llm.Message {
 	msgs := []llm.Message{{Role: "system", Content: "sys"}, {Role: "user", Content: "go"}}
 	for i, body := range bodies {
@@ -31,8 +30,7 @@ func transform(t *testing.T, h func(context.Context, []llm.Message) ([]llm.Messa
 	return out
 }
 
-// TestHooks_CutsWhatWasAlreadySent: the results of the latest tool
-// round go whole; earlier large ones are cut to a head and a marker.
+// TestHooks_CutsWhatWasAlreadySent checks only results already sent are cut.
 func TestHooks_CutsWhatWasAlreadySent(t *testing.T) {
 	big := strings.Repeat("é", 5000)
 	msgs := run([]string{"read_file"}, big, "small", big)
@@ -48,7 +46,7 @@ func TestHooks_CutsWhatWasAlreadySent(t *testing.T) {
 	if msgs[3].Content != big {
 		t.Error("the input must not be modified")
 	}
-	// The same conversation gives the same request: a prompt cache depends on it.
+	// The same conversation gives the same request.
 	if again := transform(t, h, msgs); again[3].Content != out[3].Content {
 		t.Error("the transform is not deterministic")
 	}
@@ -58,9 +56,7 @@ func TestHooks_CutsWhatWasAlreadySent(t *testing.T) {
 	}
 }
 
-// TestHooks_ReducesOlderOutputOnceTheHistoryIsLong: in one long run
-// with a single user message, older results become a line, and later
-// rounds leave everything already sent exactly as it was.
+// TestHooks_ReducesOlderOutputOnceTheHistoryIsLong checks older results shrink to a line.
 func TestHooks_ReducesOlderOutputOnceTheHistoryIsLong(t *testing.T) {
 	big := strings.Repeat("line of output\n", 400) // 6000 bytes, 4 KiB once cut
 	bodies := make([]string, 40)
@@ -80,8 +76,7 @@ func TestHooks_ReducesOlderOutputOnceTheHistoryIsLong(t *testing.T) {
 	if est := llm.EstimateMessageTokens(out, nil).History; est >= threshold {
 		t.Errorf("history is still %d estimated tokens", est)
 	}
-	// Two more rounds: what was reduced stays reduced, the round that was
-	// whole is now only cut, and nothing earlier is rewritten.
+	// After two more rounds, reduced results stay reduced.
 	more := append(append([]llm.Message(nil), msgs...), run([]string{"read_file"}, big, big)[2:]...)
 	next := transform(t, h, more)
 	for i := range out[:len(out)-1] {
@@ -98,8 +93,7 @@ func TestHooks_ReducesOlderOutputOnceTheHistoryIsLong(t *testing.T) {
 	}
 }
 
-// TestHooks_ExemptTools: a skill's instructions are a tool result and
-// must survive whole, however old and however long the history.
+// TestHooks_ExemptTools checks an exempt tool's result survives whole.
 func TestHooks_ExemptTools(t *testing.T) {
 	big := strings.Repeat("x", 9000)
 	bodies := make([]string, 40)
@@ -116,8 +110,7 @@ func TestHooks_ExemptTools(t *testing.T) {
 	}
 }
 
-// TestNow: asked, the next request reduces what was sent to a line
-// however short the history, and the mark stays where it moved.
+// TestNow checks Now reduces results despite a short history.
 func TestNow(t *testing.T) {
 	body := strings.Repeat("x", stubMinBytes+1)
 	msgs := append(run([]string{"read_file"}, body, body), llm.Message{Role: "assistant", Content: "done"})
@@ -136,8 +129,7 @@ func TestNow(t *testing.T) {
 	}
 }
 
-// TestHooks_ReducesOlderImages: once older output is reduced, an old
-// result's pictures go with its text; the latest round keeps its own.
+// TestHooks_ReducesOlderImages checks a reduced result loses its images.
 func TestHooks_ReducesOlderImages(t *testing.T) {
 	big := strings.Repeat("line of output\n", 400)
 	bodies := make([]string, 40)

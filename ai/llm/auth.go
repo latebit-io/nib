@@ -5,19 +5,16 @@ import (
 	"net/http"
 )
 
-// Auth sets authentication headers on outgoing HTTP requests to LLM providers.
-// Implementations handle both static API keys and dynamic OAuth tokens.
+// Auth sets authentication headers on requests to LLM providers.
 type Auth interface {
-	// Authenticate adds auth headers to the request. The context allows
-	// token refresh operations to be cancelled.
+	// Authenticate adds auth headers to the request.
 	Authenticate(ctx context.Context, req *http.Request) error
 }
 
 // StaticKeyAuth implements Auth with a fixed API key.
 type StaticKeyAuth string
 
-// Authenticate sets the Authorization: Bearer header with the static key.
-// Skips the header if the key is empty.
+// Authenticate sets Authorization: Bearer with the static key.
 func (k StaticKeyAuth) Authenticate(_ context.Context, req *http.Request) error {
 	if k != "" {
 		req.Header.Set("Authorization", "Bearer "+string(k))

@@ -13,16 +13,10 @@ import (
 	"strings"
 )
 
-// anthropicDefaultMaxTokens is the initial output-token cap for Anthropic
-// requests. Anthropic's API requires max_tokens on every request. 16384 is
-// conservative enough to work across all current Claude models while still
-// leaving plenty of headroom for normal coding turns; the agent escalates
-// via SetMaxTokens when a turn is truncated.
+// anthropicDefaultMaxTokens is the initial output-token cap for Anthropic requests.
 const anthropicDefaultMaxTokens = 16384
 
 // AnthropicAPI implements Provider using the Anthropic Messages API.
-// It translates the codebase's OpenAI-shaped Message/ToolCall types to the Anthropic
-// content-block format and parses the Anthropic SSE streaming response.
 type AnthropicAPI struct {
 	auth          Auth
 	baseURL       string
@@ -31,8 +25,7 @@ type AnthropicAPI struct {
 	effort        Effort // reasoning effort; "" sends no thinking config
 	client        *http.Client
 
-	// maxTokensState starts at anthropicDefaultMaxTokens: the Messages
-	// API requires max_tokens on every request.
+	// maxTokensState starts at anthropicDefaultMaxTokens.
 	maxTokensState
 }
 
@@ -41,12 +34,10 @@ var _ OutputCapEscalator = (*AnthropicAPI)(nil)
 // anthropicProviderName labels errors and [AuthError.Provider].
 const anthropicProviderName = "anthropic"
 
-// anthropicVersion is the API version header required by the Anthropic API.
+// anthropicVersion is the Anthropic API version header value.
 const anthropicVersion = "2023-06-01"
 
-// NewAnthropicAPI creates an AnthropicAPI provider. effort enables
-// extended thinking: adaptive at that effort on current models, a mapped
-// budget on pre-4.6 ones ("" sends no thinking config).
+// NewAnthropicAPI creates an AnthropicAPI provider.
 func NewAnthropicAPI(baseURL, model string, auth Auth, promptCaching bool, effort Effort) *AnthropicAPI {
 	return &AnthropicAPI{
 		auth:           auth,
@@ -59,12 +50,10 @@ func NewAnthropicAPI(baseURL, model string, auth Auth, promptCaching bool, effor
 	}
 }
 
-// AnthropicKeyAuth implements Auth by setting the x-api-key header,
-// which is the standard authentication method for the Anthropic API.
+// AnthropicKeyAuth implements Auth by setting the x-api-key header.
 type AnthropicKeyAuth string
 
-// Authenticate sets the x-api-key header with the static key.
-// Skips the header if the key is empty.
+// Authenticate sets the x-api-key header to the static key.
 func (k AnthropicKeyAuth) Authenticate(_ context.Context, req *http.Request) error {
 	if k != "" {
 		req.Header.Set("x-api-key", string(k))
@@ -87,14 +76,11 @@ type anthropicRequest struct {
 	OutputConfig *anthropicOutputConfig `json:"output_config,omitempty"`
 }
 
-// anthropicThinking configures extended thinking: "adaptive" (depth set by
-// output_config.effort) on Claude 4.6+, or "enabled" with a fixed budget on
-// older models. Current models reject budget_tokens with a 400.
+// anthropicThinking configures extended thinking, "adaptive" or "enabled" with budget.
 type anthropicThinking struct {
 	Type         string `json:"type"`
 	BudgetTokens int    `json:"budget_tokens,omitempty"`
-	// Display "summarized" streams a summary of the thinking; current
-	// models default to "omitted", which streams empty thinking text.
+	// Display "summarized" streams a summary of the thinking.
 	Display string `json:"display,omitempty"`
 }
 
@@ -103,9 +89,7 @@ type anthropicOutputConfig struct {
 	Effort string `json:"effort"`
 }
 
-// anthropicBudgetModels are the model-ID prefixes that predate adaptive
-// thinking (before Claude 4.6) and so take a fixed budget_tokens. Anything
-// else, including models newer than this list, gets adaptive thinking.
+// anthropicBudgetModels are model-ID prefixes taking a fixed budget_tokens.
 var anthropicBudgetModels = []string{
 	"claude-3",
 	"claude-opus-4-0", "claude-opus-4-1", "claude-opus-4-2025", "claude-opus-4-5",
@@ -119,8 +103,7 @@ func anthropicBudgetThinking(model string) bool {
 	return slices.ContainsFunc(anthropicBudgetModels, func(p string) bool { return strings.HasPrefix(m, p) })
 }
 
-// anthropicEffort maps an effort to the API level. Claude 4.6 predates
-// xhigh (added with Opus 4.7), so it steps down to high there.
+// anthropicEffort maps effort to API level; 4.6 downgrades xhigh.
 func anthropicEffort(model string, e Effort) string {
 	m := strings.ToLower(model)
 	if e == EffortXHigh && (strings.HasPrefix(m, "claude-opus-4-6") || strings.HasPrefix(m, "claude-sonnet-4-6")) {
@@ -129,9 +112,7 @@ func anthropicEffort(model string, e Effort) string {
 	return string(e)
 }
 
-// anthropicThinkingBudget maps an effort level to an extended-thinking
-// token budget (also the max_tokens headroom for adaptive thinking).
-// Returns 0 for an unset/unrecognized effort, which sends no thinking config.
+// anthropicThinkingBudget maps effort to thinking tokens; 0 for none.
 func anthropicThinkingBudget(e Effort) int {
 	switch e {
 	case EffortLow:
@@ -204,8 +185,7 @@ type anthropicContentBlockStart struct {
 		Name  string          `json:"name,omitempty"`
 		Text  string          `json:"text,omitempty"`
 		Input json.RawMessage `json:"input,omitempty"`
-		// Data is the opaque payload of a redacted_thinking block, which
-		// arrives whole on block start (no deltas follow).
+		// Data is the opaque payload of a redacted_thinking block.
 		Data string `json:"data,omitempty"`
 	} `json:"content_block"`
 }
@@ -217,8 +197,7 @@ type anthropicContentBlockDelta struct {
 		Type        string `json:"type"`
 		Text        string `json:"text,omitempty"`
 		PartialJSON string `json:"partial_json,omitempty"`
-		// Thinking is the delta text for a thinking_delta; Signature is the
-		// (single) signature_delta over a completed thinking block.
+		// Thinking is a thinking_delta's text; Signature a block's signature_delta.
 		Thinking  string `json:"thinking,omitempty"`
 		Signature string `json:"signature,omitempty"`
 	} `json:"delta"`
@@ -247,19 +226,15 @@ type anthropicUsage struct {
 
 // --- Message translation ---
 
-// convertAssistantMessage converts an assistant Message with optional tool calls
-// into Anthropic content blocks.
+// convertAssistantMessage converts an assistant Message into Anthropic content blocks.
 func convertAssistantMessage(m Message) anthropicMessage {
 	var blocks []anthropicContent
-	// Reasoning blocks MUST lead the assistant turn: Anthropic requires the
-	// thinking block first and replayed verbatim (with its signature) when
-	// the turn is followed by tool results, or the request 400s.
+	// Reasoning blocks lead the assistant turn, replayed verbatim.
 	if m.Reasoning != nil {
 		for _, rb := range m.Reasoning.Blocks {
 			switch rb.Type {
 			case "thinking":
-				// Replay verbatim: with display omitted the text is "", and the
-				// API still requires the thinking key, so it must not be dropped.
+				// The thinking key is sent even with empty text.
 				blocks = append(blocks, anthropicContent{Type: "thinking", Thinking: &rb.Text, Signature: rb.Signature})
 			case "redacted_thinking":
 				blocks = append(blocks, anthropicContent{Type: "redacted_thinking", Data: rb.Data})
@@ -280,33 +255,28 @@ func convertAssistantMessage(m Message) anthropicMessage {
 	return anthropicMessage{Role: "assistant", Content: blocks}
 }
 
-// parseToolInput parses a JSON arguments string into a value suitable for
-// the Anthropic tool_use input field.
+// parseToolInput parses JSON arguments for the tool_use input field.
 func parseToolInput(args string) any {
 	if args == "" {
 		return map[string]any{}
 	}
 	var input any
 	if err := json.Unmarshal([]byte(args), &input); err != nil {
-		// Falling back to the raw (invalid-JSON) string would later fail
-		// json.Marshal of the WHOLE request, poisoning every subsequent
-		// call. Degrade only this one bad input to an empty object.
+		// Unparseable arguments become an empty object.
 		slog.Warn("anthropic: unparseable tool arguments, substituting empty object", "err", err)
 		return json.RawMessage("{}")
 	}
 	return input
 }
 
-// anthropicSource is where an image block's picture comes from: here
-// always the bytes themselves.
+// anthropicSource is an image block's picture source: its bytes.
 type anthropicSource struct {
 	Type      string `json:"type"` // "base64"
 	MediaType string `json:"media_type"`
 	Data      []byte `json:"data"` // base64 in JSON, written straight into the body
 }
 
-// anthropicBlocks is a message's text and images as content blocks. The
-// text is left out when images stand alone: an empty text block is refused.
+// anthropicBlocks returns text and images as content blocks.
 func anthropicBlocks(text string, images []Image) []anthropicContent {
 	return contentParts(text, images,
 		func(t string) anthropicContent { return anthropicContent{Type: "text", Text: t} },
@@ -315,8 +285,7 @@ func anthropicBlocks(text string, images []Image) []anthropicContent {
 		})
 }
 
-// batchToolResult appends a tool_result block to the message list, batching
-// consecutive tool results into a single user message.
+// batchToolResult batches consecutive tool_result blocks into one user message.
 func batchToolResult(msgs []anthropicMessage, block anthropicContent) []anthropicMessage {
 	if n := len(msgs); n > 0 {
 		prev := &msgs[n-1]
@@ -370,7 +339,7 @@ func (a *AnthropicAPI) buildAnthropicRequest(messages []Message, tools []ToolDef
 		case "assistant":
 			anthropicMsgs = append(anthropicMsgs, convertAssistantMessage(m))
 		case "tool":
-			// A result with images is a list of blocks; one without stays text.
+			// Results with images are blocks; others stay text.
 			var content any = m.Content
 			if len(m.Images) > 0 {
 				content = anthropicBlocks(m.Content, m.Images)
@@ -403,9 +372,7 @@ func (a *AnthropicAPI) buildAnthropicRequest(messages []Message, tools []ToolDef
 		Tools:     convertToolDefs(tools, a.promptCaching),
 		Stream:    true,
 	}
-	// Extended thinking when effort is set. max_tokens covers thinking AND
-	// output, so the mapped budget goes on top of the output cap either way:
-	// as the fixed budget on pre-4.6 models, as headroom for adaptive.
+	// With effort set, max_tokens adds the thinking budget.
 	if budget := anthropicThinkingBudget(a.effort); budget > 0 {
 		req.MaxTokens = budget + maxTokens
 		if anthropicBudgetThinking(a.model) {
@@ -420,8 +387,7 @@ func (a *AnthropicAPI) buildAnthropicRequest(messages []Message, tools []ToolDef
 
 // --- Streaming ---
 
-// Stream sends a chat completion request to the Anthropic Messages API
-// and returns a channel of streaming events.
+// Stream sends a Messages API request; returns streaming events.
 func (a *AnthropicAPI) Stream(ctx context.Context, messages []Message, tools []ToolDef) (<-chan StreamEvent, error) {
 	apiReq := a.buildAnthropicRequest(messages, tools)
 	body, err := json.Marshal(apiReq)
@@ -452,8 +418,7 @@ type anthropicBlockState struct {
 	toolID    string
 	toolName  string
 	args      strings.Builder
-	// thinking accumulates a thinking block's text; signature is its
-	// verbatim signature; data is a redacted_thinking block's opaque payload.
+	// thinking, signature and data hold a reasoning block's contents.
 	thinking  strings.Builder
 	signature string
 	data      string
@@ -464,19 +429,14 @@ type anthropicStreamState struct {
 	usage      *Usage
 	blocks     map[int]*anthropicBlockState
 	inputUsage *anthropicUsage
-	// truncated is set when the Anthropic message_delta reports
-	// stop_reason="max_tokens", i.e., the model hit the output cap.
+	// truncated is set when message_delta reports stop_reason="max_tokens".
 	truncated bool
-	// thought is set once thinking has streamed, from block thoughtIn: a
-	// later block's thinking opens with a break, or the two run together.
+	// thought is set once block thoughtIn has streamed thinking.
 	thought   bool
 	thoughtIn int
 }
 
-// handleBlockStart processes a content_block_start event. A non-nil error
-// is terminal — the caller ends the stream with it; nil continues. A
-// malformed block_start is tolerated (logged, nil) since it carries no
-// state we depend on.
+// handleBlockStart processes a content_block_start event; errors are terminal.
 func (s *anthropicStreamState) handleBlockStart(data string) error {
 	var evt anthropicContentBlockStart
 	if err := json.Unmarshal([]byte(data), &evt); err != nil {
@@ -486,9 +446,7 @@ func (s *anthropicStreamState) handleBlockStart(data string) error {
 	if evt.Index < 0 || evt.Index >= maxToolCalls {
 		return fmt.Errorf("content block index out of bounds (max %d)", maxToolCalls)
 	}
-	// A redacted_thinking payload arrives whole here; bound it like the
-	// streamed text path so an oversized block cannot be persisted and
-	// replayed.
+	// A whole redacted_thinking payload is bounded by maxThinkingBytes.
 	if len(evt.ContentBlock.Data) > maxThinkingBytes {
 		return fmt.Errorf("redacted thinking exceeded %d bytes", maxThinkingBytes)
 	}
@@ -501,9 +459,7 @@ func (s *anthropicStreamState) handleBlockStart(data string) error {
 	return nil
 }
 
-// handleBlockDelta processes a content_block_delta event. It returns the
-// event to stream for a text or thinking delta, else nil, and a non-nil
-// error when a size limit is exceeded — the caller ends the stream with it.
+// handleBlockDelta processes a content_block_delta, returning any event to stream.
 func (s *anthropicStreamState) handleBlockDelta(data string) (*StreamEvent, error) {
 	var evt anthropicContentBlockDelta
 	if err := json.Unmarshal([]byte(data), &evt); err != nil {
@@ -526,9 +482,7 @@ func (s *anthropicStreamState) handleBlockDelta(data string) (*StreamEvent, erro
 		}
 		block.args.WriteString(evt.Delta.PartialJSON)
 	case "thinking_delta":
-		// Kept for replay and shown apart from the answer. Overflow aborts: a
-		// truncated text would no longer match its signature, and the next
-		// turn would 400.
+		// Thinking is kept for replay; overflow aborts the stream.
 		if block.thinking.Len()+len(evt.Delta.Thinking) > maxThinkingBytes {
 			return nil, fmt.Errorf("thinking exceeded %d bytes", maxThinkingBytes)
 		}
@@ -574,9 +528,7 @@ func (s *anthropicStreamState) finalEvent() StreamEvent {
 	}
 }
 
-// dispatchEvent processes a single SSE event, sending text tokens and the
-// final event to ch. Returns stop once the stream is complete or ctx is
-// cancelled, or a terminal error for [scanSSE] to surface.
+// dispatchEvent processes one SSE event, sending events to ch.
 func (s *anthropicStreamState) dispatchEvent(ctx context.Context, eventType, data string, ch chan<- StreamEvent) (stop bool, err error) {
 	switch eventType {
 	case "message_start":
@@ -590,8 +542,7 @@ func (s *anthropicStreamState) dispatchEvent(ctx context.Context, eventType, dat
 		// Terminal errors: index out of bounds, oversized redacted block.
 		return false, s.handleBlockStart(data)
 	case "content_block_delta":
-		// Terminal on tool-arg or thinking-text overflow, rather than
-		// persist a signature-mismatched trace that 400s on the next turn.
+		// Tool-arg or thinking-text overflow is terminal.
 		ev, err := s.handleBlockDelta(data)
 		if err != nil || ev == nil {
 			return false, err
@@ -613,8 +564,6 @@ func (s *anthropicStreamState) dispatchEvent(ctx context.Context, eventType, dat
 }
 
 // readAnthropicSSE dispatches Anthropic SSE events through [scanSSE].
-// message_stop emits the final event; clean EOF without one falls back to
-// the same accumulated state.
 func (a *AnthropicAPI) readAnthropicSSE(ctx context.Context, body io.ReadCloser, ch chan<- StreamEvent) {
 	state := &anthropicStreamState{blocks: make(map[int]*anthropicBlockState)}
 	scanSSE(ctx, body, ch, anthropicProviderName, func(eventType, data string) (bool, error) {
@@ -622,8 +571,7 @@ func (a *AnthropicAPI) readAnthropicSSE(ctx context.Context, body io.ReadCloser,
 	}, state.finalEvent)
 }
 
-// mergeAnthropicUsage combines input usage (from message_start) with output
-// usage (from message_delta) into the internal Usage type.
+// mergeAnthropicUsage merges message_start and message_delta usage into a Usage.
 func mergeAnthropicUsage(input, output *anthropicUsage) *Usage {
 	u := &Usage{}
 	if input != nil {
@@ -665,10 +613,7 @@ func finalizeAnthropicBlocks(blocks map[int]*anthropicBlockState) []ToolCall {
 	return calls
 }
 
-// finalizeReasoning collects the thinking / redacted_thinking blocks into
-// a reasoning trace, preserving their order (block index) so replay is
-// faithful. Returns nil when the response contained no reasoning, keeping
-// the common (non-thinking) path's StreamEvent.Reasoning nil.
+// finalizeReasoning builds the index-ordered reasoning trace; nil without reasoning.
 func finalizeReasoning(blocks map[int]*anthropicBlockState) *ReasoningTrace {
 	var out []ReasoningBlock
 	for _, i := range slices.Sorted(maps.Keys(blocks)) {
@@ -698,8 +643,7 @@ type anthropicModelsResponse struct {
 	} `json:"data"`
 }
 
-// ListModels queries the Anthropic /v1/models endpoint.
-// This validates auth and returns available models.
+// ListModels queries the Anthropic /v1/models endpoint for available models.
 func (a *AnthropicAPI) ListModels(ctx context.Context) ([]ModelInfo, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.baseURL+"/v1/models", nil)
 	if err != nil {
@@ -714,10 +658,10 @@ func (a *AnthropicAPI) ListModels(ctx context.Context) ([]ModelInfo, error) {
 	if err != nil {
 		return nil, fmt.Errorf("llm: list models: %w", err)
 	}
-	defer func() { _ = resp.Body.Close() }() // HTTP response body close rarely fails
+	defer func() { _ = resp.Body.Close() }() // close error dropped
 
 	if resp.StatusCode != http.StatusOK {
-		_, _ = io.ReadAll(io.LimitReader(resp.Body, 1024)) // drain body for connection reuse; content not needed
+		_, _ = io.ReadAll(io.LimitReader(resp.Body, 1024)) // drains the body; content and error dropped
 		return nil, fmt.Errorf("llm: list models: HTTP %d", resp.StatusCode)
 	}
 

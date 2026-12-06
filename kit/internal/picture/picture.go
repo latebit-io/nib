@@ -1,5 +1,4 @@
-// Package picture decides which images nib passes to a model: the types,
-// sizes and dimensions every provider nib speaks to takes.
+// Package picture decides which images go to a model.
 package picture
 
 import (
@@ -18,30 +17,26 @@ import (
 )
 
 const (
-	// MaxBytes is the largest image passed on: Anthropic refuses one whose
-	// base64 is over 5 MB, and base64 is four bytes for three.
+	// MaxBytes is the largest image passed on, in bytes.
 	MaxBytes = 5_000_000 * 3 / 4
-	// MaxSide is the most pixels an image may have on its longer side.
+	// MaxSide caps an image's longer side, in pixels.
 	MaxSide = 8000
-	// MaxCount is how many images one message or tool result may carry.
+	// MaxCount caps images per message or tool result.
 	MaxCount = 20
-	// MaxTotalBytes bounds the images of one message together, below the
-	// size of a whole request the providers take.
+	// MaxTotalBytes bounds one message's images together.
 	MaxTotalBytes = 20 << 20
 )
 
-// ErrNotImage is data that is not an image of a type a model takes.
+// ErrNotImage reports data that is not a supported image.
 var ErrNotImage = errors.New("not a PNG, JPEG, GIF or WebP image")
 
-// types are the image types every provider nib speaks to takes.
+// types are the image types every provider takes.
 var types = []string{"image/png", "image/jpeg", "image/gif", "image/webp"}
 
 // Allowed reports whether a model takes images of mediaType.
 func Allowed(mediaType string) bool { return slices.Contains(types, mediaType) }
 
-// New returns data as an image a model can be shown, or why it cannot.
-// Its type is read from its bytes: a label given with it may be wrong,
-// and a provider refuses an image whose type does not match.
+// New wraps data as an image typed by its bytes.
 func New(data []byte) (llm.Image, error) {
 	switch {
 	case len(data) == 0:
@@ -59,7 +54,7 @@ func New(data []byte) (llm.Image, error) {
 	return llm.Image{MediaType: "image/" + format, Data: data}, nil
 }
 
-// Fits reports why images cannot go together in one message, or nil.
+// Fits returns why images exceed one message, or nil.
 func Fits(images []llm.Image) error {
 	total := 0
 	for _, img := range images {

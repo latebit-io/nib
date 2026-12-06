@@ -16,15 +16,12 @@ import (
 	"unicode/utf8"
 )
 
-// errBody yields data, then fails the read — a connection drop mid-stream.
+// errBody yields data, then fails the read with err.
 func errBody(data string, err error) io.ReadCloser {
 	return io.NopCloser(io.MultiReader(strings.NewReader(data), iotest.ErrReader(err)))
 }
 
-// TestCodexSSE_ScannerErrorEmitsTerminalErr: a read failure with ctx live
-// must end the stream with a terminal Err, never a clean Done — the agent
-// would otherwise treat possibly partial tool calls as a completion — and
-// the incomplete event pending at the failure is discarded.
+// TestCodexSSE_ScannerErrorEmitsTerminalErr checks a read failure yields a terminal Err.
 func TestCodexSSE_ScannerErrorEmitsTerminalErr(t *testing.T) {
 	body := errBody(
 		"data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n"+
@@ -46,15 +43,9 @@ func TestCodexSSE_ScannerErrorEmitsTerminalErr(t *testing.T) {
 	}
 }
 
-// TestScanSSE_CleanEOFEmitsTerminal covers the shared loop's fallback: no
-// stop from the dispatcher, body ends cleanly, terminal() is emitted once.
+// TestScanSSE_CleanEOFEmitsTerminal checks a clean EOF emits terminal() once.
 func TestScanSSE_CleanEOFEmitsTerminal(t *testing.T) {
-	// Five events: typed multi-line data (joined by \n), an untyped one
-	// (the type does not carry over), a value keeping its extra leading
-	// and trailing spaces (only one leading space is stripped), a
-	// colon-less "data" field (empty value, still an event), and a
-	// trailing one without a final blank line (dispatched at clean EOF).
-	// Comments, id, retry, and unknown fields are skipped.
+	// Five events, plus comments, id, retry and unknown fields.
 	body := io.NopCloser(strings.NewReader(
 		"event: ping\ndata: a1\ndata: a2\n\n: comment\nid: 7\ndata: b\n\ndata:  sp \n\ndata\n\ndatabase: nope\ndata: c\n"))
 	ch := make(chan StreamEvent, 4)
@@ -80,10 +71,7 @@ func TestScanSSE_CleanEOFEmitsTerminal(t *testing.T) {
 	}
 }
 
-// TestScanSSE_EndOfStreamPolicy: "[DONE]" ends the stream like clean EOF
-// (later events never dispatch), a nil terminal turns that end into
-// errStreamEnded, and an onEvent error becomes the provider-prefixed
-// terminal Err.
+// TestScanSSE_EndOfStreamPolicy checks "[DONE]", a nil terminal and onEvent errors.
 func TestScanSSE_EndOfStreamPolicy(t *testing.T) {
 	boom := errors.New("boom")
 	cases := []struct {
@@ -128,13 +116,11 @@ func TestScanSSE_EndOfStreamPolicy(t *testing.T) {
 	}
 }
 
-// TestStream_401ReturnsAuthErrorAndInvalidates: every HTTP adapter must
-// turn a 401 into a typed AuthError and discard the credential through
-// the CredentialInvalidator port, not just Codex.
+// TestStream_401ReturnsAuthErrorAndInvalidates checks each adapter's 401: AuthError, credential discarded.
 func TestStream_401ReturnsAuthErrorAndInvalidates(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
-		_, _ = w.Write([]byte(`{"error":{"message":"bad key","code":"invalid_api_key"}}`)) // test server; write error irrelevant
+		_, _ = w.Write([]byte(`{"error":{"message":"bad key","code":"invalid_api_key"}}`)) // write result dropped
 	}))
 	defer srv.Close()
 
@@ -164,8 +150,7 @@ func TestStream_401ReturnsAuthErrorAndInvalidates(t *testing.T) {
 	}
 }
 
-// TestStream_Non401ErrorIsStatusError: a 500 is a typed status error
-// carrying the body, and never touches the credential.
+// TestStream_Non401ErrorIsStatusError checks a 500 is a StatusError, credential untouched.
 func TestStream_Non401ErrorIsStatusError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "boom", http.StatusInternalServerError)
@@ -186,9 +171,7 @@ func TestStream_Non401ErrorIsStatusError(t *testing.T) {
 	}
 }
 
-// blockingBody serves one chunk, then blocks every further Read until
-// Close, after which it reports clean EOF — a connection that stalls
-// mid-stream and then closes without error.
+// blockingBody serves one chunk, then blocks Reads until Close.
 type blockingBody struct {
 	chunk  string
 	served bool
@@ -214,10 +197,7 @@ func (b *blockingBody) Close() error {
 	return nil
 }
 
-// TestScanSSE_StalledReadEmitsStalledNotTerminal: a Read that never
-// returns trips the watchdog; the closed body's clean EOF must then
-// surface errStreamStalled, never terminal() success. Events served
-// before the stall still dispatch.
+// TestScanSSE_StalledReadEmitsStalledNotTerminal checks a stalled read surfaces errStreamStalled.
 func TestScanSSE_StalledReadEmitsStalledNotTerminal(t *testing.T) {
 	prev := sseIdleTimeout
 	sseIdleTimeout = 20 * time.Millisecond
@@ -244,9 +224,7 @@ func TestScanSSE_StalledReadEmitsStalledNotTerminal(t *testing.T) {
 	}
 }
 
-// TestScanSSE_SlowConsumerIsNotAStall: idle time is measured across the
-// blocking read only, so a dispatcher that takes longer than the idle
-// timeout (downstream backpressure) does not trip the watchdog.
+// TestScanSSE_SlowConsumerIsNotAStall checks a slow dispatcher leaves the watchdog untripped.
 func TestScanSSE_SlowConsumerIsNotAStall(t *testing.T) {
 	prev := sseIdleTimeout
 	sseIdleTimeout = 20 * time.Millisecond
@@ -274,8 +252,7 @@ func TestScanSSE_SlowConsumerIsNotAStall(t *testing.T) {
 	}
 }
 
-// TestScanSSE_OversizedLineSurfacesErr: a scanner failure that is neither
-// a stall nor a cancellation reaches the consumer as a terminal Err.
+// TestScanSSE_OversizedLineSurfacesErr checks an oversized line yields a terminal Err.
 func TestScanSSE_OversizedLineSurfacesErr(t *testing.T) {
 	body := io.NopCloser(strings.NewReader("data: " + strings.Repeat("x", sseMaxLineBytes+1) + "\n\n"))
 	ch := make(chan StreamEvent, 4)
@@ -292,9 +269,7 @@ func TestScanSSE_OversizedLineSurfacesErr(t *testing.T) {
 	}
 }
 
-// TestErrorDetail: JSON error envelopes surface only their message field
-// (providers may echo request details in the raw payload); anything else
-// is a bounded one-line snippet.
+// TestErrorDetail checks envelopes yield their message, others a snippet.
 func TestErrorDetail(t *testing.T) {
 	cases := []struct{ body, want string }{
 		{`{"error":{"message":"rate limited","type":"rate_limit"},"request_id":"secret-req"}`, "rate limited"},
@@ -311,8 +286,7 @@ func TestErrorDetail(t *testing.T) {
 	}
 }
 
-// TestAPIErrorDetail: a streamed error renders as "code (param p): message",
-// falling back to its type for the code and bounding every field.
+// TestAPIErrorDetail checks a streamed error's rendering, fallback and bounds.
 func TestAPIErrorDetail(t *testing.T) {
 	long := strings.Repeat("x", 300)
 	cases := []struct {
@@ -356,11 +330,9 @@ func TestErrorCode_UnmarshalJSON(t *testing.T) {
 	}
 }
 
-// TestOneLine_CutsOnRuneBoundary: bounding multi-byte text must not split
-// a rune and emit invalid UTF-8.
+// TestOneLine_CutsOnRuneBoundary checks bounding multi-byte text keeps it valid UTF-8.
 func TestOneLine_CutsOnRuneBoundary(t *testing.T) {
-	// The ASCII prefix puts 2-byte runes at odd offsets, so the byte cap
-	// lands mid-rune and the cut must back off one byte.
+	// The ASCII prefix puts 2-byte runes at odd offsets.
 	got := oneLine("x" + strings.Repeat("é", maxErrorDetailBytes))
 	if !utf8.ValidString(got) {
 		t.Fatalf("oneLine produced invalid UTF-8: %q", got)
@@ -370,13 +342,11 @@ func TestOneLine_CutsOnRuneBoundary(t *testing.T) {
 	}
 }
 
-// TestAgentAPI_StreamedErrorEndsStream: an OpenAI-compatible error chunk
-// inside an HTTP-200 stream (OpenRouter streams numeric codes) ends the
-// stream with a terminal Err, not a successful empty completion.
+// TestAgentAPI_StreamedErrorEndsStream checks an in-stream error chunk ends with Err.
 func TestAgentAPI_StreamedErrorEndsStream(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(w, // test server; write error irrelevant
+		_, _ = io.WriteString(w, // write result dropped
 			"data: {\"choices\":[{\"delta\":{\"content\":\"par\"}}]}\n\n"+
 				"data: {\"error\":{\"code\":502,\"message\":\"Provider disconnected unexpectedly\"},\"choices\":[{\"delta\":{\"content\":\"\"},\"finish_reason\":\"error\"}]}\n\n"+
 				"data: [DONE]\n\n")
@@ -392,16 +362,13 @@ func TestAgentAPI_StreamedErrorEndsStream(t *testing.T) {
 	if last.Err == nil || last.Err.Error() != want || tokens != 1 {
 		t.Fatalf("terminal Err = %v after %d tokens; want %q after 1", last.Err, tokens, want)
 	}
-	// Typed, so a host can tell a relayed 502 from a refused request.
 	reported, ok := errors.AsType[*StreamError](last.Err)
 	if !ok || reported.Provider != "openai-compat" || reported.Code != "502" || !reported.Temporary() {
 		t.Errorf("terminal Err = %#v; want a temporary StreamError from openai-compat with code 502", last.Err)
 	}
 }
 
-// TestAnthropicStream_ErrorEventDetail: a streamed error event surfaces its
-// type and message; an unparseable one a bounded snippet, never the raw
-// payload.
+// TestAnthropicStream_ErrorEventDetail checks a streamed error's surfaced type and message.
 func TestAnthropicStream_ErrorEventDetail(t *testing.T) {
 	cases := []struct{ data, want string }{
 		{`{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`, "stream error: overloaded_error: Overloaded"},

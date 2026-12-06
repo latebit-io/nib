@@ -11,8 +11,7 @@ import (
 	"github.com/latebit-io/nib/ai/llmtest"
 )
 
-// runBounded calls Run and fails the test, instead of hanging it, when
-// Run does not return.
+// runBounded calls Run, failing the test when Run hangs.
 func runBounded(ctx context.Context, t *testing.T, a *Agent, msgs []llm.Message) (event.AgentEnd, error) {
 	t.Helper()
 	done := make(chan runResult, 1)
@@ -29,16 +28,14 @@ func runBounded(ctx context.Context, t *testing.T, a *Agent, msgs []llm.Message)
 	}
 }
 
-// TestRun covers what Run hands back for each kind of ending. No agent
-// here has an events channel or the OneShot option: Run needs neither.
+// TestRun checks what Run returns for each ending.
 func TestRun(t *testing.T) {
 	t.Parallel()
 
 	failing := errors.New("boom")
 	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()
-	// expired times out during the run, or before it under load: the
-	// row must hold either way.
+	// expired times out during the run, or before it.
 	expired := func() (context.Context, context.CancelFunc) {
 		return context.WithTimeout(context.Background(), 20*time.Millisecond)
 	}
@@ -48,7 +45,7 @@ func TestRun(t *testing.T) {
 		opts Options
 		ctx  func() (context.Context, context.CancelFunc) // nil: Background
 		want event.EndReason
-		// wantErr is matched with errors.Is; nil means Run returns no error.
+		// wantErr is matched with errors.Is; nil means no error.
 		wantErr  error
 		wantText string
 	}{
@@ -127,8 +124,7 @@ func TestRun(t *testing.T) {
 	}
 }
 
-// TestRun_AbortKeepsPartialText cancels only once the first token has
-// been streamed, so the partial text is there whatever the scheduling.
+// TestRun_AbortKeepsPartialText checks an aborted Run keeps its partial text.
 func TestRun_AbortKeepsPartialText(t *testing.T) {
 	t.Parallel()
 
@@ -160,8 +156,7 @@ func TestRun_AbortKeepsPartialText(t *testing.T) {
 	}
 }
 
-// TestRun_NeverStarted: a run that cannot start reports why and leaves
-// the active run alone.
+// TestRun_NeverStarted checks a Run that cannot start reports why.
 func TestRun_NeverStarted(t *testing.T) {
 	t.Parallel()
 
@@ -197,8 +192,7 @@ func TestClose_RefusesNewRuns(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			// A provider that finishes: a wrongly admitted run fails the
-			// test instead of hanging it.
+			// A wrongly admitted run finishes and fails the test.
 			a, err := New(Options{Provider: llmtest.NewScripted(llmtest.Done())})
 			if err != nil {
 				t.Fatalf("New: %v", err)
@@ -212,8 +206,7 @@ func TestClose_RefusesNewRuns(t *testing.T) {
 	}
 }
 
-// TestRun_BackToBack: when Run returns, the agent must already be idle,
-// or the next Run would be refused.
+// TestRun_BackToBack checks the agent is idle when Run returns.
 func TestRun_BackToBack(t *testing.T) {
 	t.Parallel()
 

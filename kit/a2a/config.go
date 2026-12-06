@@ -1,6 +1,4 @@
-// Package a2a connects nib to other agents over Agent2Agent (A2A v1.0):
-// each remote agent the person names becomes a tool, and [NewServer]
-// serves a session as one. It wraps the official Go SDK, kept inside.
+// Package a2a connects nib to other agents over Agent2Agent.
 package a2a
 
 import (
@@ -17,14 +15,13 @@ import (
 	"github.com/latebit-io/nib/kit/internal/userconfig"
 )
 
-// EnvKey names the environment variable that holds the person's agent
-// list, in the format of the config file.
+// EnvKey names the environment variable with the agent list.
 const EnvKey = brand.EnvPrefix + "A2A"
 
 // ToolNamePrefix starts the name of every remote agent's tool.
 const ToolNamePrefix = "a2a__"
 
-// maxConfigBytes caps the config file. Real ones are a few hundred bytes.
+// maxConfigBytes caps the config file's size.
 const maxConfigBytes = 256 << 10
 
 // maxToolName is the longest tool name the providers accept.
@@ -32,11 +29,11 @@ const maxToolName = 64
 
 // Agent is one remote agent the person named.
 type Agent struct {
-	// Name is the person's name for it; its tool is ToolNamePrefix+Name.
+	// Name is the person's name for the agent.
 	Name string
-	// URL is the agent's address, where its card is found, or the card's own.
+	// URL is the agent's address or its card's.
 	URL string
-	// Headers are sent with every request to the agent's origin, and only there.
+	// Headers accompany every request to the agent's origin only.
 	Headers map[string]string
 	// Source is the file or variable the definition came from.
 	Source string
@@ -56,7 +53,7 @@ type Config struct {
 	Refused []Refusal
 }
 
-// DefaultConfigPath is the person's agent list in the user config directory.
+// DefaultConfigPath returns the agent list's path under user config.
 func DefaultConfigPath() (string, error) {
 	return configFile("a2a.json")
 }
@@ -70,9 +67,7 @@ func configFile(name string) (string, error) {
 	return path, nil
 }
 
-// LoadConfig reads the agent list at path, where a missing file is an
-// empty list, then env (the [EnvKey] value). A name both define is the
-// environment's. A list that cannot be read is in err; the other still loads.
+// LoadConfig reads the agent list at path, then env.
 func LoadConfig(path, env string) (Config, error) {
 	byName := map[string]Agent{}
 	add := func(l list, source string) {
@@ -80,7 +75,7 @@ func LoadConfig(path, env string) (Config, error) {
 			byName[name] = Agent{Name: name, URL: def.URL, Headers: def.Headers, Source: source}
 		}
 	}
-	// A list that failed to decode may be half filled in: none of it is used.
+	// A list that failed to decode is not used.
 	var errs []error
 	if path != "" {
 		var file list
@@ -114,7 +109,7 @@ func LoadConfig(path, env string) (Config, error) {
 	return cfg, errors.Join(errs...)
 }
 
-// list is the shape of the config file and of the [EnvKey] value.
+// list is the config file's and [EnvKey] value's shape.
 type list struct {
 	Agents map[string]struct {
 		URL     string            `json:"url"`
@@ -122,10 +117,10 @@ type list struct {
 	} `json:"agents"`
 }
 
-// validName is what a tool name may hold after its prefix.
+// validName matches a tool name's part after the prefix.
 var validName = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
-// check returns why a may not be used, or nil when it may.
+// check returns why a is unusable, or nil.
 func check(a Agent) error {
 	switch {
 	case !validName.MatchString(a.Name):

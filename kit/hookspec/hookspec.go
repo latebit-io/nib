@@ -9,14 +9,11 @@ import (
 	"sync"
 )
 
-// Event is a lifecycle point at which hooks fire. The constants are the
-// Claude Code event names nib recognizes; an unrecognized event in a
-// hooks file is preserved (so a converter can report it) but never
-// emitted by the engine.
+// Event is a lifecycle point at which hooks fire.
 type Event string
 
 const (
-	// PreToolUse fires before a tool call; a command hook may deny it.
+	// PreToolUse fires before a tool call.
 	PreToolUse Event = "PreToolUse"
 	// PostToolUse fires after a tool call completes.
 	PostToolUse Event = "PostToolUse"
@@ -32,8 +29,7 @@ const (
 	PreCompact Event = "PreCompact"
 	// SessionEnd fires once when a session ends.
 	SessionEnd Event = "SessionEnd"
-	// Notification fires when the agent waits on the person; the matcher
-	// matches the notification type, such as [PermissionPrompt].
+	// Notification fires when the agent waits on the person.
 	Notification Event = "Notification"
 )
 
@@ -45,25 +41,23 @@ const (
 	ElicitationDialog = "elicitation_dialog"
 )
 
-// known is the set of events the engine can emit. Others parse fine but
-// are reported as unsupported by consumers.
+// known holds the events the engine can emit.
 var known = map[Event]bool{
 	PreToolUse: true, PostToolUse: true, UserPromptSubmit: true,
 	SessionStart: true, Stop: true, SubagentStop: true, PreCompact: true, SessionEnd: true,
 	Notification: true,
 }
 
-// Known reports whether the engine recognizes (and can emit) the event.
+// Known reports whether the engine can emit the event.
 func (e Event) Known() bool { return known[e] }
 
 // HookType is the kind of action a hook performs.
 type HookType string
 
 const (
-	// Command runs a shell command (JSON stdin → decision stdout). The
-	// only type nib runs in v1.
+	// Command runs a shell command: JSON stdin, decision stdout.
 	Command HookType = "command"
-	// HTTP posts the event to a URL. Parsed, not yet run.
+	// HTTP posts the event to a URL.
 	HTTP HookType = "http"
 	// MCPTool calls a configured MCP tool. Parsed, not yet run.
 	MCPTool HookType = "mcp_tool"
@@ -73,22 +67,17 @@ const (
 	Agent HookType = "agent"
 )
 
-// Hook is one action to run when its group's event fires and matcher
-// matches. Only the fields relevant to Type are meaningful.
+// Hook is one action run when its group matches.
 type Hook struct {
 	// Type selects the action kind.
 	Type HookType `json:"type"`
-	// Command is the shell command for [Command] hooks. It preserves the
-	// authored form — a bare string runs via the shell, an argv array runs
-	// without one (see [CommandSpec]).
+	// Command is the command of a [Command] hook.
 	Command CommandSpec `json:"command"`
-	// Args, when set, run Command as a program with these arguments and
-	// no shell (Claude Code's exec form).
+	// Args, when set, run Command directly with these arguments.
 	Args []string `json:"args,omitempty"`
 	// Env are extra environment variables for a command hook.
 	Env map[string]string `json:"env,omitempty"`
-	// Timeout bounds a command/http hook, in seconds as in Claude Code
-	// (0 = caller default).
+	// Timeout bounds a command/http hook, in seconds.
 	Timeout int `json:"timeout,omitempty"`
 	// URL is the endpoint for [HTTP] hooks.
 	URL string `json:"url,omitempty"`
@@ -101,24 +90,18 @@ type Hook struct {
 	AgentName string `json:"agent,omitempty"`
 }
 
-// Runnable reports whether nib can execute this hook today — a command
-// hook with a non-blank command. Other types parse but are inert until
-// their runner lands.
+// Runnable reports whether nib can execute this hook.
 func (h Hook) Runnable() bool { return h.Type == Command && !h.Command.Blank() }
 
-// CommandSpec is a hook command that remembers whether it was authored as
-// a bare shell string or an argv array, so the runner can run the former
-// via the shell and the latter directly, and so the form round-trips
-// through [Config.Marshal] (the importer writes a managed copy).
+// CommandSpec is a hook command and its authored form.
 type CommandSpec struct {
-	// Parts is the command: a single shell string (Shell true) or argv
-	// tokens (Shell false).
+	// Parts holds the command: one shell string or argv.
 	Parts []string
 	// Shell reports whether Parts is a single shell string.
 	Shell bool
 }
 
-// UnmarshalJSON accepts a string (shell form) or a string array (argv).
+// UnmarshalJSON accepts a string or a string array.
 func (c *CommandSpec) UnmarshalJSON(b []byte) error {
 	var s string
 	if err := json.Unmarshal(b, &s); err == nil {
@@ -133,16 +116,12 @@ func (c *CommandSpec) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-// Blank reports whether the command is effectively empty — no parts, or
-// a first part (the shell string, or the program for argv) that is blank.
-// A blank command would be a silent no-op, so it is rejected at parse and
-// is never [Hook.Runnable].
+// Blank reports whether the command is effectively empty.
 func (c CommandSpec) Blank() bool {
 	return len(c.Parts) == 0 || strings.TrimSpace(c.Parts[0]) == ""
 }
 
-// MarshalJSON re-emits the authored form: a string for a shell command,
-// an array otherwise.
+// MarshalJSON emits the authored form: string or array.
 func (c CommandSpec) MarshalJSON() ([]byte, error) {
 	if c.Shell && len(c.Parts) == 1 {
 		return json.Marshal(c.Parts[0])
@@ -150,11 +129,9 @@ func (c CommandSpec) MarshalJSON() ([]byte, error) {
 	return json.Marshal(c.Parts)
 }
 
-// Group binds a tool-name matcher to a set of hooks under one event.
+// Group binds a tool-name matcher to its hooks.
 type Group struct {
-	// Matcher selects tools as Claude Code does: empty or "*" matches
-	// every tool; names (letters, digits, _ - and spaces) separated by |
-	// or , match exactly; anything else is an unanchored regex.
+	// Matcher selects the tools the group applies to.
 	Matcher string `json:"matcher"`
 	// Hooks run when the event fires and Matcher matches.
 	Hooks []Hook `json:"hooks"`
@@ -163,14 +140,10 @@ type Group struct {
 	names []string       // a matcher of names, split by compile
 }
 
-// matcherCache memoizes lazily compiled matchers for Groups built by
-// literal or json.Unmarshal (which bypass [Parse]), so Matches stays
-// cheap without a shared mutable Group.
+// matcherCache memoizes matchers compiled for Groups that bypassed [Parse].
 var matcherCache sync.Map // pattern → *regexp.Regexp
 
-// Matches reports whether the group applies to a call of the named tool
-// (see [Group.Matcher]). A Group not produced by [Parse] compiles its
-// matcher on first use; an invalid pattern never matches.
+// Matches reports whether the group applies to tool.
 func (g Group) Matches(tool string) bool {
 	if g.Matcher == "" || g.Matcher == "*" {
 		return true
@@ -196,8 +169,7 @@ func (g Group) Matches(tool string) bool {
 	return re.MatchString(tool)
 }
 
-// nameList splits a matcher made only of names into them; ok is false
-// for a matcher that is a regex.
+// nameList splits a names-only matcher; ok false for regexes.
 func nameList(matcher string) (names []string, ok bool) {
 	for _, c := range matcher {
 		switch {
@@ -215,8 +187,7 @@ func nameList(matcher string) (names []string, ok bool) {
 	return names, true
 }
 
-// compile builds the matcher regex. A matcher of names, or one that
-// matches everything, needs none; an invalid regex is an error.
+// compile builds the matcher regex or name list.
 func (g *Group) compile() error {
 	if g.Matcher == "" || g.Matcher == "*" {
 		return nil
@@ -233,21 +204,18 @@ func (g *Group) compile() error {
 	return nil
 }
 
-// Config is a parsed hooks file: events mapped to their groups.
+// Config maps a hooks file's events to their groups.
 type Config struct {
 	// Hooks maps each configured event to its groups.
 	Hooks map[Event][]Group
 }
 
-// Marshal renders the config back to the on-disk `{"hooks": {...}}` shape
-// (indented). Command fields normalize to arrays and the compiled matcher
-// is not serialized. Used by the importer to write the managed copy.
+// Marshal renders the config in its on-disk JSON shape.
 func (c Config) Marshal() ([]byte, error) {
 	return json.MarshalIndent(hooksFile(c), "", "  ")
 }
 
-// Unsupported describes a parsed-but-not-yet-runnable element, for a
-// converter/loader to report rather than silently drop.
+// Unsupported describes an element that parsed but cannot run.
 type Unsupported struct {
 	// Event is where the element appeared.
 	Event Event
@@ -255,9 +223,7 @@ type Unsupported struct {
 	Reason string
 }
 
-// Unsupported returns the elements nib parsed but cannot honor yet:
-// unknown events and non-command hook types. Command hooks under known
-// events are omitted (they are runnable).
+// Unsupported returns the elements nib parsed but cannot honor.
 func (c Config) Unsupported() []Unsupported {
 	var out []Unsupported
 	for ev, groups := range c.Hooks {
@@ -280,10 +246,7 @@ type hooksFile struct {
 	Hooks map[Event][]Group `json:"hooks"`
 }
 
-// Parse decodes a hooks.json body and compiles every group's matcher. A
-// matcher given as an object (CC's `{ "if": [...] }` form) is rejected:
-// JSON cannot unmarshal it into the string matcher field, surfacing a
-// clear error rather than a silently-ignored condition.
+// Parse decodes a hooks.json body and compiles its matchers.
 func Parse(data []byte) (Config, error) {
 	var f hooksFile
 	if err := json.Unmarshal(data, &f); err != nil {
@@ -295,9 +258,7 @@ func Parse(data []byte) (Config, error) {
 				return Config{}, fmt.Errorf("hookspec: event %s: %w", ev, err)
 			}
 			for _, h := range groups[i].Hooks {
-				// A command hook with a blank command (missing, empty array,
-				// or empty string) would silently no-op at runtime — reject
-				// it so a broken hook fails import instead of disappearing.
+				// A command hook with a blank command is rejected.
 				if h.Type == Command && h.Command.Blank() {
 					return Config{}, fmt.Errorf("hookspec: event %s: command hook has an empty command", ev)
 				}

@@ -12,15 +12,14 @@ import (
 	"github.com/latebit-io/nib/kit/internal/jsonrpc"
 )
 
-// idle is a session ready to use whose server never reads: what the
-// client sends is queued, up to room messages.
+// idle is a ready session whose server never reads.
 func idle(t *testing.T, c *Client, language string, room int) *session {
 	t.Helper()
 	s, _ := stalled(t, c, language, room)
 	return s
 }
 
-// stalled is [idle], with a way to take the oldest queued message out.
+// stalled is [idle], plus a func removing the oldest.
 func stalled(t *testing.T, c *Client, language string, room int) (*session, func()) {
 	t.Helper()
 	conn, take := jsonrpc.Stalled(jsonrpc.Options{Name: "lsp", Framing: jsonrpc.Headers}, room)
@@ -40,8 +39,7 @@ func publish(t *testing.T, s *session, uri string, version int) {
 	s.published(raw)
 }
 
-// TestSession_SyncCommitsOnlyWhatWasSent: a change the queue could not
-// take leaves the document as the server has it, so a retry sends it.
+// TestSession_SyncCommitsOnlyWhatWasSent checks a failed send leaves the document unchanged.
 func TestSession_SyncCommitsOnlyWhatWasSent(t *testing.T) {
 	c := New(t.TempDir(), []Server{{Language: "x", Extensions: []string{".x"}}})
 	s, take := stalled(t, c, "x", 1)
@@ -61,8 +59,7 @@ func TestSession_SyncCommitsOnlyWhatWasSent(t *testing.T) {
 	}
 }
 
-// TestSession_StaleDiagnosticsDropped: diagnostics for an older version
-// do not replace the newer ones.
+// TestSession_StaleDiagnosticsDropped checks older-version diagnostics do not replace newer ones.
 func TestSession_StaleDiagnosticsDropped(t *testing.T) {
 	c := New(t.TempDir(), []Server{{Language: "x", Extensions: []string{".x"}}})
 	s := idle(t, c, "x", 10)
@@ -80,8 +77,7 @@ func TestSession_StaleDiagnosticsDropped(t *testing.T) {
 	}
 }
 
-// TestDiagnostics_Superseded: a wait whose text another caller replaced
-// returns nothing, unsettled, not the newer text's diagnostics.
+// TestDiagnostics_Superseded checks a superseded wait returns nothing, unsettled.
 func TestDiagnostics_Superseded(t *testing.T) {
 	c := New(t.TempDir(), []Server{{Language: "x", Extensions: []string{".x"}}})
 	s := idle(t, c, "x", 10)
@@ -116,7 +112,7 @@ func TestDiagnostics_Superseded(t *testing.T) {
 	}
 }
 
-// TestClient_Drop: a gone file is closed on its server.
+// TestClient_Drop checks Drop closes the file on its server.
 func TestClient_Drop(t *testing.T) {
 	c := New(t.TempDir(), []Server{{Language: "x", Extensions: []string{".x"}}})
 	s := idle(t, c, "x", 10)
@@ -132,8 +128,7 @@ func TestClient_Drop(t *testing.T) {
 	}
 }
 
-// TestClient_StartCancelled: a caller whose ctx ends stops waiting for a
-// server that does not answer, and Close ends the start.
+// TestClient_StartCancelled checks ctx ends a wait, Close the start.
 func TestClient_StartCancelled(t *testing.T) {
 	c := New(t.TempDir(), []Server{{Language: "x", Command: "sleep", Args: []string{"30"}, Extensions: []string{".x"}}})
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
@@ -153,8 +148,7 @@ func TestClient_StartCancelled(t *testing.T) {
 	}
 }
 
-// TestSession_VersionsOnlyGrow: a file closed and opened again gets a new
-// version, so a wait for the old text cannot take the new one's report.
+// TestSession_VersionsOnlyGrow checks a reopened file gets a new version.
 func TestSession_VersionsOnlyGrow(t *testing.T) {
 	c := New(t.TempDir(), []Server{{Language: "x", Extensions: []string{".x"}}})
 	s := idle(t, c, "x", 10)
@@ -173,11 +167,10 @@ func TestSession_VersionsOnlyGrow(t *testing.T) {
 	}
 }
 
-// TestSession_NoOpenPastTheLimit: when room cannot be made, no file is
-// opened past maxOpen.
+// TestSession_NoOpenPastTheLimit checks no file opens past maxOpen without room.
 func TestSession_NoOpenPastTheLimit(t *testing.T) {
 	c := New(t.TempDir(), []Server{{Language: "x", Extensions: []string{".x"}}})
-	// Room for one notice more: the close, not the open after it.
+	// The queue takes the close but not the open.
 	s := idle(t, c, "x", maxOpen+1)
 	for i := range maxOpen {
 		if err := c.Sync(t.Context(), filepath.Join(c.root, strconv.Itoa(i)+".x"), "x"); err != nil {

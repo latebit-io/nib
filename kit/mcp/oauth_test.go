@@ -33,7 +33,7 @@ func TestCanonical(t *testing.T) {
 			t.Errorf("canonical(%q) = %q, want %q", in, got, want)
 		}
 	}
-	// An escaped slash names another server: its sign-in must not be shared.
+	// An escaped slash names another server.
 	for _, pair := range [][2]string{
 		{"https://example.com/t%2Fa/mcp", "https://example.com/t/a/mcp"},
 		{"https://example.com/t%2Fa/mcp/", "https://example.com/t/a/mcp"},
@@ -45,8 +45,7 @@ func TestCanonical(t *testing.T) {
 	}
 }
 
-// TestTokenStore_ConcurrentWriters: stores opened on one file, as two
-// nib processes would, keep every entry.
+// TestTokenStore_ConcurrentWriters checks stores sharing one file keep every entry.
 func TestTokenStore_ConcurrentWriters(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "auth.json")
 	var wg sync.WaitGroup
@@ -65,8 +64,7 @@ func TestTokenStore_ConcurrentWriters(t *testing.T) {
 	}
 }
 
-// TestTokenStore: entries are kept by canonical address, in a file only
-// the person can read, and two writes keep each other's entries.
+// TestTokenStore checks canonical keys, file permissions and merged writes.
 func TestTokenStore(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "nib", "mcp-auth.json")
 	store := OpenTokenStore(path)
@@ -97,8 +95,7 @@ func TestTokenStore(t *testing.T) {
 	}
 }
 
-// tokenEndpoint is an authorization server's token endpoint that
-// records each form it is sent.
+// tokenEndpoint is a token endpoint that records each form.
 type tokenEndpoint struct {
 	mu    sync.Mutex
 	forms []url.Values
@@ -117,13 +114,11 @@ func (e *tokenEndpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	if _, err := fmt.Fprint(w, body); err != nil {
-		panic(err) // a test server that cannot write has no one to tell
+		panic(err)
 	}
 }
 
-// TestGrantSource: an expired token is refreshed with the resource it
-// was granted for, and the new one is kept. A refresh the server refuses
-// asks for a sign-in.
+// TestGrantSource checks an expired token's refresh, saved or refused.
 func TestGrantSource(t *testing.T) {
 	endpoint := &tokenEndpoint{reply: func(form url.Values) (int, string) {
 		if form.Get("refresh_token") == "dead" {
@@ -164,8 +159,7 @@ func TestGrantSource(t *testing.T) {
 	}
 }
 
-// TestGrantSource_SaveIsRetried: a refreshed token that could not be
-// kept is kept on the next call, without another refresh.
+// TestGrantSource_SaveIsRetried checks the next call retries a failed save.
 func TestGrantSource_SaveIsRetried(t *testing.T) {
 	endpoint := &tokenEndpoint{reply: func(url.Values) (int, string) {
 		return http.StatusOK, `{"access_token":"fresh","token_type":"Bearer","refresh_token":"rotated","expires_in":3600}`
@@ -190,8 +184,7 @@ func TestGrantSource_SaveIsRetried(t *testing.T) {
 	}
 }
 
-// TestGrantSource_RefreshStaysOnTheTokenEndpoint: the refresh token is
-// not replayed to wherever the token endpoint redirects.
+// TestGrantSource_RefreshStaysOnTheTokenEndpoint checks the refresh token does not follow redirects.
 func TestGrantSource_RefreshStaysOnTheTokenEndpoint(t *testing.T) {
 	var elsewhere atomic.Bool
 	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { elsewhere.Store(true) }))
@@ -215,8 +208,7 @@ func TestGrantSource_RefreshStaysOnTheTokenEndpoint(t *testing.T) {
 	}
 }
 
-// TestLogin_FailureKeepsTheSignIn: a sign-in that does not complete
-// leaves the earlier one in place.
+// TestLogin_FailureKeepsTheSignIn checks a failed sign-in keeps the earlier one.
 func TestLogin_FailureKeepsTheSignIn(t *testing.T) {
 	as, _ := fakeAS(t, "good")
 	srv := guarded(t, "good", as.URL)
@@ -239,8 +231,7 @@ func isLoginRequired(err error) bool {
 	return ok
 }
 
-// guarded serves an MCP server that answers only requests carrying the
-// token, and points a client without one at its authorization server.
+// guarded serves an MCP server that requires the token.
 func guarded(t *testing.T, token string, as string) *httptest.Server {
 	t.Helper()
 	handler := sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return testServer() }, nil)
@@ -263,15 +254,14 @@ func guarded(t *testing.T, token string, as string) *httptest.Server {
 	return srv
 }
 
-// TestSession_HTTPNeedsSignIn: a session cannot sign in, so a server
-// that asks fails with a clear error; with a stored sign-in it starts.
+// TestSession_HTTPNeedsSignIn checks a session fails without a stored sign-in.
 func TestSession_HTTPNeedsSignIn(t *testing.T) {
 	srv := guarded(t, "good", "https://as.invalid")
 	server := Server{Name: "remote", URL: srv.URL + "/mcp", Origin: OriginUser}
 	store := OpenTokenStore(filepath.Join(t.TempDir(), "auth.json"))
 
 	s := Connect(context.Background(), []Server{server}, ConnectOptions{Tokens: store})
-	t.Cleanup(func() { _ = s.Close() }) // test cleanup
+	t.Cleanup(func() { _ = s.Close() }) // close error dropped
 	if len(s.Failed) != 1 || !isLoginRequired(s.Failed[0].Err) {
 		t.Fatalf("failed = %v, want the sign-in required", s.Failed)
 	}
@@ -280,7 +270,7 @@ func TestSession_HTTPNeedsSignIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	s2 := Connect(context.Background(), []Server{server}, ConnectOptions{Tokens: store})
-	t.Cleanup(func() { _ = s2.Close() }) // test cleanup
+	t.Cleanup(func() { _ = s2.Close() }) // close error dropped
 	if len(s2.Failed) != 0 {
 		t.Fatalf("failed = %v, want the stored sign-in used", s2.Failed)
 	}
@@ -289,9 +279,7 @@ func TestSession_HTTPNeedsSignIn(t *testing.T) {
 	}
 }
 
-// fakeAS is an authorization server for one sign-in: metadata, client
-// registration, an authorization endpoint that redirects at once, and
-// a token endpoint.
+// fakeAS serves an authorization server for one sign-in.
 func fakeAS(t *testing.T, token string) (*httptest.Server, *tokenEndpoint) {
 	t.Helper()
 	var srv *httptest.Server
@@ -326,8 +314,7 @@ func fakeAS(t *testing.T, token string) (*httptest.Server, *tokenEndpoint) {
 	return srv, tokens
 }
 
-// TestLogin: the browser flow runs once, the sign-in is kept with the
-// resource it was granted for, and a session then uses it.
+// TestLogin checks a sign-in is kept and then used.
 func TestLogin(t *testing.T) {
 	as, tokens := fakeAS(t, "good")
 	srv := guarded(t, "good", as.URL)
@@ -362,13 +349,13 @@ func TestLogin(t *testing.T) {
 		t.Fatalf("kept = %+v, %v", g, err)
 	}
 	s := Connect(ctx, []Server{server}, ConnectOptions{Tokens: store})
-	t.Cleanup(func() { _ = s.Close() }) // test cleanup
+	t.Cleanup(func() { _ = s.Close() }) // close error dropped
 	if len(s.Failed) != 0 {
 		t.Errorf("a session after Login failed: %v", s.Failed)
 	}
 }
 
-// TestLogin_NotAsked: a server that never asks for a sign-in says so.
+// TestLogin_NotAsked checks Login reports a server needing no sign-in.
 func TestLogin_NotAsked(t *testing.T) {
 	srv := httptest.NewServer(sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return testServer() }, nil))
 	defer srv.Close()
@@ -387,8 +374,7 @@ func definitionNames(s *Session) string {
 	return strings.Join(names, ",")
 }
 
-// TestGrantSource_KeepsARotatedRefreshToken: a refresh that keeps the
-// access token but rotates the refresh token is still saved.
+// TestGrantSource_KeepsARotatedRefreshToken checks a rotated refresh token is saved.
 func TestGrantSource_KeepsARotatedRefreshToken(t *testing.T) {
 	endpoint := &tokenEndpoint{reply: func(url.Values) (int, string) {
 		return http.StatusOK, `{"access_token":"same","token_type":"Bearer","refresh_token":"rotated","expires_in":3600}`
@@ -406,8 +392,7 @@ func TestGrantSource_KeepsARotatedRefreshToken(t *testing.T) {
 	}
 }
 
-// TestSignInClient: every sign-in hop stays on https, and a request with
-// a body (the code exchange) is not sent on to another origin.
+// TestSignInClient checks redirects stay on https and bodies same-origin.
 func TestSignInClient(t *testing.T) {
 	check := signInClient().CheckRedirect
 	hop := func(method, from, to string) error {
@@ -438,8 +423,7 @@ func TestSignInClient(t *testing.T) {
 	}
 }
 
-// TestOAuth_NeedsTLS: a sign-in is neither made with nor sent to a plain
-// http server on another network; a server on this machine still may.
+// TestOAuth_NeedsTLS checks sign-ins need TLS except on this machine.
 func TestOAuth_NeedsTLS(t *testing.T) {
 	store := OpenTokenStore(filepath.Join(t.TempDir(), "auth.json"))
 	plain := Server{Name: "plain", URL: "http://mcp.example/mcp"}

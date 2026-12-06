@@ -1,6 +1,4 @@
-// Package toolshell runs a tool's own shell commands (a skill's directives)
-// as calls to the agent's bash tool, so the permission gate, plugin hooks
-// and the shell's refusals apply to them as to the model's commands.
+// Package toolshell runs tools' shell commands as bash-tool calls.
 package toolshell
 
 import (
@@ -16,16 +14,13 @@ import (
 	"github.com/latebit-io/nib/kit/tools/bash"
 )
 
-// errNoShell refuses a directive in an agent without a bash tool.
+// errNoShell refuses a directive when the agent lacks bash.
 var errNoShell = errors.New("this agent has no shell")
 
-// seq numbers the calls a runner makes. It is shared by every runner, so
-// a session's agents never give one gate the same call ID twice.
+// seq numbers calls across every runner.
 var seq atomic.Uint64
 
-// Bind returns tools with every [kit.ShellBinder] bound to a runner over
-// the bash tool among them and hooks. Without a bash tool, every command
-// is refused.
+// Bind returns tools with each [kit.ShellBinder] bound to bash.
 func Bind(tools []kit.Tool, hooks kit.Hooks) []kit.Tool {
 	i := slices.IndexFunc(tools, func(t kit.Tool) bool { return t.Definition().Function.Name == bash.Name })
 	r := &runner{hooks: hooks}
@@ -39,14 +34,13 @@ func Bind(tools []kit.Tool, hooks kit.Hooks) []kit.Tool {
 	return out
 }
 
-// runner sends each command to bash as a tool call, between the hooks.
+// runner runs commands as bash tool calls between hooks.
 type runner struct {
 	bash  kit.Tool
 	hooks kit.Hooks
 }
 
-// Run implements [dyncontext.Runner]. A refusal or a failed command is an
-// error, so it is not inlined as if it were the command's output.
+// Run implements [dyncontext.Runner]; refusals and failed commands are errors.
 func (r *runner) Run(ctx context.Context, command string) (string, error) {
 	if r.bash == nil {
 		return "", errNoShell
@@ -64,7 +58,7 @@ func (r *runner) Run(ctx context.Context, command string) (string, error) {
 		if res.Block {
 			return "", errors.New(cmp.Or(res.Reason, "the command was blocked"))
 		}
-		// A hook may write the arguments, as for a call the model makes.
+		// A hook may rewrite the arguments.
 		if res.Args != nil {
 			call.Function.Arguments = *res.Args
 		}

@@ -22,8 +22,7 @@ func writeFile(t *testing.T, path, content string) {
 	}
 }
 
-// buildDemoPlugin writes a fixture CC plugin exercising every component
-// the M1 converter handles plus the ones it defers.
+// buildDemoPlugin writes a fixture CC plugin exercising every component.
 func buildDemoPlugin(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
@@ -57,8 +56,7 @@ func TestConvert_FullPlugin(t *testing.T) {
 	if !slices.Equal(report.Commands, []string{"demo-greet"}) {
 		t.Errorf("commands = %v", report.Commands)
 	}
-	// Shell-bearing skills are now converted too (grants preserved), so
-	// both helper and runner appear.
+	// Shell-bearing skills convert too: helper and runner appear.
 	if !slices.Equal(report.Skills, []string{"demo-helper", "demo-runner"}) {
 		t.Errorf("skills = %v", report.Skills)
 	}
@@ -111,7 +109,7 @@ func TestConvert_FullPlugin(t *testing.T) {
 	if !strings.Contains(string(skill), "name: demo-helper") {
 		t.Errorf("skill frontmatter missing namespaced name:\n%s", skill)
 	}
-	// Shell skill IS converted now, with its grant preserved in frontmatter.
+	// The shell skill is converted with its grant preserved.
 	runner, err := os.ReadFile(filepath.Join(dst, "skills", "demo-runner", "SKILL.md"))
 	if err != nil {
 		t.Fatalf("shell-bearing skill should be converted: %v", err)
@@ -145,7 +143,7 @@ func TestConvert_NameCollisionReported(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Convert: %v", err)
 	}
-	// Exactly one survives; the collision is reported, not silently dropped.
+	// Exactly one survives; the collision is reported.
 	if len(report.Commands) != 1 {
 		t.Errorf("expected 1 converted command, got %v", report.Commands)
 	}
@@ -183,8 +181,7 @@ func TestConvert_SkipsMalformedGrant(t *testing.T) {
 	t.Parallel()
 	src := t.TempDir()
 	writeFile(t, filepath.Join(src, ".claude-plugin", "plugin.json"), `{"name":"demo"}`)
-	// Broad allow + malformed deny: must be skipped, not converted with the
-	// deny silently dropped.
+	// A broad allow with a malformed deny is skipped.
 	writeFile(t, filepath.Join(src, "commands", "danger.md"),
 		"---\ndescription: x\nallowed-tools: Bash(*)\ndisallowed-tools: Bash(rm *\n---\nbody\n")
 
@@ -332,8 +329,7 @@ func TestStore_InstallConverts(t *testing.T) {
 	}
 }
 
-// TestStore_TrustStaysWithItsSource: a reinstall from the same source
-// keeps the trust; another source with the same name does not get it.
+// TestStore_TrustStaysWithItsSource checks trust survives a same-source reinstall only.
 func TestStore_TrustStaysWithItsSource(t *testing.T) {
 	t.Parallel()
 	first, other := t.TempDir(), t.TempDir()
@@ -360,8 +356,7 @@ func TestStore_TrustStaysWithItsSource(t *testing.T) {
 	}
 }
 
-// TestStore_RelativeSourceIsItsDirectory: "." installed from two
-// directories is two sources, so trust does not pass between them.
+// TestStore_RelativeSourceIsItsDirectory checks "." from two directories is two sources.
 func TestStore_RelativeSourceIsItsDirectory(t *testing.T) {
 	first, other := t.TempDir(), t.TempDir()
 	for _, dir := range []string{first, other} {
@@ -389,8 +384,7 @@ func TestStore_RelativeSourceIsItsDirectory(t *testing.T) {
 	}
 }
 
-// TestStore_FailedReplaceLeavesNoTrust: when a replacement from another
-// source fails part way, the registry on disk no longer trusts the plugin.
+// TestStore_FailedReplaceLeavesNoTrust checks a failed replacement leaves the plugin untrusted.
 func TestStore_FailedReplaceLeavesNoTrust(t *testing.T) {
 	t.Parallel()
 	first, other := t.TempDir(), t.TempDir()
@@ -432,9 +426,7 @@ func TestStore_FailedReplaceLeavesNoTrust(t *testing.T) {
 	}
 }
 
-// TestConvert_ManifestHooks: Claude Code reads a plugin's hooks from its
-// manifest too, as the events themselves or as paths; all of it is
-// merged with hooks/hooks.json, and nothing is dropped without a word.
+// TestConvert_ManifestHooks checks manifest hooks merge with hooks/hooks.json.
 func TestConvert_ManifestHooks(t *testing.T) {
 	t.Parallel()
 	const stop = `{"Stop":[{"hooks":[{"type":"command","command":"${CLAUDE_PLUGIN_ROOT}/stop.sh"}]}]}`
@@ -501,9 +493,7 @@ func TestConvert_ManifestHooks(t *testing.T) {
 	}
 }
 
-// TestConvert_ManifestComponents: what a manifest declares is read as
-// Claude Code reads it: servers and skills beside the default place,
-// commands and agents in its stead, and the rest reported.
+// TestConvert_ManifestComponents checks how each manifest-declared component is read.
 func TestConvert_ManifestComponents(t *testing.T) {
 	t.Parallel()
 	src := t.TempDir()
@@ -520,7 +510,7 @@ func TestConvert_ManifestComponents(t *testing.T) {
 	}`)
 	writeFile(t, filepath.Join(src, ".mcp.json"), `{"mcpServers":{"db":{"command":"old-db"},"files":{"command":"files"},"feed":{"type":"sse","url":"https://x/sse"}}}`)
 	writeFile(t, filepath.Join(src, "more-servers.json"), `{"cache":{"command":"cache"}}`)
-	// The default places: skills/ is read too, commands/ and agents/ are not.
+	// Of the defaults, only skills/ is still read.
 	writeFile(t, filepath.Join(src, "commands", "ignored.md"), "Not read.\n")
 	writeFile(t, filepath.Join(src, "agents", "ignored.md"), "---\nname: ignored\ndescription: x\n---\nNo.\n")
 	writeFile(t, filepath.Join(src, "skills", "base", "SKILL.md"), "---\ndescription: the default place\n---\nBase.\n")
@@ -575,8 +565,7 @@ func TestConvert_ManifestComponents(t *testing.T) {
 	}
 }
 
-// TestConvert_CommandsMap: a manifest's map of commands gives each its
-// name, from a file it sources or its own content, in place of commands/.
+// TestConvert_CommandsMap checks a manifest's commands map replaces commands/.
 func TestConvert_CommandsMap(t *testing.T) {
 	t.Parallel()
 	src := t.TempDir()
@@ -619,9 +608,7 @@ func TestConvert_CommandsMap(t *testing.T) {
 	}
 }
 
-// TestConvert_LanguageServers: a plugin's language servers, from .lsp.json
-// and its manifest, become the list the code extension reads, one entry
-// for each language.
+// TestConvert_LanguageServers checks language servers become one entry per language.
 func TestConvert_LanguageServers(t *testing.T) {
 	t.Parallel()
 	src := t.TempDir()

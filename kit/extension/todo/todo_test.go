@@ -11,8 +11,7 @@ import (
 	"github.com/latebit-io/nib/kit/tools/todo"
 )
 
-// TestSpec: on by default, the tool runs without a question in approve
-// mode, and a hook for Claude Code's TodoWrite matches it.
+// TestSpec checks the default, approval and TodoWrite hook matching.
 func TestSpec(t *testing.T) {
 	spec := Spec()
 	if !spec.Default || spec.Name != Name {

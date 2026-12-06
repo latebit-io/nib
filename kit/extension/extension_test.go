@@ -31,8 +31,7 @@ func selected(t *testing.T, r *Registry, s Switches) string {
 	return strings.Join(names, ",")
 }
 
-// TestSelect: defaults run unless switched off, others only when
-// switched on, and switching off wins over switching on.
+// TestSelect checks defaults, enabled extensions, and that disabling wins.
 func TestSelect(t *testing.T) {
 	r, err := NewRegistry(spec("files", true), spec("coding", false), spec("web", false))
 	if err != nil {
@@ -75,8 +74,7 @@ func named(name string) kit.Tool {
 	return agent.NewTool(name, "test tool", func(context.Context, params) (string, error) { return "", nil })
 }
 
-// TestRestrict: an allow list keeps only what it grants; a bare deny
-// removes a tool with or without one.
+// TestRestrict checks allow lists keep grants, bare denies remove.
 func TestRestrict(t *testing.T) {
 	ext := Extension{Toolset: kit.Toolset{Tools: []kit.Tool{named("read"), named("write"), named("bash")}}}
 	rule := func(s string) toolperm.Rule {
@@ -107,8 +105,7 @@ func TestRestrict(t *testing.T) {
 	}
 }
 
-// TestSwitches_LaterLevelDecides: a flag can switch on what the
-// configuration switched off, and the other way round.
+// TestSwitches_LaterLevelDecides checks a flag overrides the configuration either way.
 func TestSwitches_LaterLevelDecides(t *testing.T) {
 	r, err := NewRegistry(spec("workspace", true), spec("coding", false), spec("web", false))
 	if err != nil {

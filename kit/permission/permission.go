@@ -1,6 +1,4 @@
-// Package permission decides whether a tool call may run: unasked in
-// the autonomous mode, and by asking the person in the approve mode.
-// The decision is deterministic: no model takes part in it.
+// Package permission decides whether a tool call may run.
 package permission
 
 import (
@@ -18,10 +16,9 @@ import (
 type Mode int
 
 const (
-	// Autonomous runs tool calls without asking. It is the default.
-	// Tools keep whatever refusals of their own they have.
+	// Autonomous runs tool calls without asking.
 	Autonomous Mode = iota
-	// Approve asks the person before every call that is not exempt.
+	// Approve asks the person before every non-exempt call.
 	Approve
 )
 
@@ -29,29 +26,25 @@ const (
 type Decision int
 
 const (
-	// Deny refuses the call. The model is told and can try something else.
+	// Deny refuses the call.
 	Deny Decision = iota
 	// Allow lets this one call run.
 	Allow
-	// AllowAlways lets it run and stops asking about calls like it for
-	// the rest of the session.
+	// AllowAlways lets it run and stops asking about similar calls.
 	AllowAlways
 )
 
 // Check is what a policy says about one call.
 type Check struct {
-	// Skip lets the call run without asking: it changes nothing.
+	// Skip lets the call run without asking.
 	Skip bool
-	// Detail is what the person is shown: the command, the path.
+	// Detail is what the person is shown.
 	Detail string
-	// Reason says why the call is risky. Empty for an ordinary call.
+	// Reason says why the call is risky.
 	Reason string
-	// Scope names what [AllowAlways] covers. Calls with the same tool
-	// and scope are not asked about again. Empty means this tool, always.
+	// Scope names what [AllowAlways] covers.
 	Scope string
-	// Preview returns what the call would change, such as a diff, shown
-	// in lines under the question. Called only when the person is asked.
-	// Optional.
+	// Preview returns what the call would change.
 	Preview func() string
 }
 
@@ -61,16 +54,14 @@ type Policy func(args string) Check
 // Unasked is the policy for a tool that only reads.
 func Unasked(string) Check { return Check{Skip: true} }
 
-// Asked is the policy for a tool nothing is known about: the person is
-// shown its arguments. A tool with no policy gets it.
+// Asked is the policy that asks, showing the arguments.
 func Asked(args string) Check { return Check{Detail: preview(args)} }
 
 // Request is one call the person is asked about.
 type Request struct {
-	// Tool is the name of the tool that wants to run.
+	// Tool names the tool that wants to run.
 	Tool string
-	// CallID is the call's ID, as its [event.AgentToolCall] carries it:
-	// a frontend that shows calls puts the question with the right one.
+	// CallID is the call's ID from its [event.AgentToolCall].
 	CallID string
 	// Args is the call's raw JSON arguments.
 	Args string
@@ -78,31 +69,26 @@ type Request struct {
 	Detail string
 	// Reason says why the call is risky, when it is.
 	Reason string
-	// Preview is what the call would change, when its policy shows it.
+	// Preview is what the call would change.
 	Preview string
 }
 
-// Asker puts a request to the person and returns the answer. It is a
-// callback, not an event: the run waits on it, and a frontend that does
-// not provide one cannot leave the run hanging.
+// Asker gets the person's answer to a request.
 type Asker func(ctx context.Context, r Request) (Decision, error)
 
-// Watcher is told of each question as it goes to the person, and calls
-// the func it returns once the question is answered or given up.
+// Watcher hears of each question put to the person.
 type Watcher func(r Request) (answered func())
 
 const (
-	// rejected is what the model reads when the person says no.
+	// rejected tells the model the person said no.
 	rejected = "The person rejected this call. Try a different approach or move on."
-	// nobody is what it reads when the approve mode has no frontend.
+	// nobody tells the model approve mode has no frontend.
 	nobody = "This call needs the person's approval and this session has no way to ask. Do without it."
-	// maxDetail bounds what is shown for a tool that has no policy.
+	// maxDetail bounds what is shown for a policy-less tool.
 	maxDetail = 200
 )
 
-// Gate applies the mode to every tool call. A session's gates share the
-// mode, who is asked and what was allowed (kept for the session only: a
-// list in the project could be planted by it); each has its own policies.
+// Gate applies the mode to every tool call.
 type Gate struct {
 	s *session
 
@@ -120,45 +106,40 @@ type session struct {
 	approved map[string]grant // calls the person allowed, by ID, until they end
 }
 
-// New returns a Gate in the autonomous mode, with nobody to ask yet.
+// New returns a Gate in the autonomous mode.
 func New() *Gate {
 	return &Gate{s: &session{always: map[string]bool{}, approved: map[string]grant{}}, policies: map[string]Policy{}}
 }
 
-// Overlay returns a gate for tools of their own, such as a subagent's in
-// a worktree: its policies start as a copy of g's and stay apart; mode,
-// asker and "always" answers are g's session's, for both alike.
+// Overlay returns a gate with separate policies on g's session.
 func (g *Gate) Overlay() *Gate {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return &Gate{s: g.s, policies: maps.Clone(g.policies)}
 }
 
-// SetAsker sets who is asked in the approve mode. Without one, every
-// call that would be asked about is refused.
+// SetAsker sets who is asked in the approve mode.
 func (g *Gate) SetAsker(a Asker) {
 	g.s.mu.Lock()
 	g.s.asker = a
 	g.s.mu.Unlock()
 }
 
-// OnAsk sets who is told while a question waits on the person, such as
-// a status shown outside the session. Nil tells nobody.
+// OnAsk sets who is told while a question waits.
 func (g *Gate) OnAsk(w Watcher) {
 	g.s.mu.Lock()
 	g.s.watch = w
 	g.s.mu.Unlock()
 }
 
-// Register sets the policy for a tool, replacing an earlier one. A
-// tool with no policy is asked about, showing its arguments.
+// Register sets a tool's policy, replacing an earlier one.
 func (g *Gate) Register(tool string, p Policy) {
 	g.mu.Lock()
 	g.policies[tool] = p
 	g.mu.Unlock()
 }
 
-// SetMode switches the mode. It applies from the next tool call.
+// SetMode switches the mode from the next tool call.
 func (g *Gate) SetMode(m Mode) {
 	g.s.mu.Lock()
 	g.s.mode = m
@@ -172,16 +153,13 @@ func (g *Gate) Mode() Mode {
 	return g.s.mode
 }
 
-// Ask puts a question that is not the gate's own, such as a plugin
-// hook's, to the person in either mode. asked is false when the session
-// has nobody to ask.
+// Ask puts an outside question to the person.
 func (g *Gate) Ask(ctx context.Context, r Request) (decision Decision, asked bool, err error) {
 	asker := g.asker()
 	if asker == nil {
 		return Deny, false, nil
 	}
-	// Shown as the gate's own question would be: the tool's reading of the
-	// arguments, its warning and what the call would change.
+	// The tool's policy fills in detail, reason and preview.
 	g.mu.Lock()
 	policy := g.policies[r.Tool]
 	g.mu.Unlock()
@@ -206,14 +184,12 @@ func (g *Gate) Ask(ctx context.Context, r Request) (decision Decision, asked boo
 	return decision, true, err
 }
 
-// grant is what one approval covers: the tool and its exact arguments.
+// grant is the tool and arguments one approval covers.
 type grant struct {
 	tool, args string
 }
 
-// Approved reports, once, whether the person allowed this very call:
-// same ID, same tool, same arguments, while it runs. A tool with a
-// refusal of its own lifts it for such a call and no other.
+// Approved reports, once, whether the person allowed this very call.
 func (g *Gate) Approved(c llm.ToolCall) bool {
 	g.s.mu.Lock()
 	defer g.s.mu.Unlock()
@@ -222,8 +198,7 @@ func (g *Gate) Approved(c llm.ToolCall) bool {
 	return ok && allowed == grant{tool: c.Function.Name, args: c.Function.Arguments}
 }
 
-// Hooks returns the hooks that put the gate in front of every call and
-// end each approval with its call, whether the tool used it or not.
+// Hooks returns the hooks that gate every call.
 func (g *Gate) Hooks() kit.Hooks {
 	return kit.Hooks{BeforeToolCall: g.before, AfterToolCall: g.after}
 }
@@ -242,7 +217,7 @@ func (g *Gate) before(ctx context.Context, c kit.BeforeToolCallInput) (kit.Befor
 	g.mu.Lock()
 	policy := g.policies[c.Name]
 	g.mu.Unlock()
-	// A tool nobody described may do anything, so it is asked about.
+	// A tool without a policy is asked about.
 	if policy == nil {
 		policy = Asked
 	}
@@ -281,7 +256,7 @@ func (g *Gate) before(ctx context.Context, c kit.BeforeToolCallInput) (kit.Befor
 	return kit.BeforeToolCallResult{Block: true, Reason: rejected}, nil
 }
 
-// asker returns who is asked now, with the watcher told while it waits.
+// asker returns the current asker, wrapped with the watcher.
 func (g *Gate) asker() Asker {
 	g.s.mu.Lock()
 	ask, watch := g.s.asker, g.s.watch
@@ -295,7 +270,7 @@ func (g *Gate) asker() Asker {
 	}
 }
 
-// allow lets the call run and records the approval for [Gate.Approved].
+// allow lets the call run, recording approval for [Gate.Approved].
 func (g *Gate) allow(c kit.BeforeToolCallInput) kit.BeforeToolCallResult {
 	g.s.mu.Lock()
 	g.s.approved[c.CallID] = grant{tool: c.Name, args: c.Args}

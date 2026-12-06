@@ -12,9 +12,7 @@ import (
 	"github.com/latebit-io/nib/kit/subagent"
 )
 
-// installed is what a session takes from the installed plugins: their
-// skills always, their MCP servers, hooks and agents only once trusted,
-// since those run code.
+// installed holds what a session takes from installed plugins.
 type installed struct {
 	active []pluginstore.ActivePlugin
 }
@@ -45,8 +43,7 @@ func (p installed) skillSources() []skill.PluginSkillSource {
 	return out
 }
 
-// serverLists are the trusted plugins' language server lists: a
-// language server is a program, as an MCP server is.
+// serverLists returns the trusted plugins' language server lists.
 func (p installed) serverLists() []string {
 	var out []string
 	for _, a := range p.active {
@@ -57,8 +54,7 @@ func (p installed) serverLists() []string {
 	return out
 }
 
-// PluginServers returns the MCP config files of store's trusted plugins
-// that are on, for a host that reads the server lists without a session.
+// PluginServers returns store's enabled trusted plugins' MCP config files.
 func PluginServers(store *pluginstore.Store) []mcp.ConfigSource {
 	if store == nil {
 		return nil

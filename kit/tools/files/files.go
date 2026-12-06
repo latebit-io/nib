@@ -1,6 +1,4 @@
-// Package files provides the file tools (read, write, edit, glob,
-// list) confined to one directory tree. Confinement is [os.Root]'s:
-// no path or symlink reaches outside the root.
+// Package files provides file tools confined to one tree.
 package files
 
 import (
@@ -31,18 +29,16 @@ import (
 // maxReadBytes caps one file read into the conversation.
 const maxReadBytes = 256 << 10
 
-// maxReplyBytes caps the text one read returns. A whole file at the
-// read cap would cost tens of thousands of tokens on every later turn.
+// maxReplyBytes caps the text one read returns.
 const maxReplyBytes = 64 << 10
 
-// maxWriteBytes caps the size of a file a tool call may produce.
+// maxWriteBytes caps the file size a tool call produces.
 const maxWriteBytes = 1 << 20
 
 // maxMatches caps a glob or directory listing.
 const maxMatches = 500
 
-// maxWalked bounds the entries one glob visits, so a huge tree cannot
-// stall a call.
+// maxWalked bounds the entries one walk visits.
 const maxWalked = 50_000
 
 // The tools' names.
@@ -55,9 +51,7 @@ const (
 	PatchName = "apply_patch"
 )
 
-// Changed returns the files a successful call of tool left with new
-// content: the path an edit or a write names, a patch's added, updated
-// and moved-to files. Nil for any other tool, or arguments that do not parse.
+// Changed returns the files a successful call wrote.
 func Changed(tool, args string) []string {
 	switch tool {
 	case EditName, WriteName:
@@ -71,8 +65,7 @@ func Changed(tool, args string) []string {
 	return nil
 }
 
-// Removed returns the files a call of tool would leave gone: a patch's
-// deleted files and those it moves away. Nil for any other tool.
+// Removed returns the files a call would leave gone.
 func Removed(tool, args string) []string {
 	if tool != PatchName {
 		return nil
@@ -81,34 +74,27 @@ func Removed(tool, args string) []string {
 	return removed
 }
 
-// Tools is the file tools over one root. Close it when the session ends.
+// Tools is the file tools over one root.
 type Tools struct {
 	root *os.Root
-	// base is the working directory relative to the root; relative
-	// paths in tool calls resolve against it.
+	// base is the working directory, relative to the root.
 	base string
-	// editor, when set, is where text is read and written. Finding
-	// files (glob, list, search) and deleting them stay on the disk.
+	// editor, when set, reads and writes the text.
 	editor editor.Files
 }
 
 // Option adjusts the tools [New] returns.
 type Option func(*Tools)
 
-// Through reads and writes text through e, an editor that has the
-// files open, so what the person has not saved is seen. The tools still
-// decide what may be reached. Nil leaves them on the disk.
+// Through reads and writes text through the editor e.
 func Through(e editor.Files) Option {
 	return func(t *Tools) { t.editor = e }
 }
 
-// editorTimeout bounds one read or write through an editor, on top of
-// the tool call's own context: an editor that hangs ends the call.
+// editorTimeout bounds one read or write through an editor.
 const editorTimeout = 30 * time.Second
 
-// New returns file tools confined to root. Relative paths in calls
-// resolve against dir, the working directory, which must be root or
-// inside it.
+// New returns file tools confined to root.
 func New(root, dir string, opts ...Option) (*Tools, error) {
 	base, err := filepath.Rel(root, dir)
 	if err != nil || !filepath.IsLocal(base) {
@@ -145,8 +131,7 @@ func (t *Tools) Tools() []agent.Tool {
 	}
 }
 
-// rel turns a path from a tool call into one relative to the root.
-// An absolute path must lie inside the root.
+// rel returns a call's path relative to the root.
 func (t *Tools) rel(name string) (string, error) {
 	if name == "" {
 		return "", errors.New("path is empty")
@@ -176,9 +161,7 @@ type readArgs struct {
 // errBinary is a file the text reader refuses.
 var errBinary = errors.New("is a binary file")
 
-// readAny is read_file: a file that holds an image is returned as the
-// picture, which the text reader refuses as binary. The name is a hint of
-// which to try first; the bytes decide.
+// readAny runs read_file, returning images as pictures.
 func (t *Tools) readAny(ctx context.Context, args readArgs) (agent.ToolResult, error) {
 	if picture.Allowed(mime.TypeByExtension(filepath.Ext(args.Path))) {
 		if res, ok, err := t.readPicture(args.Path); ok || err != nil {
@@ -187,7 +170,7 @@ func (t *Tools) readAny(ctx context.Context, args readArgs) (agent.ToolResult, e
 	}
 	text, err := t.read(ctx, args)
 	if errors.Is(err, errBinary) || errors.Is(err, filecap.ErrTooLarge) {
-		// An image with an unknown name: shown if it is one, else the error stands.
+		// Binary or oversized files are retried as images.
 		if res, ok, imgErr := t.readPicture(args.Path); ok && imgErr == nil {
 			return res, nil
 		}
@@ -195,8 +178,7 @@ func (t *Tools) readAny(ctx context.Context, args readArgs) (agent.ToolResult, e
 	return agent.ToolResult{Content: text}, err
 }
 
-// readPicture returns the image in a file as a result; ok is false for a
-// file that does not hold one.
+// readPicture returns a file's image as a tool result.
 func (t *Tools) readPicture(name string) (res agent.ToolResult, ok bool, err error) {
 	img, ok, err := t.readImage(name)
 	if !ok || err != nil {
@@ -208,8 +190,7 @@ func (t *Tools) readPicture(name string) (res agent.ToolResult, ok bool, err err
 	}, true, nil
 }
 
-// readImage reads an image file from the disk: an editor's buffers hold
-// text only. ok is false for a file that does not hold an image.
+// readImage reads an image file from the disk.
 func (t *Tools) readImage(name string) (img llm.Image, ok bool, err error) {
 	p, err := t.rel(name)
 	if err != nil {
@@ -226,7 +207,7 @@ func (t *Tools) readImage(name string) (img llm.Image, ok bool, err error) {
 	return img, err == nil, err
 }
 
-// defaultReadLines is how many lines a read returns when no limit is given.
+// defaultReadLines is a read's default line limit.
 const defaultReadLines = 2000
 
 func (t *Tools) read(ctx context.Context, args readArgs) (string, error) {
@@ -249,7 +230,7 @@ func (t *Tools) read(ctx context.Context, args readArgs) (string, error) {
 	last := min(first-1+limit, len(rows))
 	var b strings.Builder
 	for i := first - 1; i < last; i++ {
-		// Always one line, then stop at the cap: the trailer says where to go on.
+		// Always one line, then stops at the byte cap.
 		if i >= first && b.Len()+len(rows[i]) > maxReplyBytes {
 			last = i
 			break
@@ -262,14 +243,12 @@ func (t *Tools) read(ctx context.Context, args readArgs) (string, error) {
 	return b.String(), nil
 }
 
-// numberLine writes a line as read_file shows it: its number, a tab, the
-// text. [numbered] recognises it when a model copies it into an edit.
+// numberLine writes a line as number, tab, text.
 func numberLine(b *strings.Builder, n int, text string) {
 	fmt.Fprintf(b, "%6d\t%s\n", n, text)
 }
 
-// numbered matches the prefix [numberLine] writes; a blank line copied
-// back may have lost its tab.
+// numbered matches the prefix [numberLine] writes.
 var numbered = regexp.MustCompile(`^ *(\d+)(\t|$)`)
 
 // lines splits text into lines without their newlines.
@@ -280,7 +259,7 @@ func lines(text string) []string {
 	return strings.Split(strings.TrimSuffix(text, "\n"), "\n")
 }
 
-// unlines joins rows back into text, each ending in a newline.
+// unlines joins rows into text, a newline after each.
 func unlines(rows []string) string {
 	if len(rows) == 0 {
 		return ""
@@ -288,8 +267,7 @@ func unlines(rows []string) string {
 	return strings.Join(rows, "\n") + "\n"
 }
 
-// readFile returns a regular text file's bytes, refusing one over the
-// read cap or with NUL bytes, which would be noise in a conversation.
+// readFile reads regular text files, refusing oversized or binary.
 func (t *Tools) readFile(ctx context.Context, name string) ([]byte, error) {
 	p, err := t.rel(name)
 	if err != nil {
@@ -313,15 +291,13 @@ func (t *Tools) readFile(ctx context.Context, name string) ([]byte, error) {
 	return data, nil
 }
 
-// readEditor reads p, relative to the root, through the editor. It is
-// asked only for what a read from the disk would reach: the file p
-// resolves to, link by link, inside the project.
+// readEditor reads root-relative p through the editor.
 func (t *Tools) readEditor(ctx context.Context, name, p string) ([]byte, error) {
 	final, info, err := t.target(p)
 	if err != nil {
 		return nil, err
 	}
-	// Editors differ in how they say a file is missing; the disk does not.
+	// A missing file gets the disk's not-exist error.
 	if info == nil {
 		return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrNotExist}
 	}
@@ -353,8 +329,6 @@ func (t *Tools) write(ctx context.Context, args writeArgs) (string, error) {
 }
 
 // writeFile replaces name's content, creating its parent directories.
-// The content is written beside the target and renamed over it, so a
-// failed write leaves the old file whole. Only regular files are replaced.
 func (t *Tools) writeFile(ctx context.Context, name, content string) error {
 	if len(content) > maxWriteBytes {
 		return fmt.Errorf("content is over the %d-byte write cap", maxWriteBytes)
@@ -386,18 +360,16 @@ func (t *Tools) writeFile(ctx context.Context, name, content string) error {
 		err = t.root.Rename(tmp, p)
 	}
 	if err != nil {
-		_ = t.root.Remove(tmp) // best effort; the error above is the one to report
+		_ = t.root.Remove(tmp) // best effort: the error above is reported instead
 		return err
 	}
 	return nil
 }
 
-// maxLinkHops bounds how many links a write follows to its target.
+// maxLinkHops bounds the links followed to a write's target.
 const maxLinkHops = 8
 
-// target resolves p, link by link, to the file a write replaces; info
-// is nil when nothing exists there yet. It walks one component at a time
-// as the filesystem does: ".." after a linked directory leaves its target.
+// target follows p's links to the file written.
 func (t *Tools) target(p string) (string, fs.FileInfo, error) {
 	pending := strings.Split(filepath.ToSlash(p), "/")
 	var resolved []string // free of links, so ".." can drop its last part
@@ -412,7 +384,7 @@ func (t *Tools) target(p string) (string, fs.FileInfo, error) {
 			if len(resolved) == 0 {
 				return "", nil, fmt.Errorf("%s is outside the project", p)
 			}
-			// The kernel cannot step back out of what is not there.
+			// ".." after a missing component is an error.
 			if missing {
 				return "", nil, fmt.Errorf("%s: %s does not exist", p, filepath.Join(resolved...))
 			}
@@ -447,7 +419,7 @@ func (t *Tools) target(p string) (string, fs.FileInfo, error) {
 		if filepath.IsAbs(link) {
 			return "", nil, fmt.Errorf("%s links to an absolute path", cur)
 		}
-		// The link's text takes the place of the component it replaces.
+		// The link's text replaces its component.
 		pending = append(strings.Split(filepath.ToSlash(link), "/"), pending...)
 	}
 	if len(resolved) == 0 {
@@ -461,8 +433,7 @@ func (t *Tools) target(p string) (string, fs.FileInfo, error) {
 	return final, info, err
 }
 
-// writeNew creates name with content. Replacing a file keeps that
-// file's mode exactly; a new file gets 0644 less the process umask.
+// writeNew creates name with content, keeping any replaced mode.
 func (t *Tools) writeNew(name, content string, replaces fs.FileInfo) error {
 	perm := fs.FileMode(0o644)
 	if replaces != nil {
@@ -473,8 +444,7 @@ func (t *Tools) writeNew(name, content string, replaces fs.FileInfo) error {
 		return err
 	}
 	_, err = f.WriteString(content)
-	// Chmod only to restore an existing mode: on a new file it would
-	// undo the umask and could make a private file readable by others.
+	// Chmod only restores an existing file's mode.
 	if err == nil && replaces != nil {
 		err = f.Chmod(perm)
 	}
@@ -526,11 +496,11 @@ func (t *Tools) glob(ctx context.Context, args globArgs) (string, error) {
 		if !match(pattern, parts) || ignored.skip(name, d) {
 			return nil
 		}
-		// Relative to the working directory, as every other tool reads paths.
+		// Matches are shown relative to the working directory.
 		if shown, err := filepath.Rel(t.base, filepath.FromSlash(name)); err == nil {
 			matches = append(matches, filepath.ToSlash(shown))
 		}
-		// One more than is shown is enough to say there are more.
+		// Stops one past what is shown.
 		if len(matches) > maxMatches {
 			return fs.SkipAll
 		}
@@ -545,9 +515,7 @@ func (t *Tools) glob(ctx context.Context, args globArgs) (string, error) {
 	return listing(matches, cut), nil
 }
 
-// segments splits a slash-separated pattern for [match], adjacent **
-// folded into one (they match the same paths and cost a search each),
-// and checks each segment's syntax.
+// segments splits a pattern for [match], folding adjacent **.
 func segments(pattern string) ([]string, error) {
 	out := slices.CompactFunc(strings.Split(pattern, "/"), func(a, b string) bool { return a == "**" && b == "**" })
 	for _, s := range out {
@@ -558,11 +526,9 @@ func segments(pattern string) ([]string, error) {
 	return out, nil
 }
 
-// match reports whether the path segments match the pattern segments.
-// A ** segment matches zero or more whole segments. The work is bounded
-// by pattern length times path length, whatever the pattern.
+// match reports whether name's segments match pattern's.
 func match(pattern, name []string) bool {
-	// reach[j] says the pattern so far matches the first j segments.
+	// reach[j]: the pattern so far matches j segments.
 	reach := make([]bool, len(name)+1)
 	reach[0] = true
 	for _, segment := range pattern {
@@ -576,7 +542,7 @@ func match(pattern, name []string) bool {
 		} else {
 			for j, part := range name {
 				if reach[j] {
-					// The pattern's syntax was checked before the walk.
+					// match error dropped
 					next[j+1], _ = path.Match(segment, part)
 				}
 			}
@@ -613,8 +579,7 @@ func (t *Tools) list(_ context.Context, args listArgs) (string, error) {
 	return listing(names, false), nil
 }
 
-// listing renders names sorted, one per line, the first maxMatches of
-// them. cut says the search itself stopped early.
+// listing renders up to maxMatches sorted names as lines.
 func listing(names []string, cut bool) string {
 	slices.Sort(names)
 	shown := names[:min(len(names), maxMatches)]
@@ -623,14 +588,13 @@ func listing(names []string, cut bool) string {
 	case len(names) > maxMatches:
 		note = fmt.Sprintf("[more exist than the %d shown; narrow the pattern or path]", maxMatches)
 	case cut:
-		// A partial walk shows only that some entries were not looked at.
+		// A partial walk notes only that it stopped early.
 		note = "[the search stopped before the end; narrow the pattern or path]"
 	}
 	return strings.Join(slices.DeleteFunc(slices.Concat(shown, []string{note}), func(s string) bool { return s == "" }), "\n")
 }
 
-// Text returns the absolute path and the content of a text file named as
-// a tool call names it, read as read_file reads it.
+// Text returns a text file's absolute path and content.
 func (t *Tools) Text(ctx context.Context, name string) (path, text string, err error) {
 	if path, err = t.Abs(name); err != nil {
 		return "", "", err
@@ -642,8 +606,7 @@ func (t *Tools) Text(ctx context.Context, name string) (path, text string, err e
 	return path, string(data), nil
 }
 
-// Abs returns the absolute path of a file named as a tool call names it,
-// which must be inside the project.
+// Abs returns a file's absolute path.
 func (t *Tools) Abs(name string) (string, error) {
 	p, err := t.rel(name)
 	if err != nil {
@@ -652,8 +615,7 @@ func (t *Tools) Abs(name string) (string, error) {
 	return filepath.Join(t.root.Name(), p), nil
 }
 
-// Shown returns an absolute path as the tools show paths: relative to
-// the working directory when it is inside the project, else as it is.
+// Shown returns path as the tools display paths.
 func (t *Tools) Shown(path string) string {
 	p, err := t.rel(path)
 	if err != nil {
@@ -666,8 +628,7 @@ func (t *Tools) Shown(path string) string {
 	return filepath.ToSlash(shown)
 }
 
-// PathOf returns the path a file tool's call names, or "" when the
-// arguments do not parse: for policies that look at a call before it runs.
+// PathOf returns the path a file tool's call names.
 func PathOf(args string) string {
 	var call struct {
 		Path string `json:"path"`
@@ -678,15 +639,13 @@ func PathOf(args string) string {
 	return call.Path
 }
 
-// Resolve returns the file a call's path reaches from dir, relative to
-// root and slash-separated. It is found as a write finds its file, link
-// by link, so a grant judged on it holds for the write too.
+// Resolve returns the file a call's path reaches.
 func Resolve(root, dir, name string) (string, error) {
 	t, err := New(root, dir)
 	if err != nil {
 		return "", err
 	}
-	defer func() { _ = t.Close() }() // a directory handle only read from
+	defer func() { _ = t.Close() }() // close error dropped
 	return t.resolve(name)
 }
 

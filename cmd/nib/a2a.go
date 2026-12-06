@@ -25,11 +25,10 @@ import (
 // defaultServeAddr is where `nib serve` listens unless told otherwise.
 const defaultServeAddr = "127.0.0.1:8765"
 
-// shutdownGrace bounds how long a stopping server waits for open requests.
+// shutdownGrace bounds a stopping server's wait for open requests.
 const shutdownGrace = 5 * time.Second
 
-// a2aAgents is the person's list of remote agents. A list that cannot
-// be read is reported and the session goes on without it.
+// a2aAgents loads the person's remote agents, warning on failure.
 func a2aAgents() a2a.Config {
 	path, err := a2a.DefaultConfigPath()
 	if err != nil {
@@ -47,14 +46,13 @@ const serveUsage = `usage: nib serve [--addr host:port] [--root dir] [--debug]
   Serves this project's nib as an A2A agent on this machine. Requests
   carry the bearer token kept in the file the start line names.`
 
-// serveSettings is what `nib serve` was told and found before starting.
+// serveSettings is what `nib serve` was told and found.
 type serveSettings struct {
 	addr, url, root  string
 	tokenPath, token string
 }
 
-// parseServe reads the flags and checks what needs no startup: the
-// address, the root and the token.
+// parseServe reads the flags, checking address, root and token.
 func parseServe(args []string) (serveSettings, error) {
 	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
 	addr := flags.String("addr", defaultServeAddr, "Address to listen on; must be on this machine")
@@ -100,8 +98,7 @@ func runServe(args []string) error {
 		return setupErr("%v", err)
 	}
 	chosen.providerFor = providerFor(func() *llmconfig.Resolved { return resolved })
-	// No transcript: the callers' runs are unrelated, and one's reading
-	// must not count against another's writes.
+	// The session has an ID but no transcript.
 	chosen.session = newSessionID(time.Now(), "serve")
 	assembly, err := assemble(ctx, s.root, systemPrompt, chosen)
 	if err != nil {
@@ -126,8 +123,7 @@ func runServe(args []string) error {
 	return listen(ctx, s, handler)
 }
 
-// listen serves handler at s.addr until ctx ends, then stops within
-// the grace period.
+// listen serves handler at s.addr until ctx ends.
 func listen(ctx context.Context, s serveSettings, handler http.Handler) error {
 	listener, err := net.Listen("tcp", s.addr)
 	if err != nil {
@@ -150,11 +146,10 @@ func listen(ctx context.Context, s serveSettings, handler http.Handler) error {
 	return nil
 }
 
-// serveRun answers one A2A message with a fresh agent on the session's
-// blocks. Nobody is there to ask, so the gate stays autonomous.
+// serveRun answers one A2A message with a fresh agent.
 func serveRun(assembly *nib.Assembly, provider llm.Provider) func(context.Context, []llm.Message) (string, error) {
 	return func(ctx context.Context, history []llm.Message) (string, error) {
-		// A new slice: the caller's history keeps the message as it came.
+		// msgs is a new slice; history stays unchanged.
 		msgs := append([]llm.Message{{Role: "system", Content: assembly.SystemPrompt}}, history...)
 		last := &msgs[len(msgs)-1]
 		prompt, err := assembly.Hooks.Prompt(ctx, last.Content)
@@ -182,7 +177,7 @@ func serveRun(assembly *nib.Assembly, provider llm.Provider) func(context.Contex
 	}
 }
 
-// binaryVersion is the module version nib was built at, for the card.
+// binaryVersion is the module version nib was built at.
 func binaryVersion() string {
 	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
 		return info.Main.Version

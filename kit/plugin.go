@@ -9,32 +9,21 @@ import (
 	"github.com/latebit-io/nib/kit/command"
 )
 
-// Plugin describes one kit-composable artifact for the `--plugins`
-// manifest and diagnostics. Build it directly or with [DescribeTool] /
-// [DescribeCommand]; an artifact overrides those by implementing [Described].
+// Plugin describes one kit-composable artifact for the `--plugins` manifest.
 type Plugin struct {
 	// Kind classifies the artifact for grouped rendering.
 	Kind PluginKind
 
-	// Name is the canonical short identifier (tool function name,
-	// command name without leading slash, provider profile name,
-	// store identifier). Stable across versions.
+	// Name is the canonical short identifier.
 	Name string
 
-	// Description is the one-line summary surfaced verbatim by
-	// renderers. Derived from the artifact's existing port method
-	// when not overridden via [Described].
+	// Description is the one-line summary renderers show verbatim.
 	Description string
 
-	// Version is the artifact's version, when known. Empty for
-	// built-ins (the binary's own version is the relevant marker
-	// for the whole bundle). External plug-in packages set this
-	// to a semver string via [Described.Describe].
+	// Version is the artifact's version, when known.
 	Version string
 
-	// Source is a free-form origin pointer. Examples: "builtin",
-	// "mcp:<server>", ".project/commands/<file>.md", "module:foo/bar".
-	// Renderers display when non-empty.
+	// Source is a free-form origin pointer.
 	Source string
 }
 
@@ -46,51 +35,27 @@ const (
 	KindTool PluginKind = "tool"
 	// KindCommand tags an artifact backing the command.Command port.
 	KindCommand PluginKind = "command"
-	// KindProvider tags an LLM provider (binary supplies the
-	// metadata; the [llm.Provider] interface has no Describe method
-	// and cannot, since ai/llm cannot depend on kit).
+	// KindProvider tags an LLM provider.
 	KindProvider PluginKind = "provider"
-	// KindStore tags a memory store, when a host has one to list.
+	// KindStore tags a host's memory store.
 	KindStore PluginKind = "store"
-	// KindContext tags text injected into the system prompt. Source
-	// names its origin, such as a repository's AGENTS.md.
+	// KindContext tags text injected into the system prompt.
 	KindContext PluginKind = "context"
-	// KindExtension tags an extension a session can switch on or off;
-	// its tools are listed as tools.
+	// KindExtension tags an extension a session can switch.
 	KindExtension PluginKind = "extension"
-	// KindPlugin tags an installed plugin; what it brings is listed
-	// under its own kinds.
+	// KindPlugin tags an installed plugin.
 	KindPlugin PluginKind = "plugin"
-	// KindAgent tags a subagent the model can delegate a task to.
+	// KindAgent tags a subagent the model can delegate to.
 	KindAgent PluginKind = "agent"
 )
 
-// Described is the optional interface a kit-composable artifact may
-// implement to override default metadata derivation. When a concrete
-// type implements Described, [DescribeTool] / [DescribeCommand] return
-// the Describe() result verbatim. Otherwise the helpers derive the
-// Plugin from the artifact's existing port method.
-//
-// External plug-in packages typically implement Described to surface
-// a semver Version. Built-in tools and commands do not implement it
-// — their Plugin metadata is derivable from their port methods alone.
+// Described lets an artifact override its default metadata.
 type Described interface {
-	// Describe returns the Plugin metadata for this artifact. The
-	// returned value must be stable across calls.
+	// Describe returns the Plugin metadata for this artifact.
 	Describe() Plugin
 }
 
-// DescribeTool returns the [Plugin] metadata for a [Tool]. If the
-// concrete type implements [Described], its Describe() result wins
-// (with Kind forced to [KindTool] to prevent miscategorization).
-// Otherwise the Plugin is derived from t.Definition().Function —
-// Name and Description map directly; Source defaults to "builtin".
-//
-// Tool descriptions are typically LLM-facing prompts spanning several
-// sentences. The Description field is truncated to the first sentence
-// (split at the first period followed by space/end) for the human
-// listing surface; the full text remains available to callers that
-// inspect Tool.Definition() directly.
+// DescribeTool returns the [Plugin] metadata for a [Tool].
 func DescribeTool(t Tool) Plugin {
 	if d, ok := t.(Described); ok {
 		p := d.Describe()
@@ -106,8 +71,7 @@ func DescribeTool(t Tool) Plugin {
 	}
 }
 
-// firstSentence returns a tool description's summary for a one-line
-// listing: its first sentence, or its first line when that ends sooner.
+// firstSentence returns the first sentence or line, whichever ends sooner.
 func firstSentence(s string) string {
 	s, _, _ = strings.Cut(s, "\n")
 	rest := s
@@ -124,11 +88,7 @@ func firstSentence(s string) string {
 	}
 }
 
-// DescribeCommand returns the [Plugin] metadata for a slash
-// [command.Command]. Described override path identical to
-// [DescribeTool]; default derivation pulls Name, Description from
-// the command's Definition() and maps Source from Definition().Source
-// (kind + path).
+// DescribeCommand returns the [Plugin] metadata for a slash [command.Command].
 func DescribeCommand(c command.Command) Plugin {
 	if d, ok := c.(Described); ok {
 		p := d.Describe()
@@ -144,9 +104,7 @@ func DescribeCommand(c command.Command) Plugin {
 	}
 }
 
-// commandSource renders a [command.Source] as the free-form Source
-// string used in Plugin output. Kind is the broad category; Path is
-// included when present.
+// commandSource renders a [command.Source] as a Plugin Source string.
 func commandSource(s command.Source) string {
 	kind := s.Kind.String()
 	if s.Path == "" {
@@ -155,9 +113,7 @@ func commandSource(s command.Source) string {
 	return kind + ":" + s.Path
 }
 
-// RenderPlugins returns a line-parseable summary: one group per kind in
-// pluginKindOrder, entries sorted by name, empty groups omitted. A line
-// reads "  <name>[@version]  <description> [<source>]".
+// RenderPlugins returns a line-parseable summary grouped by kind.
 func RenderPlugins(plugins []Plugin) string {
 	var b strings.Builder
 	groups := groupPlugins(plugins)
@@ -187,8 +143,7 @@ func RenderPlugins(plugins []Plugin) string {
 	return b.String()
 }
 
-// pluginKindOrder is the group order [RenderPlugins] emits: identity
-// first, then what shapes every turn, then the largest groups.
+// pluginKindOrder is the group order [RenderPlugins] emits.
 var pluginKindOrder = []PluginKind{
 	KindProvider,
 	KindStore,
@@ -200,9 +155,7 @@ var pluginKindOrder = []PluginKind{
 	KindCommand,
 }
 
-// groupPlugins partitions plugins by Kind and sorts each group by
-// Name. The returned map is keyed by Kind; entries are sorted
-// alphabetically within each group for deterministic output.
+// groupPlugins groups plugins by Kind, each sorted by Name.
 func groupPlugins(plugins []Plugin) map[PluginKind][]Plugin {
 	groups := make(map[PluginKind][]Plugin, len(pluginKindOrder))
 	for _, p := range plugins {
@@ -216,11 +169,7 @@ func groupPlugins(plugins []Plugin) map[PluginKind][]Plugin {
 	return groups
 }
 
-// groupNameWidth returns the column width used for name padding in a
-// single group. Width is the max of all display names in the group,
-// capped at 24 so an unusually long plug-in name does not push every
-// description off the next column. Names longer than the cap render
-// without alignment.
+// groupNameWidth returns a group's name-column width, capped at 24.
 func groupNameWidth(group []Plugin) int {
 	const maxNameWidth = 24
 	width := 0
@@ -234,9 +183,7 @@ func groupNameWidth(group []Plugin) int {
 	return width
 }
 
-// displayName renders the Name@Version form when Version is
-// non-empty; otherwise just Name. Commands get a leading slash so
-// "/help" is recognizable in --plugins output.
+// displayName renders Name or Name@Version, slash-prefixed for commands.
 func displayName(p Plugin) string {
 	name := p.Name
 	if p.Kind == KindCommand && !strings.HasPrefix(name, "/") {

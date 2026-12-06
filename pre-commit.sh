@@ -6,6 +6,9 @@ set -e
 echo "Checking formatting..."
 make fmt-check
 
+echo "Checking comments..."
+make comment-check
+
 echo "Checking module files..."
 make mod-tidy-check
 

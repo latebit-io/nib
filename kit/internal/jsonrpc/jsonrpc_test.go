@@ -12,8 +12,7 @@ import (
 	"time"
 )
 
-// peer is the other end of a connection under test: what it writes the
-// connection reads, and the other way round.
+// peer is a test connection's other end.
 type peer struct {
 	t   *testing.T
 	f   Framing
@@ -21,7 +20,7 @@ type peer struct {
 	out io.WriteCloser
 }
 
-// dial returns a connection framed by f and its other end.
+// dial returns an f-framed connection and its peer.
 func dial(t *testing.T, f Framing, opts Options) (*Conn, *peer) {
 	t.Helper()
 	fromPeer, toConn := io.Pipe()
@@ -33,9 +32,9 @@ func dial(t *testing.T, f Framing, opts Options) (*Conn, *peer) {
 	return c, &peer{t: t, f: f, in: bufio.NewReader(fromConn), out: toConn}
 }
 
-// say writes one message without waiting for it to be read.
+// say writes one message without waiting for its read.
 func (p *peer) say(body string) {
-	go func() { _, _ = p.out.Write(p.f.frame([]byte(body))) }() // a closed pipe ends the test another way
+	go func() { _, _ = p.out.Write(p.f.frame([]byte(body))) }() // write result dropped
 }
 
 // hear reads the next message.
@@ -52,9 +51,7 @@ func (p *peer) hear() message {
 	return m
 }
 
-// TestConn_Answers: a request gets its answer under the id it came
-// with, in either framing; a handler's own error keeps its code, and an
-// unknown method is "method not found".
+// TestConn_Answers checks answers, handler error codes and unknown methods.
 func TestConn_Answers(t *testing.T) {
 	for name, f := range map[string]Framing{"headers": Headers, "lines": Lines} {
 		t.Run(name, func(t *testing.T) {
@@ -79,9 +76,7 @@ func TestConn_Answers(t *testing.T) {
 	}
 }
 
-// TestConn_Calls: a call gets its result or the other side's error; a
-// notification reaches its handler; blank lines between messages and
-// lines that are not JSON are passed over.
+// TestConn_Calls checks call results, notifications and skipped non-JSON lines.
 func TestConn_Calls(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -109,15 +104,13 @@ func TestConn_Calls(t *testing.T) {
 	}
 }
 
-// TestConn_EndsOnBadInput: a header line with no end, or a side that
-// takes no input, ends the connection, so a waiting call returns and a
-// handler's context ends.
+// TestConn_EndsOnBadInput checks bad input ends connection, calls and handlers.
 func TestConn_EndsOnBadInput(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
 	c, p := dial(t, Headers, Options{})
-	go func() { _, _ = io.WriteString(p.out, strings.Repeat("x", maxHeaderSize+10)) }() // never ends a line
+	go func() { _, _ = io.WriteString(p.out, strings.Repeat("x", maxHeaderSize+10)) }() // write result dropped
 	if _, err := c.Call(ctx, "anything", nil); !errors.Is(err, ErrClosed) {
 		t.Errorf("after an endless header: %v; want the connection closed", err)
 	}
@@ -138,7 +131,7 @@ func TestConn_EndsOnBadInput(t *testing.T) {
 		return nil, ctx.Err()
 	})
 	p3.say(`{"jsonrpc":"2.0","id":1,"method":"wait"}`)
-	time.AfterFunc(20*time.Millisecond, func() { _ = p3.out.Close() }) // the peer hangs up
+	time.AfterFunc(20*time.Millisecond, func() { _ = p3.out.Close() }) // close error dropped; the peer hangs up
 	select {
 	case <-ended:
 	case <-ctx.Done():
@@ -147,8 +140,7 @@ func TestConn_EndsOnBadInput(t *testing.T) {
 	<-c3.Done()
 }
 
-// TestConn_AnswersBeforeClosing: a side that stops talking right after
-// its request still gets the answer, whether or not sends wait for room.
+// TestConn_AnswersBeforeClosing checks a departing peer still gets its answer.
 func TestConn_AnswersBeforeClosing(t *testing.T) {
 	for _, block := range []bool{false, true} {
 		answersAfterHalfClose(t, block)
@@ -166,8 +158,8 @@ func answersAfterHalfClose(t *testing.T, block bool) {
 	})
 	c.Start()
 	go func() {
-		_, _ = toConn.Write(Lines.frame([]byte(`{"jsonrpc":"2.0","id":1,"method":"slow"}`))) // the read below fails if this did
-		_ = toConn.Close()                                                                   // the peer has nothing more to say
+		_, _ = toConn.Write(Lines.frame([]byte(`{"jsonrpc":"2.0","id":1,"method":"slow"}`))) // write result dropped
+		_ = toConn.Close()                                                                   // close error dropped
 	}()
 	got := make(chan string, 1)
 	go func() {
@@ -195,8 +187,7 @@ func answersAfterHalfClose(t *testing.T, block bool) {
 	}
 }
 
-// TestLines_Cap: a line over the cap ends the read, and a long line
-// under it comes whole.
+// TestLines_Cap checks over-cap lines fail; long ones come whole.
 func TestLines_Cap(t *testing.T) {
 	long := `{"x":"` + strings.Repeat("a", 200<<10) + `"}`
 	body, err := Lines.read(bufio.NewReaderSize(strings.NewReader(long+"\n"), 4<<10), MaxMessageSize)
@@ -206,7 +197,7 @@ func TestLines_Cap(t *testing.T) {
 	if body, err := Lines.read(bufio.NewReader(strings.NewReader(strings.Repeat("a", 1024)+"\r\n")), 1024); err != nil || len(body) != 1024 {
 		t.Errorf("a line of exactly the cap: %d bytes, %v; want it read", len(body), err)
 	}
-	// Carriage returns count once past the line's end: a line cannot grow by them.
+	// Extra carriage returns count toward the cap.
 	if _, err := Lines.read(bufio.NewReader(strings.NewReader("{}"+strings.Repeat("\r", 1024)+"\n")), 1024); err == nil {
 		t.Error("a line padded with carriage returns past the cap was read")
 	}
@@ -215,7 +206,7 @@ func TestLines_Cap(t *testing.T) {
 	}
 }
 
-// TestConn_NullIDKeepsCalls: a response with a null id drops no call.
+// TestConn_NullIDKeepsCalls checks a null-id response drops no call.
 func TestConn_NullIDKeepsCalls(t *testing.T) {
 	c := &Conn{pending: map[int]chan reply{0: make(chan reply, 1)}}
 	c.deliver(message{ID: json.RawMessage("null")})
@@ -230,8 +221,7 @@ type failingWriter struct{}
 func (failingWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
 func (failingWriter) Close() error              { return nil }
 
-// TestConn_CallBounds: a call gives up waiting for room when its
-// context ends, and an answer that came before the end is returned.
+// TestConn_CallBounds checks ctx bounds a call's wait for room.
 func TestConn_CallBounds(t *testing.T) {
 	full, _ := Stalled(Options{Name: "test", Framing: Lines, Block: true}, 0)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
@@ -261,9 +251,7 @@ func TestConn_CallBounds(t *testing.T) {
 	}
 }
 
-// TestConn_OddResponses: a response with neither result nor error is an
-// error to the caller, a null result is a result, and a handler's result
-// over the size cap is answered with an error.
+// TestConn_OddResponses checks empty responses, null results and oversized results.
 func TestConn_OddResponses(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -284,7 +272,7 @@ func TestConn_OddResponses(t *testing.T) {
 		t.Errorf("Call = %s, %v; want the null result", raw, err)
 	}
 	p.say(`{"jsonrpc":"2.0","id":7,"method":"big"}`)
-	// A missing answer ends the read below, not the whole test run.
+	// Closes the connection after five seconds without an answer.
 	defer time.AfterFunc(5*time.Second, c.Close).Stop()
 	if m := p.hear(); string(m.ID) != "7" || m.Error == nil || m.Error.Code != CodeInternal {
 		t.Errorf("answer to an oversized result = %+v; want an error under id 7", m)

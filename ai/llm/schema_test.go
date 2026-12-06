@@ -9,8 +9,7 @@ import (
 	"time"
 )
 
-// TestFunctionParam_JSON: each schema marshals to exactly the JSON a
-// provider is sent, and reads back as the same value.
+// TestFunctionParam_JSON checks each schema's exact JSON and round trip.
 func TestFunctionParam_JSON(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -63,8 +62,7 @@ func TestFunctionParam_JSON(t *testing.T) {
 	}
 }
 
-// TestFunctionParam_UnmarshalOneTypeList: a list of one type is that type,
-// and does not make the parameter nullable.
+// TestFunctionParam_UnmarshalOneTypeList checks a one-type list decodes as that type.
 func TestFunctionParam_UnmarshalOneTypeList(t *testing.T) {
 	var p FunctionParam
 	err := json.Unmarshal([]byte(`{"type":["string"],"enum":["a",null]}`), &p)
@@ -74,8 +72,7 @@ func TestFunctionParam_UnmarshalOneTypeList(t *testing.T) {
 	}
 }
 
-// TestFunctionParam_UnmarshalPlainTypeClearsNullable: decoding into a
-// reused value must not keep the union it held before.
+// TestFunctionParam_UnmarshalPlainTypeClearsNullable checks a plain type clears the old union.
 func TestFunctionParam_UnmarshalPlainTypeClearsNullable(t *testing.T) {
 	p := FunctionParam{Type: "string", Nullable: true}
 	if err := json.Unmarshal([]byte(`{"type":"integer"}`), &p); err != nil || p.Type != "integer" || p.Nullable {
@@ -143,7 +140,7 @@ type source struct {
 }
 
 func TestSchemaFor(t *testing.T) {
-	// Set so the linter sees the field used; the schema must skip it.
+	// hidden is set here; the schema must skip it.
 	_ = assessment{hidden: "unexported"}
 	schema, err := SchemaFor[assessment]()
 	if err != nil {
@@ -180,8 +177,7 @@ func TestSchemaFor(t *testing.T) {
 	}
 }
 
-// TestSchemaFor_SharedTypeIsNotACycle: two fields of one type, and a type
-// that recurs only in a sibling, must not read as recursion.
+// TestSchemaFor_SharedTypeIsNotACycle checks a type shared by siblings is accepted.
 func TestSchemaFor_SharedTypeIsNotACycle(t *testing.T) {
 	_, err := SchemaFor[struct {
 		A, B source
@@ -193,8 +189,7 @@ func TestSchemaFor_SharedTypeIsNotACycle(t *testing.T) {
 	}
 }
 
-// TestSchemaFor_EmptyStruct: a tool with no arguments still gets an object
-// schema with an empty required array.
+// TestSchemaFor_EmptyStruct checks an empty struct yields an object schema.
 func TestSchemaFor_EmptyStruct(t *testing.T) {
 	schema, err := SchemaFor[struct{}]()
 	if err != nil {
@@ -216,7 +211,7 @@ func compact(t *testing.T, text string) string {
 
 type nested []nested
 
-// selfDecoder ignores its input: no schema could describe what it accepts.
+// selfDecoder has an UnmarshalJSON that ignores its input.
 type selfDecoder struct {
 	Limit int `json:"limit" max:"25"`
 }
@@ -238,7 +233,7 @@ type selfEmbed struct {
 }
 
 func TestSchemaFor_Errors(t *testing.T) {
-	_ = selfEmbed{}.selfEmbed // used, for the linter
+	_ = selfEmbed{}.selfEmbed // marks the field used
 	type derive func() (FunctionParams, error)
 	tests := []struct {
 		name   string
@@ -288,8 +283,7 @@ func TestSchemaFor_Errors(t *testing.T) {
 	}
 }
 
-// TestDecodeArguments: arguments are checked before they are decoded, and
-// blank arguments decode as an empty object.
+// TestDecodeArguments checks validation before decoding, and blank arguments.
 func TestDecodeArguments(t *testing.T) {
 	type args struct {
 		Query string `json:"query,omitempty"`
@@ -407,9 +401,7 @@ func TestValidate(t *testing.T) {
 	}
 }
 
-// TestValidate_BoundsCompareExactly: 2^63+1 rounds to 2^63 as a float64,
-// which must not let it pass a maximum of 2^63. A number field compares as
-// the float64 it becomes, so 0.3 is not above a maximum of 0.3.
+// TestValidate_BoundsCompareExactly checks integer bounds compare without float64 rounding.
 func TestValidate_BoundsCompareExactly(t *testing.T) {
 	schema, err := SchemaFor[struct {
 		N uint64  `json:"n,omitempty" min:"9007199254740992" max:"9223372036854775808"`
@@ -445,8 +437,7 @@ func TestValidate_NumberEnumComparesByValue(t *testing.T) {
 	}
 }
 
-// TestValidate_UntypedSchemaAcceptsAnything: a schema fragment with no
-// type, as a lossy conversion leaves behind, must not reject every value.
+// TestValidate_UntypedSchemaAcceptsAnything checks a typeless schema accepts every value.
 func TestValidate_UntypedSchemaAcceptsAnything(t *testing.T) {
 	schema := FunctionParams{Type: "object", Properties: map[string]FunctionParam{"x": {}}, Required: []string{"x"}}
 	for _, args := range []string{`{"x":[1,"two"]}`, `{"x":null}`} {

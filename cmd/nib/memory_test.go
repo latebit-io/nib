@@ -10,8 +10,7 @@ import (
 	"github.com/latebit-io/nib/kit/pluginstore"
 )
 
-// TestBundledMemory: the embedded plugin installs whole from the binary:
-// its scripts executable, its MCP server, commands and hooks all there.
+// TestBundledMemory checks the embedded plugin installs whole, scripts executable.
 func TestBundledMemory(t *testing.T) {
 	t.Parallel()
 	_, manifest, err := bundledMemory()
@@ -45,16 +44,13 @@ func TestBundledMemory(t *testing.T) {
 	}
 }
 
-// TestSetUpMemory: the bootstrap and the helper's provision run on a
-// first start, again after a step failed and after an update, and not
-// on an ordinary start.
+// TestSetUpMemory checks when the bootstrap and provision run.
 func TestSetUpMemory(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	helper, ran := filepath.Join(dir, "bin", "helper"), filepath.Join(dir, "ran")
 	done, fail := filepath.Join(dir, "data", "set-up"), filepath.Join(dir, "fail")
-	// The bootstrap installs a helper that records what it is asked, and
-	// fails while the file fail exists.
+	// The helper records calls, failing while file fail exists.
 	script := "#!/bin/sh\nmkdir -p '" + filepath.Dir(helper) + "'\n" +
 		"printf '#!/bin/sh\\necho \"$1\" >> %s\\n[ ! -e %s ]\\n' '" + ran + "' '" + fail + "' > '" + helper + "'\nchmod +x '" + helper + "'\n"
 	if err := os.MkdirAll(filepath.Join(dir, "scripts"), 0o755); err != nil {
@@ -98,7 +94,7 @@ func TestSetUpMemory(t *testing.T) {
 			t.Errorf("%s: provision has run %d times; want %d", tc.name, got, tc.wantRan)
 		}
 	}
-	// A plugin with no bootstrap is left to set itself up.
+	// A plugin with no bootstrap is left alone.
 	if err := setUpMemory(t.Context(), t.TempDir(), filepath.Join(t.TempDir(), "none"), filepath.Join(t.TempDir(), "set-up"), "1.0.0"); err != nil {
 		t.Errorf("a plugin laid out otherwise: %v; want nothing done", err)
 	}

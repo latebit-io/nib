@@ -28,9 +28,7 @@ const mcpUsage = `usage: nib mcp list [--root <path>]            show the MCP se
        nib mcp trust [--root <path>]           allow the MCP servers this project's .mcp.json names
        nib mcp login [--root <path>] <server>  sign in to an HTTP MCP server in the browser and keep the sign-in`
 
-// runMCP is `nib mcp`: list, add and remove keep the server lists, trust
-// approves the project's, login signs in to one HTTP server. None needs
-// a model.
+// runMCP is `nib mcp`: list, add, remove, trust, login.
 func runMCP(args []string) error {
 	if len(args) == 0 {
 		return setupErr("%s", mcpUsage)
@@ -66,8 +64,7 @@ func trustStore() (*mcp.TrustStore, error) {
 	return mcp.OpenTrustStore(path), nil
 }
 
-// trustMCP records the project's .mcp.json as approved and prints the
-// servers it allows, so the person sees what they agreed to.
+// trustMCP approves the project's .mcp.json and prints its servers.
 func trustMCP(dir string) error {
 	root := nib.ProjectRoot(dir)
 	store, err := trustStore()
@@ -88,7 +85,7 @@ func trustMCP(dir string) error {
 	return nil
 }
 
-// tokenStore opens the store of the person's sign-ins to HTTP servers.
+// tokenStore opens the person's store of HTTP server sign-ins.
 func tokenStore() (*mcp.TokenStore, error) {
 	path, err := mcp.DefaultTokenPath()
 	if err != nil {
@@ -97,10 +94,9 @@ func tokenStore() (*mcp.TokenStore, error) {
 	return mcp.OpenTokenStore(path), nil
 }
 
-// mcpDiscovery is where a session's server definitions come from: the
-// person's own lists and the project's file, which needs approval.
+// mcpDiscovery is where a session's server definitions come from.
 func mcpDiscovery(root string) mcp.DiscoverOptions {
-	// Without the store, the project's servers stay refused: the safe side.
+	// Without the store, the project's servers stay refused.
 	trust, err := trustStore()
 	if err != nil {
 		warn("MCP trust store", err)
@@ -116,8 +112,7 @@ func mcpDiscovery(root string) mcp.DiscoverOptions {
 	return mcp.DiscoverOptions{ProjectDir: nib.ProjectRoot(root), User: user, UserFile: file, Trust: trust}
 }
 
-// allServers is mcpDiscovery with the trusted plugins' servers, which a
-// session adds itself: what `nib mcp list` and `login` must know of too.
+// allServers is mcpDiscovery plus the trusted plugins' servers.
 func allServers(root string) mcp.DiscoverOptions {
 	discovery := mcpDiscovery(root)
 	store, err := pluginStore()
@@ -129,8 +124,7 @@ func allServers(root string) mcp.DiscoverOptions {
 	return discovery
 }
 
-// mcpLogin signs the person in to the named HTTP server through the
-// browser and keeps the sign-in, which later sessions use and refresh.
+// mcpLogin stores a browser sign-in for HTTP server name.
 func mcpLogin(root, name string) error {
 	cfg, err := mcp.Discover(allServers(root))
 	if err != nil {
@@ -164,8 +158,7 @@ func mcpLogin(root, name string) error {
 	return nil
 }
 
-// listMCP prints the servers a session here would start and the ones it
-// would refuse, each with the list it is kept in. It starts none.
+// listMCP prints servers a session would start or refuse.
 func listMCP(root string) error {
 	cfg, err := mcp.Discover(allServers(root))
 	if err != nil {
@@ -194,19 +187,18 @@ func listMCP(root string) error {
 	return nil
 }
 
-// mcpOptions are the options of `nib mcp add` and `nib mcp remove`.
+// mcpOptions holds `nib mcp add` and `nib mcp remove` options.
 type mcpOptions struct {
 	root, scope, transport, clientID string
 	env, headers                     []string
 }
 
-// trustCommand is the command that allows the project's servers at root.
+// trustCommand is the command that trusts root's project servers.
 func trustCommand(root string) string {
 	return strings.TrimSpace("nib mcp trust " + rootArg(root))
 }
 
-// parseMCP reads a command line as Claude Code's mcp commands take it: an
-// option may follow the name, and all after -- belongs to the server.
+// parseMCP parses options mixed with arguments, up to --.
 func parseMCP(verb string, args []string) (opts mcpOptions, rest []string, err error) {
 	var own []string
 	if i := slices.Index(args, "--"); i >= 0 {
@@ -232,7 +224,7 @@ func parseMCP(verb string, args []string) (opts mcpOptions, rest []string, err e
 	for _, name := range []string{"H", "header"} {
 		flags.Func(name, "", add(&opts.headers))
 	}
-	// The flag package stops at a name: it is run again on what follows.
+	// Parsing restarts after each positional argument.
 	for len(args) > 0 {
 		if err := flags.Parse(args); err != nil {
 			return opts, nil, setupErr("%v", err)
@@ -246,8 +238,7 @@ func parseMCP(verb string, args []string) (opts mcpOptions, rest []string, err e
 	return opts, append(rest, own...), nil
 }
 
-// lists opens the server lists for the project of root ("" is the
-// working directory).
+// lists opens the server lists for root's project.
 func (o mcpOptions) lists() (mcp.Lists, error) {
 	root, err := resolveRoot(o.root)
 	if err != nil {
@@ -260,8 +251,7 @@ func (o mcpOptions) lists() (mcp.Lists, error) {
 	return mcp.Lists{UserFile: file, ProjectDir: nib.ProjectRoot(root)}, nil
 }
 
-// pairs splits each of items at sep into a name and a value, which is
-// kept as it was given: a space in it may be meant.
+// pairs splits items at sep; values are kept untrimmed.
 func pairs(items []string, sep, what string) (map[string]string, error) {
 	if len(items) == 0 {
 		return nil, nil
@@ -277,7 +267,7 @@ func pairs(items []string, sep, what string) (map[string]string, error) {
 	return out, nil
 }
 
-// addMCP is `nib mcp add`: it keeps a server in one of the lists.
+// addMCP is `nib mcp add`: it saves a server.
 func addMCP(args []string) error {
 	opts, rest, err := parseMCP("add", args)
 	if err != nil {
@@ -297,7 +287,7 @@ func addMCP(args []string) error {
 	if server.Headers, err = pairs(opts.headers, ":", "--header"); err != nil {
 		return err
 	}
-	// A header is written "Name: value": the space after the colon is not part of it.
+	// Header values are trimmed of surrounding space.
 	for name, value := range server.Headers {
 		server.Headers[name] = strings.TrimSpace(value)
 	}
@@ -317,7 +307,7 @@ func addMCP(args []string) error {
 	return nil
 }
 
-// removeMCP is `nib mcp remove`: it takes a server out of its list.
+// removeMCP is `nib mcp remove`: it deletes a server.
 func removeMCP(args []string) error {
 	opts, rest, err := parseMCP("remove", args)
 	if err != nil {

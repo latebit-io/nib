@@ -24,9 +24,7 @@ type FunctionDef struct {
 	Parameters FunctionParams `json:"parameters"`
 }
 
-// FunctionParams is a JSON Schema object for function parameters. It is
-// sent as written to every provider: no keyword is stripped or adapted, so
-// an endpoint that lacks one rejects the request instead of losing it.
+// FunctionParams is a JSON Schema object for function parameters.
 type FunctionParams struct {
 	// Type is the JSON Schema type (always "object").
 	Type string `json:"type"`
@@ -38,8 +36,7 @@ type FunctionParams struct {
 	AdditionalProperties *bool `json:"additionalProperties,omitempty"`
 }
 
-// MarshalJSON writes nil Properties and Required as {} and []: strict
-// validators reject null there.
+// MarshalJSON writes nil Properties and Required as {} and [].
 func (p FunctionParams) MarshalJSON() ([]byte, error) {
 	type plain FunctionParams
 	if p.Properties == nil {
@@ -67,22 +64,19 @@ func (p FunctionParam) params() FunctionParams {
 	}
 }
 
-// FunctionParam describes one parameter as a JSON Schema fragment. Only
-// Type and Description are always written; the rest are omitted when empty.
-// Strict validators require Items whenever Type is "array".
+// FunctionParam describes one parameter as a JSON Schema fragment.
 type FunctionParam struct {
-	// Type is the JSON Schema type (e.g., "string", "integer", "array", "object").
+	// Type is the JSON Schema type, such as "string".
 	Type string `json:"type"`
 	// Description explains the parameter's purpose (shown to the LLM).
 	Description string `json:"description"`
-	// Items is the schema for array elements. Required when Type is "array".
+	// Items is the schema for array elements.
 	Items *FunctionParam `json:"items,omitempty"`
 	// Properties maps field names to schemas for object-typed parameters.
 	Properties map[string]FunctionParam `json:"properties,omitempty"`
 	// Required lists the required field names for object-typed parameters.
 	Required []string `json:"required,omitempty"`
-	// Nullable also admits null: Type is written as ["T","null"] and null
-	// joins a non-empty Enum.
+	// Nullable also admits null.
 	Nullable bool `json:"-"`
 	// Enum, when non-empty, lists the only values allowed.
 	Enum []any `json:"enum,omitempty"`
@@ -94,7 +88,7 @@ type FunctionParam struct {
 	AdditionalProperties *bool `json:"additionalProperties,omitempty"`
 }
 
-// MarshalJSON writes a Nullable parameter as a type union with null.
+// MarshalJSON writes a Nullable parameter as a null union.
 func (p FunctionParam) MarshalJSON() ([]byte, error) {
 	type plain FunctionParam
 	if !p.Nullable {
@@ -110,8 +104,7 @@ func (p FunctionParam) MarshalJSON() ([]byte, error) {
 	}{[2]string{p.Type, "null"}, plain(p)})
 }
 
-// UnmarshalJSON reads what MarshalJSON writes. A union of two non-null
-// types has no Go form here and is an error.
+// UnmarshalJSON reads what MarshalJSON writes.
 func (p *FunctionParam) UnmarshalJSON(data []byte) error {
 	type plain FunctionParam
 	aux := struct {
@@ -125,7 +118,7 @@ func (p *FunctionParam) UnmarshalJSON(data []byte) error {
 		return nil
 	}
 	if json.Unmarshal(aux.Type, &p.Type) == nil {
-		// A plain type replaces a union the receiver may have held.
+		// A plain type clears a union the receiver held.
 		p.Nullable = false
 		return nil
 	}

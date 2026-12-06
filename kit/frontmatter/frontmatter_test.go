@@ -86,9 +86,7 @@ func TestSplit(t *testing.T) {
 	}
 }
 
-// TestSplitHugeUnterminated guards the O(n) scan: 1 MiB of short lines
-// with no closing fence must complete quickly rather than rebuilding
-// the accumulated frontmatter on every line.
+// TestSplitHugeUnterminated checks 1 MiB of unclosed frontmatter splits quickly.
 func TestSplitHugeUnterminated(t *testing.T) {
 	var sb strings.Builder
 	sb.WriteString("---\n")

@@ -24,9 +24,7 @@ func seedOpenAIStore(t *testing.T, tok *Token) *Store {
 	return store
 }
 
-// newStoreWithOpenAIToken returns a store seeded with a valid (unexpired)
-// OpenAI token, mirroring the revoked-but-locally-valid state that the
-// self-heal path must clear.
+// newStoreWithOpenAIToken returns a store holding a valid OpenAI token.
 func newStoreWithOpenAIToken(t *testing.T) *Store {
 	t.Helper()
 	store := seedOpenAIStore(t, &Token{
@@ -66,8 +64,7 @@ func TestAuthenticator_InvalidateDelegatesToSource(t *testing.T) {
 	}
 }
 
-// nonInvalidatableSource is a TokenSource without an Invalidate method, so
-// it does NOT satisfy invalidatableSource.
+// nonInvalidatableSource is a TokenSource without an Invalidate method.
 type nonInvalidatableSource struct{}
 
 func (nonInvalidatableSource) Token(context.Context) (*Token, error) {
@@ -80,16 +77,14 @@ func TestAuthenticator_InvalidateIsNoOpForNonInvalidatableSource(t *testing.T) {
 	auth.Invalidate()
 }
 
-// erroringSource is invalidatable but always fails to delete — it drives
-// the slog.Warn branch in Authenticator.Invalidate.
+// erroringSource is invalidatable but always fails to delete.
 type erroringSource struct{}
 
 func (erroringSource) Token(context.Context) (*Token, error) { return &Token{AccessToken: "x"}, nil }
 func (erroringSource) Invalidate() error                     { return errors.New("delete failed") }
 
 func TestAuthenticator_InvalidateLogsSourceError(t *testing.T) {
-	// When the source's Invalidate returns an error, Authenticator must
-	// log it (never swallow) and must not panic or return early.
+	// Authenticator must log the source's Invalidate error.
 	var buf bytes.Buffer
 	prev := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})))

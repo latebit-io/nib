@@ -88,8 +88,7 @@ func TestHelp_RendersSourceTags(t *testing.T) {
 	if err := r.Register(&fakeHandler{def: sourceDef("delta", SourcePlugin)}); err != nil {
 		t.Fatalf("register delta: %v", err)
 	}
-	// /help isn't registered in this test — call Handle directly to
-	// exercise the source-tag rendering without depending on dispatch.
+	// Handle is called directly; /help is not registered here.
 	h := NewHelp(r).(*helpCommand)
 	sess := &fakeSession{}
 	if err := h.Handle(context.Background(), sess, ""); err != nil {
@@ -115,8 +114,7 @@ func TestHelp_RendersSourceTags(t *testing.T) {
 }
 
 func TestHelp_NoCommandsRegistered(t *testing.T) {
-	// /help dispatched against a registry where /help is the only
-	// command should still list /help.
+	// A registry holding only /help still lists /help.
 	r := NewRegistry()
 	if err := r.Register(NewHelp(r)); err != nil {
 		t.Fatalf("register help: %v", err)
@@ -135,8 +133,7 @@ func TestHelp_NoCommandsRegistered(t *testing.T) {
 }
 
 func TestHelp_TrulyEmpty(t *testing.T) {
-	// Help command holding a registry pointer where nothing — not even
-	// itself — has been registered.
+	// The registry is empty: not even /help is registered.
 	r := NewRegistry()
 	h := NewHelp(r).(*helpCommand)
 	sess := &fakeSession{}
@@ -148,7 +145,7 @@ func TestHelp_TrulyEmpty(t *testing.T) {
 	}
 }
 
-// lineWith returns the line in s containing substring sub, or "" if absent.
+// lineWith returns s's line containing sub, or "".
 func lineWith(s, sub string) string {
 	for line := range strings.SplitSeq(s, "\n") {
 		if strings.Contains(line, sub) {

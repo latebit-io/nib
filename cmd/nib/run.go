@@ -16,13 +16,10 @@ import (
 	"github.com/latebit-io/nib/kit/headless"
 )
 
-// eventBufferSize is the kit events channel capacity. Generous enough
-// that high-volume token streams from a chatty model never wedge the
-// translator on a slow consumer.
+// eventBufferSize is the kit events channel capacity.
 const eventBufferSize = 128
 
-// runAgent runs the agent once on message and prints the result: its
-// final summary, or with asJSON the whole result.
+// runAgent runs the agent once and prints the result.
 func runAgent(ctx context.Context, root string, message string, chosen choices, asJSON bool) error {
 	resolved, provider, err := newProvider(root)
 	if err != nil {
@@ -44,7 +41,7 @@ func runAgent(ctx context.Context, root string, message string, chosen choices, 
 	assembly.StartSession(ctx, "startup")
 	prompt, err := assembly.Hooks.Prompt(ctx, message)
 	if err != nil {
-		// A blocked prompt is a failed run: JSON output gets a result too.
+		// A blocked prompt prints a failed result as JSON.
 		if asJSON {
 			blocked := &headless.Result{Errors: []string{err.Error()}}
 			if perr := printResult(os.Stdout, blocked, true); perr != nil {
@@ -64,7 +61,7 @@ func runAgent(ctx context.Context, root string, message string, chosen choices, 
 	}
 	events := sub.Events()
 
-	// A single run ends where the agent would wait for a reply.
+	// The run ends once the agent awaits a reply.
 	runner := headless.New(ag, events)
 	result := runner.Run(ctx, prompt)
 	if again := assembly.Hooks.Stop(ctx, result.Summary, false); again != "" {
@@ -72,10 +69,7 @@ func runAgent(ctx context.Context, root string, message string, chosen choices, 
 		slog.Info("a Stop hook asked the agent to go on; a single run does not", "reason", again)
 	}
 
-	// Close drains the translator and any trailing AgentEnd → AgentDone
-	// the foundation emits in response to the Runner's Cancel; without a
-	// concurrent drain, the translator would block on the still-buffered
-	// subscription inbox.
+	// The agent is closed and its trailing events drained.
 	closeAgent(ag, events)
 
 	if err := printResult(os.Stdout, result, asJSON); err != nil {
@@ -93,8 +87,7 @@ func runAgent(ctx context.Context, root string, message string, chosen choices, 
 // maxMessageSize bounds a message read from stdin.
 const maxMessageSize = 10 << 20
 
-// messageFrom returns the run's message; "-" reads it from in, so a
-// script can pipe a long one.
+// messageFrom returns message; "-" reads it from in.
 func messageFrom(message string, in io.Reader) (string, error) {
 	if message != "-" {
 		return message, nil
@@ -113,8 +106,7 @@ func messageFrom(message string, in io.Reader) (string, error) {
 	return text, nil
 }
 
-// printResult writes a single run's result: its summary as text, or
-// the whole result as JSON, which a failed run prints too.
+// printResult writes the summary, or with asJSON the result.
 func printResult(w io.Writer, result *headless.Result, asJSON bool) error {
 	var err error
 	switch {
@@ -130,11 +122,7 @@ func printResult(w io.Writer, result *headless.Result, asJSON bool) error {
 	return nil
 }
 
-// closeAgent shuts down the agent and drains any trailing events so the
-// kit translator goroutine can exit cleanly. Close emits a final
-// AgentDone (Success=false because Close calls Cancel internally);
-// without a consumer it would wedge the translator on a blocking
-// control-event send.
+// closeAgent closes the agent and drains its trailing events.
 func closeAgent(ag *kit.Agent, events <-chan event.Event) {
 	drainDone := make(chan struct{})
 	go func() {

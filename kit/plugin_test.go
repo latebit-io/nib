@@ -10,8 +10,7 @@ import (
 	"github.com/latebit-io/nib/kit/command"
 )
 
-// plainTool implements kit.Tool but not kit.Described. DescribeTool
-// must derive metadata from its Definition().
+// plainTool implements kit.Tool but not kit.Described.
 type plainTool struct {
 	name string
 	desc string
@@ -25,8 +24,7 @@ func (t plainTool) Execute(_ context.Context, _ llm.ToolCall) kit.ToolResult {
 	return kit.ToolResult{}
 }
 
-// describedTool implements both kit.Tool and kit.Described. DescribeTool
-// must return the Described override (with Kind forced to KindTool).
+// describedTool implements both kit.Tool and kit.Described.
 type describedTool struct {
 	plainTool
 	override kit.Plugin
@@ -67,9 +65,7 @@ func TestDescribeTool_DerivesFromDefinition(t *testing.T) {
 
 func TestDescribeTool_TruncatesToFirstSentence(t *testing.T) {
 	t.Parallel()
-	// Tool definitions are LLM-facing prompts: a leading summary
-	// followed by detailed instructions. --plugins listings want
-	// only the summary.
+	// A multi-sentence description is cut to its first sentence.
 	full := "Execute a shell command. Use this to verify edits compile or run tests. Do NOT use for destructive operations."
 	got := kit.DescribeTool(plainTool{name: "bash", desc: full})
 	want := "Execute a shell command."
@@ -88,8 +84,7 @@ func TestDescribeTool_NoTrailingPeriodReturnsAll(t *testing.T) {
 
 func TestDescribeTool_PeriodMidWord(t *testing.T) {
 	t.Parallel()
-	// e.g. acronyms or version numbers — period not followed by
-	// whitespace should NOT split.
+	// A period not followed by whitespace does not split.
 	got := kit.DescribeTool(plainTool{name: "x", desc: "Use v1.2.3 of the library. Then run tests."})
 	want := "Use v1.2.3 of the library."
 	if got.Description != want {
@@ -283,14 +278,11 @@ func TestRenderPlugins_EmptyGroupsOmitted(t *testing.T) {
 	}
 }
 
-// --- Property: built-in kit tools survive DescribeTool with non-empty fields ---
+// --- Property: built-in tools survive DescribeTool with non-empty fields ---
 
 func TestDescribeTool_BuiltinToolsHaveCompleteMetadata(t *testing.T) {
 	t.Parallel()
-	// Use a representative built-in fake — full integration with
-	// kit/tools/* is exercised in their own packages. The property
-	// here is that *any* tool returning a non-empty Definition
-	// produces a Plugin with non-empty Name and Description.
+	// Representative fakes stand in for the built-in tools.
 	tools := []kit.Tool{
 		plainTool{name: "bash", desc: "Run shell"},
 		plainTool{name: "search", desc: "Project search"},

@@ -13,9 +13,7 @@ import (
 	"github.com/latebit-io/nib/ai/llmtest"
 )
 
-// TestWithRetry_HostTestOnAFakeClock is the pattern for a host's test of
-// its own retry policy: inside a synctest bubble the waits cost no real
-// time, so the real delays can be asserted. Nothing needs injecting.
+// TestWithRetry_HostTestOnAFakeClock checks a policy's delays in a synctest bubble.
 func TestWithRetry_HostTestOnAFakeClock(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		type runKey struct{}
@@ -24,7 +22,7 @@ func TestWithRetry_HostTestOnAFakeClock(t *testing.T) {
 		var narrated []string
 		policy := llm.RetryPolicy{
 			MaxAttempts: 4, BaseDelay: 2 * time.Second, MaxDelay: 30 * time.Second,
-			// The ctx is the Stream call's: it says which run is waiting.
+			// The ctx is the Stream call's.
 			OnRetry: func(ctx context.Context, attempt int, wait time.Duration, _ error) {
 				narrated = append(narrated, fmt.Sprintf("%v: attempt %d failed, waiting %s", ctx.Value(runKey{}), attempt, wait))
 			},
@@ -54,9 +52,7 @@ func collect(ch <-chan llm.StreamEvent) []llm.StreamEvent {
 	return events
 }
 
-// TestWithRetry_FirstEventError: a provider error that arrives as a
-// stream's first event is retried like a failed call; once anything has
-// been forwarded, or when it is not worth retrying, the stream passes as is.
+// TestWithRetry_FirstEventError checks a first-event provider error is retried.
 func TestWithRetry_FirstEventError(t *testing.T) {
 	busy := llm.StreamEvent{Done: true, Err: &llm.StreamError{Provider: "acme", Code: "overloaded_error", Detail: "Overloaded"}}
 	refused := llm.StreamEvent{Done: true, Err: &llm.StreamError{Provider: "acme", Code: "invalid_request_error", Detail: "bad"}}
@@ -106,8 +102,7 @@ func TestWithRetry_FirstEventError(t *testing.T) {
 	}
 }
 
-// TestWithRetry_CancelBeforeFirstEvent: waiting for the first event must
-// not outlive the caller's ctx.
+// TestWithRetry_CancelBeforeFirstEvent checks the first-event wait ends with ctx.
 func TestWithRetry_CancelBeforeFirstEvent(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)

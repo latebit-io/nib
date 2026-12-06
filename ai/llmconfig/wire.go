@@ -9,19 +9,12 @@ import (
 	"github.com/latebit-io/nib/ai/oauth"
 )
 
-// WireOAuth attaches an OAuth authenticator to an OAuth profile whose
-// provider has a usable token in store, and reports whether it did. A
-// new provider adds a case here and one in [oauth.Login].
+// WireOAuth attaches an OAuth authenticator to an OAuth profile.
 func WireOAuth(resolved *Resolved, store *oauth.Store) bool {
 	if resolved == nil || store == nil || resolved.OAuthProvider == "" {
 		return false
 	}
-	// Validate the provider before probing the store. An unknown provider
-	// must surface as a config error (warn-and-return), not silently
-	// collapse into the same "no token on disk" path as ProviderOpenAI
-	// without a token — callers cannot distinguish the two from the bool
-	// alone, and the warning is the only signal a misconfigured profile
-	// gets.
+	// Validate the provider before probing the store.
 	providerID := oauth.ProviderID(resolved.OAuthProvider)
 	var tokenSource oauth.TokenSource
 	switch providerID {
@@ -33,8 +26,7 @@ func WireOAuth(resolved *Resolved, store *oauth.Store) bool {
 		slog.Warn("llmconfig: unknown OAuth provider", "provider", resolved.OAuthProvider)
 		return false
 	}
-	// An expired token with a refresh token stays wired: the TokenSource
-	// refreshes on first use instead of forcing a fresh browser sign-in.
+	// An expired token with a refresh token stays wired.
 	if !store.Get(providerID).Usable() {
 		return false
 	}
@@ -42,9 +34,7 @@ func WireOAuth(resolved *Resolved, store *oauth.Store) bool {
 	return true
 }
 
-// CheckAuth verifies the wired authenticator can mint credentials now,
-// refreshing an expired OAuth token. Returns nil when no authenticator is
-// wired or it cannot check itself.
+// CheckAuth verifies the wired authenticator can mint credentials now.
 func (r *Resolved) CheckAuth(ctx context.Context) error {
 	if r == nil || r.Auth == nil {
 		return nil
@@ -55,9 +45,7 @@ func (r *Resolved) CheckAuth(ctx context.Context) error {
 	return nil
 }
 
-// WireStoredKey gives resolved the API key saved for its profile and
-// reports whether it did. It leaves a profile that already has credentials
-// alone (a key from the environment keeps priority), and OAuth profiles too.
+// WireStoredKey gives resolved its profile's saved API key.
 func WireStoredKey(resolved *Resolved, keyStore *oauth.KeyStore) bool {
 	if resolved == nil || keyStore == nil || resolved.Profile == "" {
 		return false
@@ -73,9 +61,7 @@ func WireStoredKey(resolved *Resolved, keyStore *oauth.KeyStore) bool {
 	return true
 }
 
-// WireDefaultKeyStore opens the key store at its default path and applies
-// [WireStoredKey] from it. It returns the store, or the error that kept
-// it from being opened.
+// WireDefaultKeyStore opens the default key store and applies [WireStoredKey].
 func WireDefaultKeyStore(resolved *Resolved) (*oauth.KeyStore, error) {
 	path, err := oauth.DefaultKeyStorePath()
 	if err != nil {

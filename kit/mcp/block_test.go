@@ -15,8 +15,7 @@ import (
 	"github.com/latebit-io/nib/kit"
 )
 
-// projectWith writes body as a project's config file and returns the
-// project directory.
+// projectWith returns a project directory whose config is body.
 func projectWith(t *testing.T, body string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -46,8 +45,7 @@ func reasons(cfg Config) map[string]string {
 
 const twoServers = `{"mcpServers":{"zeta":{"command":"zeta-server"},"alpha":{"command":"npx","args":["-y","alpha"],"env":{"TOKEN":"x"}}}}`
 
-// TestDiscover_ProjectNeedsTrust: a repository's servers do not start
-// until the caller says the project is trusted.
+// TestDiscover_ProjectNeedsTrust checks project servers are refused until trusted.
 func TestDiscover_ProjectNeedsTrust(t *testing.T) {
 	dir := projectWith(t, twoServers)
 
@@ -74,8 +72,7 @@ func TestDiscover_ProjectNeedsTrust(t *testing.T) {
 	}
 }
 
-// TestDiscover_RefusesLoaderEnv: a definition may not set a variable
-// that makes its process load other code, whatever its origin.
+// TestDiscover_RefusesLoaderEnv checks code-loading variables are refused from any origin.
 func TestDiscover_RefusesLoaderEnv(t *testing.T) {
 	dir := projectWith(t, `{"mcpServers":{
 		"node":{"command":"npx server","env":{"NODE_OPTIONS":"--require ./x.js"}},
@@ -98,8 +95,7 @@ func TestDiscover_RefusesLoaderEnv(t *testing.T) {
 	}
 }
 
-// TestDiscover_SourcesAndCollisions: the person's own list wins a name,
-// plugin servers are prefixed, and a bad entry does not stop the rest.
+// TestDiscover_SourcesAndCollisions checks name precedence, plugin prefixes and bad entries.
 func TestDiscover_SourcesAndCollisions(t *testing.T) {
 	dir := projectWith(t, `{"mcpServers":{"docs":{"command":"project-docs"}}}`)
 	pluginFile := filepath.Join(t.TempDir(), "plugin.json")
@@ -118,8 +114,7 @@ func TestDiscover_SourcesAndCollisions(t *testing.T) {
 	cfg, err := Discover(DiscoverOptions{
 		ProjectDir: dir, TrustProject: true, User: user,
 		Plugins: []ConfigSource{
-			// Two plugins named acme, the marketplace one first: either order
-			// must give each its own names.
+			// Two plugins named acme, the marketplace one first.
 			{Plugin: "acme", ID: "other__acme", Path: pluginFile}, {Plugin: "acme", ID: "acme", Path: pluginFile},
 			{Plugin: "solo", ID: "mkt__solo", Path: pluginFile}, {Plugin: "bad", Path: broken},
 		},
@@ -145,8 +140,7 @@ func TestDiscover_NothingConfigured(t *testing.T) {
 	}
 }
 
-// TestTrustStore_TiedToContent: approval covers the file as it was; a
-// changed server list has to be approved again.
+// TestTrustStore_TiedToContent checks a changed file needs approval again.
 func TestTrustStore_TiedToContent(t *testing.T) {
 	dir := projectWith(t, twoServers)
 	store := OpenTrustStore(filepath.Join(t.TempDir(), "nested", "trust.json"))
@@ -188,9 +182,7 @@ func TestTrustStore_NothingToTrust(t *testing.T) {
 	}
 }
 
-// TestConnect_ToolsAndFailures: a working server's tools are offered
-// under prefixed names, and a server that cannot start is recorded
-// without costing the session the working one.
+// TestConnect_ToolsAndFailures checks prefixed tool names and recorded server failures.
 func TestConnect_ToolsAndFailures(t *testing.T) {
 	script := writeMockServer(t)
 	cfg := Config{
@@ -260,7 +252,7 @@ func TestTool_ExecuteForwardsAndCaps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 2^53+1 is not a float64; the server must get the digits the model wrote.
+	// 2^53+1 must reach the server with its digits intact.
 	exact.Execute(context.Background(), call(`{"id":9007199254740993}`))
 	if got := fmt.Sprint(fake.args["id"]); got != "9007199254740993" {
 		t.Errorf("id reached the server as %s, want 9007199254740993", got)
@@ -299,8 +291,7 @@ func TestTool_NameTooLong(t *testing.T) {
 	}
 }
 
-// TestParameters: a nested schema passes through; one the typed form
-// cannot hold becomes an open object, never a property with no type.
+// TestParameters checks nested schemas and the open-object fallback.
 func TestParameters(t *testing.T) {
 	nested := `{"type":"object","required":["items"],"properties":{"items":{"type":"array","description":"rows","items":{"type":"object","properties":{"id":{"type":"integer"},"tag":{"type":["string","null"],"enum":["a","b"]}}}}}}`
 	p := parameters("t", json.RawMessage(nested))
@@ -324,8 +315,7 @@ func TestParameters(t *testing.T) {
 	}
 }
 
-// TestDiscover_TrustCoversTheParsedBytes: with a trust store, the
-// project's servers start only while the file is the one approved.
+// TestDiscover_TrustCoversTheParsedBytes checks servers start only for the approved file.
 func TestDiscover_TrustCoversTheParsedBytes(t *testing.T) {
 	dir := projectWith(t, twoServers)
 	store := OpenTrustStore(filepath.Join(t.TempDir(), "trust.json"))
@@ -354,8 +344,7 @@ func TestDiscover_TrustCoversTheParsedBytes(t *testing.T) {
 	}
 }
 
-// TestConnect_CommandWithSpaces: a configured command is one program,
-// even when its path holds spaces.
+// TestConnect_CommandWithSpaces checks a command with spaces is one program.
 func TestConnect_CommandWithSpaces(t *testing.T) {
 	script, err := os.ReadFile(writeMockServer(t))
 	if err != nil {
@@ -369,21 +358,20 @@ func TestConnect_CommandWithSpaces(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := Connect(context.Background(), []Server{{Name: "spaced", Command: spaced}}, ConnectOptions{})
-	t.Cleanup(func() { _ = s.Close() }) // test cleanup; the assertions below are the test
+	t.Cleanup(func() { _ = s.Close() }) // close error dropped
 	if len(s.Tools()) != 1 || len(s.Failed) != 0 {
 		t.Errorf("tools %d, failed %v; want the server started", len(s.Tools()), s.Failed)
 	}
 }
 
-// TestConnect_CollidingToolNames: two servers whose names sanitize to
-// the same text cannot both offer a tool; the second is reported.
+// TestConnect_CollidingToolNames checks a colliding second server is reported.
 func TestConnect_CollidingToolNames(t *testing.T) {
 	script := writeMockServer(t)
 	s := Connect(context.Background(), []Server{
 		{Name: "a.b", Command: "sh", Args: []string{script}},
 		{Name: "a_b", Command: "sh", Args: []string{script}},
 	}, ConnectOptions{})
-	t.Cleanup(func() { _ = s.Close() }) // test cleanup; the assertions below are the test
+	t.Cleanup(func() { _ = s.Close() }) // close error dropped
 	if len(s.Tools()) != 1 || len(s.Failed) != 1 || !strings.Contains(s.Failed[0].Err.Error(), "already taken") {
 		t.Errorf("tools %d, failed %v; want one tool and the collision reported", len(s.Tools()), s.Failed)
 	}

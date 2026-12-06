@@ -8,30 +8,21 @@ import (
 	"github.com/latebit-io/nib/kit/proc"
 )
 
-// defaultRunTimeout bounds a single dynamic-context command so a hung
-// directive cannot stall skill invocation indefinitely.
+// defaultRunTimeout bounds a single dynamic-context command.
 const defaultRunTimeout = 30 * time.Second
 
-// maxRunOutput caps how much command output is inlined into the prompt.
-// Dynamic-context output is fed straight into the LLM context, so it must
-// have an explicit upper bound — a noisy command would otherwise exhaust
-// memory or blow up the prompt long before the timeout helps. The cap is
-// split into a head and tail so a long command still shows its ending
-// (errors, summaries) rather than only its start.
+// maxRunOutput caps inlined command output, keeping head and tail.
 const (
 	maxRunOutput = 64 << 10 // 64 KiB
 	maxRunTail   = 8 << 10  // last 8 KiB kept when output exceeds the cap
 )
 
-// ShellRunner runs a command the skill's grants allow with `sh -c`, in its
-// own process group and killed at the timeout ([proc.Run]). An agent with a
-// shell gate replaces it with its bash tool (kit.ShellBinder). See [NewShellRunner].
+// ShellRunner runs a granted command with `sh -c`.
 type ShellRunner struct {
 	timeout time.Duration
 }
 
-// NewShellRunner returns a ShellRunner with the given per-command
-// timeout; a non-positive timeout uses [defaultRunTimeout].
+// NewShellRunner returns a ShellRunner with the given per-command timeout.
 func NewShellRunner(timeout time.Duration) ShellRunner {
 	if timeout <= 0 {
 		timeout = defaultRunTimeout
@@ -39,10 +30,7 @@ func NewShellRunner(timeout time.Duration) ShellRunner {
 	return ShellRunner{timeout: timeout}
 }
 
-// Run implements [Runner], executing command under a timeout and
-// returning its combined stdout+stderr, capped at [maxRunOutput].
-// A zero-value ShellRunner (not built via [NewShellRunner]) still gets
-// [defaultRunTimeout] rather than an instantly-firing deadline.
+// Run executes command and returns its combined stdout+stderr.
 func (r ShellRunner) Run(ctx context.Context, command string) (string, error) {
 	timeout := r.timeout
 	if timeout <= 0 {

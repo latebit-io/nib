@@ -14,8 +14,7 @@ import (
 // multiplexerEnv is what the multiplexer sets in its panes.
 var multiplexerEnv = map[string]string{"HERDR_ENV": "1", "HERDR_BIN_PATH": "/bin/herdr", "HERDR_PANE_ID": "p7"}
 
-// inHerdr sets the multiplexer's variables, and Herdr Core's terminal id
-// when not empty, with no nib reporting yet.
+// inHerdr sets the multiplexer's variables and HC_TERMINAL_ID to terminalID.
 func inHerdr(t *testing.T, terminalID string) {
 	t.Helper()
 	for k, v := range multiplexerEnv {
@@ -25,9 +24,7 @@ func inHerdr(t *testing.T, terminalID string) {
 	t.Setenv(ownerEnv, "")
 }
 
-// TestOpen: in a Herdr pane it can name, the extension brings the pane's
-// reporter and marks this process as the one reporting; without any one
-// of Herdr's variables, nothing.
+// TestOpen checks the reporter chosen from Herdr's variables.
 func TestOpen(t *testing.T) {
 	inHerdr(t, "")
 	ext, err := open(context.Background(), extension.Env{})
@@ -51,8 +48,7 @@ func TestOpen(t *testing.T) {
 	}
 }
 
-// TestUnshow: a failed call is forgotten only while it is the newest; one
-// a newer call overtook leaves that call's status shown.
+// TestUnshow checks only the newest failed call is forgotten.
 func TestUnshow(t *testing.T) {
 	in := newSessions()
 	a, b := &reporter{pane: "p7", in: in}, &reporter{pane: "p7", in: in}
@@ -69,8 +65,7 @@ func TestUnshow(t *testing.T) {
 	}
 }
 
-// TestOpen_Core: in a Herdr Core terminal the extension brings the
-// terminal's reporter; in a multiplexer pane inside one, the pane's.
+// TestOpen_Core checks the reporter chosen inside Herdr Core.
 func TestOpen_Core(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("no /dev/tty")
@@ -87,8 +82,7 @@ func TestOpen_Core(t *testing.T) {
 	}
 }
 
-// TestOpen_Nested: a nib started inside another one, as by its shell,
-// leaves Herdr to that one.
+// TestOpen_Nested checks a nested nib brings no reporter.
 func TestOpen_Nested(t *testing.T) {
 	inHerdr(t, "t9")
 	t.Setenv(ownerEnv, strconv.Itoa(os.Getppid()))

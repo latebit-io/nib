@@ -17,17 +17,14 @@ import (
 	"github.com/latebit-io/nib/kit/internal/picture"
 )
 
-// ErrAuthRequired is in the chain of an [Config.Open] error when the
-// person must sign in first: the editor is told so, and may offer the
-// sign-in methods.
+// ErrAuthRequired marks a [Config.Open] error needing a sign-in first.
 var ErrAuthRequired = errors.New("sign-in required")
 
 // Config is what a host gives [Serve].
 type Config struct {
 	// Info names the agent to the editor.
 	Info Implementation
-	// AuthMethods are the ways to sign in. A terminal method is offered
-	// only to an editor that can run it.
+	// AuthMethods are the ways to sign in.
 	AuthMethods []AuthMethod
 	// Open opens a session for the editor. Required.
 	Open func(ctx context.Context, req OpenRequest) (*Session, error)
@@ -37,21 +34,18 @@ type Config struct {
 type OpenRequest struct {
 	// Dir is the session's working directory, absolute.
 	Dir string
-	// Servers are the MCP servers the editor asks the session to use.
+	// Servers are the editor's MCP servers for the session.
 	Servers []MCPServer
 	// Client is the editor's side of the session, for [SessionOptions].
 	Client *Client
 }
 
-// Serve speaks the protocol on in and out until the editor hangs up or
-// ctx ends, then closes every session still open. Nothing else may
-// write to out.
+// Serve speaks the protocol on in and out.
 func Serve(ctx context.Context, in io.ReadCloser, out io.WriteCloser, cfg Config) error {
 	if cfg.Open == nil {
 		return errors.New("acp: Config.Open is required")
 	}
-	// Updates wait for room: a dropped chunk would be a hole in the answer.
-	// A prompt carries its images in its one line, base64-encoded.
+	// Updates wait for room; prompt lines carry base64 images.
 	conn := jsonrpc.New(in, out, jsonrpc.Options{Name: "acp", Framing: jsonrpc.Lines, Block: true, MaxMessageSize: picture.MaxTotalBytes*4/3 + jsonrpc.MaxMessageSize})
 	s := &server{cfg: cfg, conn: conn, sessions: map[string]*Session{}}
 	conn.OnRequest("initialize", s.initialize)
@@ -88,7 +82,7 @@ type server struct {
 	sessions map[string]*Session // nil once the connection has ended
 }
 
-// invalid is the error for a request whose parameters cannot be used.
+// invalid is the error for unusable request parameters.
 func invalid(format string, args ...any) error {
 	return &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: fmt.Sprintf(format, args...)}
 }
@@ -109,7 +103,7 @@ func (s *server) initialize(_ context.Context, raw json.RawMessage) (any, error)
 	s.mu.Lock()
 	s.ready, s.caps = true, p.ClientCapabilities
 	s.mu.Unlock()
-	// One version is spoken: an editor that needs another hangs up.
+	// The answer names the one version spoken.
 	res := initializeResult{ProtocolVersion: ProtocolVersion, AgentInfo: s.cfg.Info, AuthMethods: []AuthMethod{}}
 	res.AgentCapabilities.PromptCapabilities.EmbeddedContext = true
 	res.AgentCapabilities.PromptCapabilities.Image = true
@@ -155,8 +149,7 @@ func (s *server) newSession(ctx context.Context, raw json.RawMessage) (any, erro
 		return nil, jsonrpc.ErrClosed
 	}
 	res := newSessionResult{SessionID: client.sessionID, Modes: sess.modeState(), ConfigOptions: sess.configOptions()}
-	// The editor learns the session's id from the answer: its commands
-	// can only follow.
+	// goLive runs after the answer carrying the session's id.
 	return jsonrpc.After{Result: res, Then: func() { sess.Post(sess.goLive) }}, nil
 }
 
@@ -191,8 +184,7 @@ func (s *server) prompt(ctx context.Context, raw json.RawMessage) (any, error) {
 	return promptResult{StopReason: reason}, nil
 }
 
-// cancel stops a session's prompt. It runs on the reader, so it only
-// signals: the prompt's own answer says it was cancelled.
+// cancel signals a session's prompt to stop.
 func (s *server) cancel(raw json.RawMessage) {
 	var p sessionParams
 	if err := json.Unmarshal(raw, &p); err != nil {
@@ -251,16 +243,14 @@ func (s *server) closeSession(_ context.Context, raw json.RawMessage) (any, erro
 	return struct{}{}, nil
 }
 
-// Client is the editor's side of one session: where its updates and
-// questions go, and what the editor offers.
+// Client is the editor's side of one session.
 type Client struct {
 	conn      *jsonrpc.Conn
 	sessionID string
 	caps      ClientCapabilities
 }
 
-// Files returns the editor's file system, or nil unless it both reads
-// and writes: with one alone, the editor and the disk would drift apart.
+// Files returns the editor's read-write file system, or nil.
 func (c *Client) Files() editor.Files {
 	if !c.caps.FS.ReadTextFile || !c.caps.FS.WriteTextFile {
 		return nil
@@ -268,8 +258,7 @@ func (c *Client) Files() editor.Files {
 	return clientFiles{c}
 }
 
-// update sends a session/update. The editor having gone is not an
-// error worth more than a log line: the connection's end stops the run.
+// update sends a session/update; a failure is only logged.
 func (c *Client) update(u any) {
 	if err := c.conn.Notify("session/update", updateParams{SessionID: c.sessionID, Update: u}); err != nil {
 		slog.Debug("acp: session/update", "err", err)

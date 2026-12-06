@@ -1,6 +1,4 @@
-// Package httporigin keeps credentials with the server they are for:
-// redirects stay within one origin, configured headers reach only that
-// origin, and plain http to another network is warned about.
+// Package httporigin confines credentials and redirects to one origin.
 package httporigin
 
 import (
@@ -16,11 +14,10 @@ import (
 	"strings"
 )
 
-// MaxRedirects is how many redirects a request may follow, as net/http does.
+// MaxRedirects is how many redirects a request may follow.
 const MaxRedirects = 10
 
-// Of is an address's scheme and host, lowercase, with a default port
-// left out (https://h:443 is https://h); "" if it does not parse.
+// Of is an address's lowercase scheme and host, or "".
 func Of(address string) string {
 	u, err := url.Parse(address)
 	if err != nil {
@@ -37,7 +34,7 @@ func Of(address string) string {
 	return scheme + "://" + host
 }
 
-// Page parses a web address: http or https, with a host.
+// Page parses an http or https address with host.
 func Page(address string) (*url.URL, error) {
 	u, err := url.Parse(address)
 	if err != nil {
@@ -49,9 +46,7 @@ func Page(address string) (*url.URL, error) {
 	return u, nil
 }
 
-// CleartextWarning is the warning for credentials sent to address, or
-// nil. Plain http to another network is not refused: a service mesh or
-// a TLS proxy may secure it, which nib cannot see.
+// CleartextWarning is the plain-http warning for address, or nil.
 func CleartextWarning(address string) error {
 	if !cleartext(address) {
 		return nil
@@ -59,16 +54,14 @@ func CleartextWarning(address string) error {
 	return fmt.Errorf("credentials go over plain http to %s; use https unless the network secures it", Of(address))
 }
 
-// cleartext reports whether address is plain http to a host that may be
-// on another network: not this machine, a private address or a bare
-// name. ai/llmconfig keeps the same rule for its base URL; change both.
+// cleartext reports plain http to a possibly remote host.
 func cleartext(address string) bool {
 	u, err := url.Parse(address)
 	if err != nil || u.Scheme != "http" {
 		return false
 	}
 	host := u.Hostname()
-	// An address first: an IPv6 one has no dot but may be anywhere.
+	// An IP address is remote unless loopback or private.
 	if ip, err := netip.ParseAddr(host); err == nil {
 		return !ip.IsLoopback() && !ip.IsPrivate()
 	}
@@ -84,9 +77,7 @@ func Loopback(host string) bool {
 	return err == nil && ip.IsLoopback()
 }
 
-// Client returns a client that follows redirects only within the
-// origin of address and adds headers to that origin's requests alone:
-// a token must not reach another host, or the same host over plain http.
+// Client confines redirects and headers to address's origin.
 func Client(address string, headers map[string]string) *http.Client {
 	allowed := Of(address)
 	client := &http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error {
@@ -124,8 +115,7 @@ func (t *headerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 // envReference is a ${NAME} in a header value.
 var envReference = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
 
-// ReadsEnv returns the first header, in name order, whose value holds a
-// ${NAME} reference, or "" when none does.
+// ReadsEnv returns the first header holding a ${NAME} reference.
 func ReadsEnv(headers map[string]string) string {
 	for _, key := range slices.Sorted(maps.Keys(headers)) {
 		if envReference.MatchString(headers[key]) {
@@ -135,8 +125,7 @@ func ReadsEnv(headers map[string]string) string {
 	return ""
 }
 
-// ExpandHeaders fills ${NAME} references from the environment. A
-// reference to a variable that is not set is an error, naming it.
+// ExpandHeaders fills ${NAME} references from the environment; unset fails.
 func ExpandHeaders(headers map[string]string) (map[string]string, error) {
 	if len(headers) == 0 {
 		return nil, nil

@@ -1,6 +1,4 @@
-// Package extension defines what turns a base agent into a particular
-// one: a named bundle of tools, hooks, prompt text and cleanup, built
-// per session by a factory a binary registers.
+// Package extension defines bundles that specialize a base agent.
 package extension
 
 import (
@@ -16,19 +14,15 @@ import (
 	"github.com/latebit-io/nib/kit/toolperm"
 )
 
-// Extension is one switched-on unit of a session, as its factory
-// built it. The name and description live on its [Spec].
+// Extension is one switched-on unit of a session.
 type Extension struct {
-	// Toolset is its tools, hooks and slash commands. A command whose
-	// kind is not [github.com/latebit-io/nib/kit/command.SourceBuiltin]
-	// stops it starting.
+	// Toolset is its tools, hooks and slash commands.
 	Toolset kit.Toolset
 	// Prompt is added to the system prompt. Empty adds nothing.
 	Prompt string
-	// Reporter, when set, is told what the session's agent is doing, such
-	// as for a terminal multiplexer, while the extension is on.
+	// Reporter, when set, receives the session agent's status.
 	Reporter presence.Reporter
-	// Close releases what the extension holds. Nil when it holds nothing.
+	// Close releases what the extension holds.
 	Close func() error
 }
 
@@ -38,15 +32,11 @@ type Env struct {
 	Dir string
 	// Root is the project root Dir belongs to.
 	Root string
-	// Permission is the session's gate. An extension registers a policy
-	// for each of its tools, saying what to show the person or that the
-	// tool only reads. Nil means the session has no gate.
+	// Permission is the session's gate.
 	Permission *permission.Gate
-	// Editor, when set, has the project's files open: file tools read
-	// and write text through it. Nil means the disk.
+	// Editor, when set, has the project's files open.
 	Editor editor.Files
-	// ServerLists are files of language servers that trusted plugins
-	// bring, in the code extension's format; the person's own list wins.
+	// ServerLists are language-server files that trusted plugins bring.
 	ServerLists []string
 }
 
@@ -59,7 +49,7 @@ type Spec struct {
 	Name string
 	// Description is shown when extensions are listed.
 	Description string
-	// Default switches the extension on unless a session turns it off.
+	// Default switches the extension on unless switched off.
 	Default bool
 	// New builds it for a session.
 	New Factory
@@ -70,8 +60,7 @@ type Registry struct {
 	specs []Spec
 }
 
-// NewRegistry returns a registry of specs, in the order given. A spec
-// without a name or factory, or a repeated name, is an error.
+// NewRegistry returns a registry of specs, in order.
 func NewRegistry(specs ...Spec) (*Registry, error) {
 	seen := map[string]bool{}
 	for _, s := range specs {
@@ -87,7 +76,6 @@ func NewRegistry(specs ...Spec) (*Registry, error) {
 }
 
 // Specs returns every registered extension, in registration order.
-// Safe on a nil Registry, which offers none.
 func (r *Registry) Specs() []Spec {
 	if r == nil {
 		return nil
@@ -95,9 +83,7 @@ func (r *Registry) Specs() []Spec {
 	return slices.Clone(r.specs)
 }
 
-// Select returns the extensions a session runs: the defaults and those
-// s enables, without those it disables, which wins. A name the registry
-// does not know is an error: a typo must not silently switch nothing.
+// Select returns the extensions a session runs under s.
 func (r *Registry) Select(s Switches) ([]Spec, error) {
 	specs := r.Specs()
 	var errs []error
@@ -118,9 +104,7 @@ func (r *Registry) Select(s Switches) ([]Spec, error) {
 	return on, nil
 }
 
-// Restrict returns e with only the tools m allows: with an allow list,
-// the tools it grants; in either case none it denies outright. This is
-// per-extension tool filtering, on the same grants skills use.
+// Restrict returns e with only the tools m allows.
 func Restrict(e Extension, m *toolperm.Matcher) Extension {
 	if m == nil {
 		return e

@@ -40,9 +40,7 @@ func TestRun_JSONDecision(t *testing.T) {
 	}
 }
 
-// TestRun_ExitCodes: as in Claude Code, exit 2 blocks with stderr as the
-// reason, another non-zero exit is an error that does not block, and a
-// clean exit's plain stdout is context.
+// TestRun_ExitCodes checks how each exit code is read.
 func TestRun_ExitCodes(t *testing.T) {
 	t.Parallel()
 	res := Runner{}.Run(context.Background(), cmdHook(`echo blocked >&2; exit 2`), Input{})
@@ -59,8 +57,7 @@ func TestRun_ExitCodes(t *testing.T) {
 	}
 }
 
-// TestRun_ExecFormAndDir: args run the command without a shell, in the
-// runner's directory, with its environment.
+// TestRun_ExecFormAndDir checks the exec form, directory and environment.
 func TestRun_ExecFormAndDir(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -78,8 +75,7 @@ func TestRun_ExecFormAndDir(t *testing.T) {
 
 func TestRun_DecisionFromStdoutNotStderr(t *testing.T) {
 	t.Parallel()
-	// Deny JSON on stdout, diagnostics on stderr, exit 0. The decision must
-	// come from stdout (Deny), not fall back to the exit code (Proceed).
+	// Stdout's Deny decides, despite stderr noise and exit 0.
 	res := Runner{}.Run(context.Background(),
 		cmdHook(`echo '{"decision":"deny","reason":"blocked"}'; echo "some warning" >&2`),
 		Input{})
@@ -126,9 +122,7 @@ func TestRun_TimeoutFailsOpen(t *testing.T) {
 	}
 }
 
-// TestRun_TimeoutKillsBackgroundChild: a hook that backgrounds a child
-// holding stdout must still return at the timeout (process-group kill +
-// WaitDelay), not block until the child exits.
+// TestRun_TimeoutKillsBackgroundChild checks the timeout beats a background child.
 func TestRun_TimeoutKillsBackgroundChild(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
@@ -141,12 +135,7 @@ func TestRun_TimeoutKillsBackgroundChild(t *testing.T) {
 	}
 }
 
-// TestRun_CleanExitReapsBackgroundChild: a hook that exits 0 after
-// backgrounding a child holding stdout returns Proceed (ErrWaitDelay is
-// not a failure) AND the child must not outlive Run. The descendant
-// would touch a sentinel after 2s; if reaping worked it never does.
-// (A pid probe can't tell a zombie from a live process, so the sentinel
-// is the observable.) The dir travels via Env, not the shell string.
+// TestRun_CleanExitReapsBackgroundChild checks Run reaps a clean exit's child.
 func TestRun_CleanExitReapsBackgroundChild(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -157,7 +146,7 @@ func TestRun_CleanExitReapsBackgroundChild(t *testing.T) {
 	if res.Decision != Proceed || res.Err != nil || res.ExitCode != 0 {
 		t.Fatalf("clean exit with lingering child should Proceed, got %+v", res)
 	}
-	// Long enough for the would-be sleep to elapse + filesystem flush.
+	// Waits past the child's two-second sleep.
 	time.Sleep(3 * time.Second)
 	if _, err := os.Stat(sentinel); err == nil {
 		t.Fatalf("sentinel %q exists: background child survived Run", sentinel)
@@ -175,8 +164,7 @@ func TestCapBuffer(t *testing.T) {
 	}
 }
 
-// TestRun_LargeOutput: an answer too large to keep is not used, since
-// what it decided is unknown; plain text is cut where a reason is.
+// TestRun_LargeOutput checks oversize answers go unused, long text cut.
 func TestRun_LargeOutput(t *testing.T) {
 	t.Parallel()
 	big := maxHookOutput * 2

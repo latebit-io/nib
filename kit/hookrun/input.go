@@ -1,12 +1,9 @@
-// Package hookrun runs one Claude Code `command` hook: the event as JSON
-// on stdin, a timeout, capped output, and the decision read as Claude
-// Code reads it. kit/pluginhooks decides when hooks run.
+// Package hookrun runs one Claude Code `command` hook.
 package hookrun
 
 import "encoding/json"
 
-// Input is the JSON a hook reads on stdin, in Claude Code's shape. Fields
-// that do not apply to the event are left out.
+// Input is the JSON a hook reads on stdin.
 type Input struct {
 	SessionID      string `json:"session_id"`
 	TranscriptPath string `json:"transcript_path"`
@@ -20,7 +17,7 @@ type Input struct {
 	ToolUseID    string `json:"tool_use_id,omitempty"`
 
 	Prompt string `json:"prompt,omitempty"`
-	// Source is why a session starts (SessionStart); Reason why it ends (SessionEnd).
+	// Source: why a session starts; Reason: why it ends.
 	Source string `json:"source,omitempty"`
 	Reason string `json:"reason,omitempty"`
 

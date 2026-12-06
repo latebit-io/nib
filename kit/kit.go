@@ -1,6 +1,4 @@
-// Package kit is the curated surface for building agents on nib: the
-// loop of [github.com/latebit-io/nib/agent] behind [New], a [Toolset] of
-// tools, hooks and commands, and events through [Agent.Subscribe].
+// Package kit is the surface for building nib agents.
 package kit
 
 import (
@@ -16,8 +14,7 @@ import (
 	"github.com/latebit-io/nib/kit/eventbus"
 )
 
-// Tool is the foundation [agent.Tool] re-exported under kit. Consumers
-// import only "kit" to declare tools.
+// Tool is the foundation's [agent.Tool] under kit.
 type Tool = agent.Tool
 
 // ToolResult is the foundation [agent.ToolResult] re-exported under kit.
@@ -26,14 +23,12 @@ type ToolResult = agent.ToolResult
 // Media is the foundation [agent.Media] re-exported under kit.
 type Media = agent.Media
 
-// NewTool is the foundation's [agent.NewTool] under kit: a tool whose
-// schema and argument decoding come from the struct A.
+// NewTool is [agent.NewTool]: a tool typed by struct A.
 func NewTool[A any](name, description string, run func(ctx context.Context, args A) (string, error)) Tool {
 	return agent.NewTool(name, description, run)
 }
 
-// NewResultTool is the foundation's [agent.NewResultTool] under kit: a
-// typed tool that returns a whole result, such as one with [Media].
+// NewResultTool is [agent.NewResultTool]: a typed tool returning whole results.
 func NewResultTool[A any](name, description string, run func(ctx context.Context, args A) (ToolResult, error)) Tool {
 	return agent.NewResultTool(name, description, run)
 }
@@ -76,124 +71,61 @@ type RunResult struct {
 	Messages []llm.Message
 }
 
-// ErrInvalidOptions wraps the foundation's [agent.ErrInvalidOptions] so
-// kit consumers can errors.Is against a kit-namespaced sentinel without
-// importing the foundation package.
+// ErrInvalidOptions is the foundation's [agent.ErrInvalidOptions] under kit.
 var ErrInvalidOptions = agent.ErrInvalidOptions
 
 // ErrRunInProgress wraps the foundation's [agent.ErrRunInProgress].
 var ErrRunInProgress = agent.ErrRunInProgress
 
-// ErrClosed is the foundation's [agent.ErrClosed]: returned by
-// [Agent.Prompt], [Agent.PromptWithMessages], [Agent.Run] and
-// [Agent.Subscribe] after [Agent.Close]. Other methods stay safe to call.
+// ErrClosed is [agent.ErrClosed], returned after [Agent.Close].
 var ErrClosed = agent.ErrClosed
 
-// ErrInvalidPolicy is returned by [Agent.Subscribe] for a [DropPolicy]
-// it does not know.
+// ErrInvalidPolicy is [Agent.Subscribe]'s error for an unknown [DropPolicy].
 var ErrInvalidPolicy = eventbus.ErrInvalidPolicy
 
-// ErrAborted is the foundation's [agent.ErrAborted]: the
-// [event.AgentDone.Err] of a run that [Agent.Cancel] stopped.
+// ErrAborted is [agent.ErrAborted]: a cancelled run's [event.AgentDone.Err].
 var ErrAborted = agent.ErrAborted
 
-// ErrTruncated is the foundation's [agent.ErrTruncated]: the error of a
-// run the provider cut short with no OnTruncated hook to take it.
+// ErrTruncated is [agent.ErrTruncated]: the error of a provider-truncated run.
 var ErrTruncated = agent.ErrTruncated
 
-// Config bundles the construction-time inputs for [New]. Provider is
-// required; everything else is optional. Observe events via
-// [Agent.Subscribe], which returns a [Subscription] whose
-// [Subscription.Events] channel delivers the agent's event stream.
+// Config holds the construction-time inputs for [New].
 type Config struct {
 	// Provider is the LLM provider used for every turn. Required.
 	Provider llm.Provider
 
-	// SystemPrompt is the system message prepended to every run's
-	// transcript. Empty means "no system message." Application layers
-	// compose their prompt and pass the result here, or leave empty
-	// and drive runs through [Agent.PromptWithMessages] instead.
+	// SystemPrompt is the system message heading every run's transcript.
 	SystemPrompt string
 
-	// Toolset is the bundle of tools, hooks, and slash commands the
-	// composition root selected. Build it as a [Toolset] literal (see the
-	// package doc); [Merge] combines several bundles in priority order
-	// when a root assembles more than one. Tools earlier in the merged
-	// [Toolset.Tools] slice win on name collision (first-wins; later
-	// duplicates are logged and dropped at [New] time). Hooks chain
-	// across the merge per each field's documented semantics.
-	// Commands are concatenated; precedence-based dedup happens at
-	// [command.Registry] registration time, not here.
+	// Toolset bundles the agent's tools, hooks and slash commands.
 	Toolset Toolset
 
-	// MaxTurns caps LLM turns taken without an intervening user message
-	// (see [agent.Options.MaxTurns]); hitting it publishes
-	// [event.AgentMaxTurns]. Zero means unlimited; negative is rejected.
+	// MaxTurns caps LLM turns between user messages.
 	MaxTurns int
 
-	// ParallelTools admits tools, by name, to run together when the model
-	// calls several in a row; see [agent.Options.ParallelTools]. Nil runs
-	// every call on its own.
+	// ParallelTools admits tools, by name, to run together.
 	ParallelTools func(name string) bool
 }
 
-// Agent is the kit-level handle on a running agent. Drive it with
-// [Agent.Prompt] / [Agent.Reply] / [Agent.Cancel] or [Agent.Run]; observe
-// via [Agent.Subscribe]. Goroutine-safe; release it with [Agent.Close].
+// Agent is the kit-level handle on a running agent.
 type Agent struct {
 	foundation       *agent.Agent
 	foundationEvents chan agentevent.Event
 
-	// bus fans every translated [event.Event] out to its registered
-	// [Subscription]s. Created by [New], populated by the translator
-	// goroutine via [eventbus.Bus.Publish], drained by each subscriber's
-	// reader. The bus is the single writer to each subscription's
-	// inbox channel; the [Agent] never writes to a consumer-facing
-	// channel directly.
+	// bus fans every translated [event.Event] out to its [Subscription]s.
 	bus *eventbus.Bus
 
-	// done is closed by [Agent.Close] to signal the translator
-	// goroutine to drain its remaining events and exit. The
-	// translator's select listens on both [Agent.foundationEvents]
-	// and done, so a closed done unblocks the translator even when
-	// the foundation has stopped emitting.
+	// done is closed by [Agent.Close]; the translator then exits.
 	done chan struct{}
 
-	// translatorDone is closed by [Agent.translateEvents] (via defer)
-	// when the translator goroutine returns. [Agent.Close] blocks on
-	// it after closing [Agent.done] so the sequencing
-	// "translator stopped publishing, then close the bus" holds
-	// without races.
+	// translatorDone closes when [Agent.translateEvents] returns; [Agent.Close] awaits it.
 	translatorDone chan struct{}
 
-	// closeOnce guards [Agent.Close] so concurrent or repeated Close
-	// calls do not double-close [Agent.done] (which would panic) or
-	// double-Cancel the foundation (which is safe but pointless).
+	// closeOnce makes [Agent.Close] run once.
 	closeOnce sync.Once
 }
 
-// New constructs an Agent from cfg. Returns [ErrInvalidOptions] wrapped
-// with a specific reason when validation fails.
-//
-// Validation rules:
-//   - cfg.Provider must be non-nil.
-//   - Each entry in cfg.Toolset.Tools must satisfy the foundation's
-//     tool rules (non-nil, non-empty Definition().Function.Name,
-//     names unique).
-//
-// Consumers obtain event streams via [Agent.Subscribe] after New
-// returns; the bus delivers from the next publish onward, so
-// subscriptions registered before the first Prompt receive every
-// event from the run.
-//
-// Side effect: New spawns a translator goroutine that drains the
-// foundation's lifecycle events and publishes each as the closest
-// [event] equivalent on the agent's internal bus. The goroutine lives
-// until [Agent.Close] — the foundation never closes its own events
-// channel, so without Close the translator and the foundation hold
-// each other live until process exit. Callers that create short-lived
-// agents (tests, daemons that spin up per-request agents) must Close
-// to avoid leaking.
+// New constructs an Agent from cfg.
 func New(cfg Config) (*Agent, error) {
 	if cfg.Provider == nil {
 		return nil, fmt.Errorf("%w: Provider is required", ErrInvalidOptions)
@@ -231,9 +163,7 @@ func New(cfg Config) (*Agent, error) {
 	return a, nil
 }
 
-// Subscribe registers a subscriber, which receives the events published
-// from now on; earlier ones are not replayed. It returns [ErrClosed] on
-// a closed agent and [ErrInvalidPolicy] for a policy it does not know.
+// Subscribe registers a subscriber for events from now on.
 func (a *Agent) Subscribe(opts SubscribeOptions) (*Subscription, error) {
 	sub, err := a.bus.Subscribe(toEventBusOptions(opts))
 	if errors.Is(err, eventbus.ErrClosed) {
@@ -245,126 +175,62 @@ func (a *Agent) Subscribe(opts SubscribeOptions) (*Subscription, error) {
 	return &Subscription{inner: sub}, nil
 }
 
-// Prompt starts a new run with the given user message. Returns
-// [ErrRunInProgress] when a run is active and [ErrClosed] after Close.
-// Progress flows to subscribers; [Agent.WaitForIdle] blocks until the end.
+// Prompt starts a new run with a user message.
 func (a *Agent) Prompt(ctx context.Context, content string) error {
 	return a.foundation.Prompt(ctx, content)
 }
 
-// PromptWithMessages starts a new run from a caller-supplied transcript
-// instead of the [system?, user] slice [Agent.Prompt] builds. Same
-// lifecycle and errors as [Agent.Prompt].
+// PromptWithMessages starts a new run from a caller-supplied transcript.
 func (a *Agent) PromptWithMessages(ctx context.Context, messages []llm.Message) error {
 	return a.foundation.PromptWithMessages(ctx, messages)
 }
 
-// Run starts a one-shot run from messages and blocks until it ends; see
-// [agent.Agent.Run] for the result and error contract. Subscribers still
-// receive the run's events. Returns [ErrClosed] on a closed agent.
+// Run starts a one-shot run, blocking until it ends.
 func (a *Agent) Run(ctx context.Context, messages []llm.Message) (RunResult, error) {
 	end, err := a.foundation.Run(ctx, messages)
 	return RunResult{Done: doneFrom(end), Messages: end.Messages}, err
 }
 
-// Reply queues a developer follow-up for the active run. Returns true
-// when the message was accepted, false when no run is active or the
-// reply queue is full. The reply queue is a buffered channel of
-// capacity 1 inside the foundation.
+// Reply queues a developer follow-up for the active run.
 func (a *Agent) Reply(ctx context.Context, content string) bool {
 	return a.foundation.Reply(ctx, content)
 }
 
-// ReplyMessage is [Agent.Reply] with a whole message, such as one with
-// images the person attached. It is taken as the person's: role "user".
+// ReplyMessage is [Agent.Reply] with a whole message.
 func (a *Agent) ReplyMessage(ctx context.Context, msg llm.Message) bool {
 	return a.foundation.ReplyMessage(ctx, msg)
 }
 
-// Cancel stops the current run; a no-op when none is active. Subscribers
-// receive an [event.AgentDone] with Success=false and Err [ErrAborted]
-// once the loop unwinds; [Agent.WaitForIdle] blocks until then.
+// Cancel stops the current run, if any.
 func (a *Agent) Cancel() {
 	a.foundation.Abort()
 }
 
-// State returns a read-only snapshot of the agent's current state.
-// Slices and maps in the result are safe to read without further
-// synchronization; modifying them does not affect the agent.
+// State returns a snapshot of the agent's current state.
 func (a *Agent) State() State {
 	return a.foundation.State()
 }
 
-// ReplaceMessages overwrites the saved transcript with msgs. Returns
-// the foundation's [agent.ErrRunInProgress] if a run is active —
-// callers must [Agent.Cancel] and [Agent.WaitForIdle] before
-// replacing. The slice is cloned; the caller retains ownership of
-// the input.
-//
-// Surfaced for out-of-band compaction and history reset by
-// kit consumers. Most consumers should not call this directly —
-// prefer driving compaction through the run loop's TransformContext
-// hook. The exception is user-triggered between-turn rewrites
-// (e.g., a /clear or /compact command) where the consumer wants the
-// next resume to start from a different transcript.
+// ReplaceMessages overwrites the saved transcript with msgs.
 func (a *Agent) ReplaceMessages(msgs []llm.Message) error {
 	return a.foundation.ReplaceMessages(msgs)
 }
 
-// WaitForIdle blocks until the latest run, if any, has fully unwound in
-// the foundation. Subscribers may still be reading its last events.
+// WaitForIdle blocks until the latest run has fully unwound.
 func (a *Agent) WaitForIdle() {
 	a.foundation.WaitForIdle()
 }
 
-// Close gracefully shuts down the agent and releases the translator
-// goroutine [New] spawned. Idempotent — repeated Close calls and
-// concurrent Close calls coalesce through [sync.Once].
-//
-// Order of operations:
-//
-//  1. Mark the agent closed so subsequent [Agent.Prompt] and
-//     [Agent.PromptWithMessages] return [ErrClosed].
-//  2. [agent.Agent.Abort] any in-flight run; wait for the foundation
-//     goroutine to unwind via [agent.Agent.WaitForIdle]. The
-//     foundation emits its final [agentevent.AgentEnd] during this
-//     unwind, which the translator receives and forwards as
-//     [event.AgentDone] before exiting.
-//  3. Close the done channel; the translator drains any remaining
-//     buffered foundation events and returns.
-//
-// After Close: [Agent.Reply] returns false (no active run),
-// [Agent.Cancel] is a no-op, [Agent.WaitForIdle] returns immediately,
-// [Agent.State] returns the foundation's final snapshot. Every
-// [Subscription] obtained via [Agent.Subscribe] has its inbox closed
-// by the bus, so `for ev := range sub.Events()` loops exit naturally
-// after draining any buffered tail.
-//
-// Close blocks until the foundation has fully unwound, the translator
-// goroutine has exited, and the bus has closed every subscription
-// inbox. Callers that need force-quit semantics should not rely on
-// Close — they should abandon the agent and accept the leak.
-//
-// Synchronous shutdown is the contract subscribers rely on: a reader
-// goroutine that ranges over a [Subscription.Events] channel
-// terminates cleanly when Close returns, with no risk of a late
-// publish racing the channel close.
+// Close aborts any run and closes every subscription.
 func (a *Agent) Close() {
 	a.closeOnce.Do(func() {
-		// The foundation refuses new runs and aborts the current one under
-		// one lock, so no run can start behind the shutdown. The aborted
-		// run's AgentDone reports failure.
+		// Refuses new runs and aborts the current one.
 		a.foundation.Close()
 		a.foundation.WaitForIdle()
 		close(a.done)
-		// Wait for translateEvents to drain remaining foundation
-		// events and exit. Bus is still open during this drain so
-		// the final [event.AgentDone] reaches every subscriber.
+		// Wait for translateEvents to drain remaining events and exit.
 		<-a.translatorDone
-		// Close the bus. Signals every subscription's done channel,
-		// waits for in-flight deliveries to drain, then closes every
-		// inbox so reader loops exit. After Bus.Close returns, no
-		// further writes happen to any subscription channel.
+		// Close the bus, which closes every subscription inbox.
 		a.bus.Close()
 	})
 }

@@ -19,7 +19,7 @@ func TestParseEnvCap(t *testing.T) {
 		{"recommended value passes through", "2000000", 2_000_000, false},
 		{"negative resolves to disabled", "-1", 0, false},
 		{"explicit zero is disabled", "0", 0, false},
-		// Non-empty + non-integer is a user error, not a silent no-op.
+		// A non-empty, non-integer value is an error.
 		{"non-numeric is an error", "lots", 0, true},
 		{"trailing junk is an error", "100x", 0, true},
 		{"underscore-grouped is an error", "2_000_000", 0, true},

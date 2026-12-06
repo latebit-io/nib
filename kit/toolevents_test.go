@@ -9,8 +9,7 @@ import (
 	"github.com/latebit-io/nib/kit/event"
 )
 
-// TestToolEvents_PairByCallID: a tool call is reported before it runs
-// and its result after, both carrying the call's ID.
+// TestToolEvents_PairByCallID checks call and result events share an ID.
 func TestToolEvents_PairByCallID(t *testing.T) {
 	t.Parallel()
 	provider := llmtest.NewScripted(

@@ -53,9 +53,7 @@ func call(args string) llm.ToolCall {
 	return llm.ToolCall{ID: "c", Function: llm.FunctionCall{Arguments: args}}
 }
 
-// TestAgentTool: the child gets the persona as its system prompt and the
-// task as its only message, works with the tools, and its final answer
-// comes back; the stop is reported.
+// TestAgentTool checks the child's prompt, task, answer and stop.
 func TestAgentTool(t *testing.T) {
 	var calls, stopped []string
 	provider := llmtest.NewScripted(llmtest.ToolCalls(llmtest.Call("1", "read_file", `{"path":"go.mod"}`)), llmtest.Text("  the module is nib  "))
@@ -84,9 +82,7 @@ func TestAgentTool(t *testing.T) {
 	}
 }
 
-// TestGrants: a child sees only the tools its definition grants, by
-// Claude Code's names too, and an argument-scoped shell grant is checked
-// command by command, compound commands refused.
+// TestGrants checks a child sees only its granted tools.
 func TestGrants(t *testing.T) {
 	var calls, stopped []string
 	provider := llmtest.NewScripted(
@@ -114,8 +110,7 @@ func TestGrants(t *testing.T) {
 	}
 }
 
-// TestRefusedDefinitions: a definition asking for a worktree is left
-// out; one naming a model the host cannot build fails when called.
+// TestRefusedDefinitions checks definitions the host cannot run as asked.
 func TestRefusedDefinitions(t *testing.T) {
 	var stopped []string
 	tools, errs := AgentTools([]agentdef.Definition{
@@ -130,7 +125,7 @@ func TestRefusedDefinitions(t *testing.T) {
 	}
 }
 
-// directed is a skill-like tool that runs a command through its shell.
+// directed runs a command through its bound shell.
 type directed struct{ runner dyncontext.Runner }
 
 func (d directed) Definition() llm.ToolDef {
@@ -152,9 +147,7 @@ type runnerFunc func(context.Context, string) (string, error)
 
 func (f runnerFunc) Run(ctx context.Context, cmd string) (string, error) { return f(ctx, cmd) }
 
-// TestGrants_ScopedSkillTakesTheChildShell: a skill granted by argument
-// still runs its directives through the child's shell, which a child
-// without bash does not have.
+// TestGrants_ScopedSkillTakesTheChildShell checks a scoped skill uses the child's shell.
 func TestGrants_ScopedSkillTakesTheChildShell(t *testing.T) {
 	var stopped []string
 	provider := llmtest.NewScripted(llmtest.ToolCalls(llmtest.Call("1", "skill_probe", `{"path":"x"}`)), llmtest.Text("done"))
@@ -173,9 +166,7 @@ func TestGrants_ScopedSkillTakesTheChildShell(t *testing.T) {
 	}
 }
 
-// TestWorktreeAgent: an agent asking for a worktree runs on the host the
-// session makes for it, and the answer says what became of the worktree,
-// even when the child fails.
+// TestWorktreeAgent checks a worktree agent's host and worktree note.
 func TestWorktreeAgent(t *testing.T) {
 	var calls, stopped []string
 	provider := llmtest.NewScripted(llmtest.ToolCalls(llmtest.Call("1", "write_file", `{"path":"x"}`)), llmtest.Text("changed x"))
@@ -203,8 +194,7 @@ func TestWorktreeAgent(t *testing.T) {
 	}
 }
 
-// TestForkTool: a forked skill's instructions are the child's task, with
-// whatever the caller adds; the task argument is optional.
+// TestForkTool checks a fork's instructions become the child's task.
 func TestForkTool(t *testing.T) {
 	var stopped []string
 	provider := llmtest.NewScripted(llmtest.Text("summary"))
@@ -223,7 +213,7 @@ func TestForkTool(t *testing.T) {
 	}
 }
 
-// TestDiscover: the project's agents win a name over the person's.
+// TestDiscover checks project agents win names over the person's.
 func TestDiscover(t *testing.T) {
 	root, global := t.TempDir(), t.TempDir()
 	t.Setenv(EnvGlobalDir, global)
@@ -248,8 +238,7 @@ func TestDiscover(t *testing.T) {
 	}
 }
 
-// TestGrants_ResolvedPath: a path grant is checked on the file the call
-// reaches, not on what it wrote.
+// TestGrants_ResolvedPath checks a path grant against the file reached.
 func TestGrants_ResolvedPath(t *testing.T) {
 	var calls, stopped []string
 	provider := llmtest.NewScripted(
@@ -266,8 +255,7 @@ func TestGrants_ResolvedPath(t *testing.T) {
 	}
 }
 
-// TestPreloadedSkills: the skills a definition names join its persona;
-// one the host lacks is reported.
+// TestPreloadedSkills checks a definition's skills join its persona.
 func TestPreloadedSkills(t *testing.T) {
 	var stopped []string
 	provider := llmtest.NewScripted(llmtest.Text("ok"))
@@ -283,9 +271,7 @@ func TestPreloadedSkills(t *testing.T) {
 	}
 }
 
-// TestGrants_FilePatterns: a file pattern and a call's path are compared
-// as the same file: ./x and x alike, and a pattern through a linked
-// directory names where it points.
+// TestGrants_FilePatterns checks patterns and call paths compare as files.
 func TestGrants_FilePatterns(t *testing.T) {
 	root := t.TempDir()
 	if err := os.Mkdir(filepath.Join(root, ".vault"), 0o755); err != nil {
@@ -335,8 +321,7 @@ func TestGrants_FilePatterns(t *testing.T) {
 	}
 }
 
-// TestGrants_PatternSpelling: a file pattern cleaning would change is
-// refused with its definition, not rewritten into one that may miss.
+// TestGrants_PatternSpelling checks an unclean file pattern refuses its definition.
 func TestGrants_PatternSpelling(t *testing.T) {
 	for pattern, ok := range map[string]bool{
 		"src/*.go": true, "./src/*.go": true, "*": true, ".": true, "/etc/*": true, "../x": true,
@@ -353,8 +338,7 @@ func TestGrants_PatternSpelling(t *testing.T) {
 	}
 }
 
-// TestGrants_OmittedPath: a call without a path is judged on the working
-// directory, which list_dir lists by default.
+// TestGrants_OmittedPath checks a pathless call uses the working directory.
 func TestGrants_OmittedPath(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -382,8 +366,7 @@ func TestGrants_OmittedPath(t *testing.T) {
 	}
 }
 
-// TestScoped_ForwardsOptionalInterfaces: a scoped grant wraps a tool, so
-// it must pass on what the tool offers beyond the tool interface.
+// TestScoped_ForwardsOptionalInterfaces checks scoped passes on the tool's optional interfaces.
 func TestScoped_ForwardsOptionalInterfaces(t *testing.T) {
 	t.Parallel()
 	same := func(p string) (string, error) { return p, nil }

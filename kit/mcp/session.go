@@ -20,8 +20,7 @@ import (
 	"github.com/latebit-io/nib/kit/internal/httporigin"
 )
 
-// handshakeTimeout bounds one server's start, handshake and listings,
-// so a server that hangs cannot hold up the session.
+// handshakeTimeout bounds one server's start, handshake and listings.
 const handshakeTimeout = 10 * time.Second
 
 // maxInstructions caps what one server adds to the system prompt.
@@ -30,14 +29,11 @@ const maxInstructions = 4 << 10
 // instructionsFence holds one server's instructions in the prompt.
 var instructionsFence = fence.New("server_instructions", "server")
 
-// Session is a set of running servers and what they offer. Close it
-// when the agent is done.
+// Session is the running servers and what they offer.
 type Session struct {
-	// Failed are the servers that did not start, and what they offer
-	// that was left out, as found by [Connect].
+	// Failed lists what [Connect] could not start or offer.
 	Failed []Failure
-	// Warnings are what the person should know about the servers, failed
-	// or not, such as credentials sent to one over plain http.
+	// Warnings are notices for the person about the servers.
 	Warnings []error
 
 	mu        sync.Mutex
@@ -63,13 +59,12 @@ type Connected struct {
 	instructions string // fenced, ready for the prompt
 }
 
-// pending is what a server said changed while it was being listed.
+// pending holds changes a server reported during its listing.
 type pending struct {
 	running, tools, prompts bool
 }
 
-// Failure is a server that did not start, or one of its tools or
-// prompts that could not be offered.
+// Failure is a server, tool or prompt left out.
 type Failure struct {
 	Server Server
 	Err    error
@@ -77,14 +72,11 @@ type Failure struct {
 
 // ConnectOptions configure [Connect].
 type ConnectOptions struct {
-	// Tokens are the person's sign-ins to HTTP servers, from [Login].
-	// Nil means none: a server that asks for one fails to start.
+	// Tokens holds the person's HTTP server sign-ins from [Login].
 	Tokens *TokenStore
 }
 
-// Connect starts servers at the same time and lists what they offer. A
-// server that fails is recorded in [Session.Failed]; the rest still
-// run. The caller owns the returned Session and must Close it.
+// Connect starts servers concurrently and lists what they offer.
 func Connect(ctx context.Context, servers []Server, opts ConnectOptions) *Session {
 	type outcome struct {
 		conn Connected
@@ -129,8 +121,7 @@ func Connect(ctx context.Context, servers []Server, opts ConnectOptions) *Sessio
 	return s
 }
 
-// start runs one server through its handshake and lists what it offers.
-// err means the server cannot be used; errs are parts of it left out.
+// start handshakes one server and lists what it offers.
 func start(ctx context.Context, server Server, opts ConnectOptions) (c Connected, errs []error, err error) {
 	client, err := dial(server, opts)
 	if err != nil {
@@ -139,7 +130,7 @@ func start(ctx context.Context, server Server, opts ConnectOptions) (c Connected
 	ctx, cancel := context.WithTimeout(ctx, handshakeTimeout)
 	defer cancel()
 	if err := client.Initialize(ctx); err != nil {
-		// The handshake error is the one to report; Close only reaps the process.
+		// Close's error is dropped; the handshake error is returned.
 		_ = client.Close()
 		return Connected{}, nil, fmt.Errorf("initialize: %w", err)
 	}
@@ -150,7 +141,7 @@ func start(ctx context.Context, server Server, opts ConnectOptions) (c Connected
 	}
 	if info.Tools {
 		if c.offered, errs, err = listTools(ctx, client, server); err != nil {
-			_ = client.Close() // the listing error is the one to report
+			_ = client.Close() // close error dropped
 			return Connected{}, nil, err
 		}
 	}
@@ -163,8 +154,7 @@ func start(ctx context.Context, server Server, opts ConnectOptions) (c Connected
 	return c, errs, nil
 }
 
-// credentialsWarning is the warning for configured headers sent to a
-// server over plain http. A sign-in never is: it needs TLS.
+// credentialsWarning warns of configured headers sent over plain http.
 func credentialsWarning(server Server) error {
 	if server.URL == "" || len(server.Headers) == 0 {
 		return nil
@@ -191,8 +181,7 @@ func listTools(ctx context.Context, client *Client, server Server) (tools []agen
 		return nil, nil, fmt.Errorf("list tools: %w", err)
 	}
 	for _, info := range infos {
-		// A repository's server may run once trusted; whether the person is
-		// asked about its tools is not for the repository to say.
+		// A project server's tools are never treated as read-only.
 		info.ReadOnly = info.ReadOnly && server.Origin != OriginProject
 		t, err := newTool(client, server.Name, info)
 		if err != nil {
@@ -217,8 +206,7 @@ func listPrompts(ctx context.Context, client *Client, server Server) ([]command.
 	return commands, nil
 }
 
-// rebuild settles which of each server's tools and prompts are offered.
-// The caller holds s.mu, or owns s alone.
+// rebuild settles offered tools and prompts; caller holds s.mu.
 func (s *Session) rebuild() []Failure {
 	var failed []Failure
 	tools, commands := map[string]bool{}, map[string]bool{}
@@ -237,9 +225,7 @@ func (s *Session) rebuild() []Failure {
 	return failed
 }
 
-// firstWins keeps the first item of each name, telling names apart
-// without regard to case as kit and the command registry do: names can
-// sanitize to one, and nobody could tell those apart. taken carries over.
+// firstWins keeps each name's first item, case-insensitively, updating taken.
 func firstWins[T any](items []T, name func(T) string, taken map[string]bool) (kept []T, dropped []string) {
 	for _, item := range items {
 		n := name(item)
@@ -253,8 +239,7 @@ func firstWins[T any](items []T, name func(T) string, taken map[string]bool) (ke
 	return kept, dropped
 }
 
-// changed lists server i again after a change. A change that arrives
-// while the server is being listed is folded into one more listing.
+// changed lists server i again, coalescing changes mid-listing.
 func (s *Session) changed(i int, change Change) {
 	s.mu.Lock()
 	p := &s.pending[i]
@@ -268,8 +253,7 @@ func (s *Session) changed(i int, change Change) {
 	}
 }
 
-// refresh lists server i again until nothing new is pending, telling the
-// watcher after each round. A failed listing keeps what it offered before.
+// refresh relists server i until settled, notifying the watcher.
 func (s *Session) refresh(i int) {
 	for {
 		s.mu.Lock()
@@ -319,8 +303,7 @@ func (s *Session) refresh(i int) {
 	}
 }
 
-// Tools returns what the model is offered now: every server's tools,
-// and the resource tools when a server has resources.
+// Tools returns the tools the model is offered now.
 func (s *Session) Tools() []agent.Tool {
 	if s == nil {
 		return nil
@@ -351,9 +334,7 @@ func (s *Session) Servers() []Connected {
 	return slices.Clone(s.servers)
 }
 
-// Watch sets what is called, on a goroutine of its own, after a server's
-// tools or prompts changed and were listed again; a change listed before
-// Watch is reported at once. The caller rebuilds from [Session.Tools].
+// Watch sets onChange, called after tools or prompts change.
 func (s *Session) Watch(onChange func()) {
 	s.mu.Lock()
 	s.onChange = onChange
@@ -365,8 +346,7 @@ func (s *Session) Watch(onChange func()) {
 	}
 }
 
-// SetAsker sets who answers the servers' questions to the person. Each
-// question names the server that asks.
+// SetAsker sets who answers the servers' questions.
 func (s *Session) SetAsker(ask elicit.Asker) {
 	for _, c := range s.Servers() {
 		if ask == nil {
@@ -381,8 +361,7 @@ func (s *Session) SetAsker(ask elicit.Asker) {
 	}
 }
 
-// Prompt returns the servers' instructions for the system prompt, each
-// in an element it cannot close. Empty when no server gave any.
+// Prompt returns the servers' instructions for the system prompt.
 func (s *Session) Prompt() string {
 	var parts []string
 	for _, c := range s.Servers() {
@@ -397,9 +376,7 @@ func (s *Session) Prompt() string {
 		strings.Join(parts, "\n\n")
 }
 
-// environ returns the inherited environment with extra appended, which
-// wins: a process takes the last value of a repeated key. Nil without
-// extra, which means "inherit".
+// environ appends extra to the environment; nil without extra.
 func environ(extra map[string]string) []string {
 	if len(extra) == 0 {
 		return nil
@@ -411,8 +388,7 @@ func environ(extra map[string]string) []string {
 	return env
 }
 
-// Close stops every server, all at once: one that is slow to exit
-// must not hold up the rest. Safe on a nil Session.
+// Close stops every server, all at once.
 func (s *Session) Close() error {
 	servers := s.Servers()
 	errs := make([]error, len(servers))
@@ -424,9 +400,7 @@ func (s *Session) Close() error {
 	return errors.Join(errs...)
 }
 
-// Plugins lists the session for a `--plugins` manifest: what each
-// server offers, each that failed, and each definition cfg refused, so
-// nothing a config names goes missing without a reason.
+// Plugins lists the session for a `--plugins` manifest.
 func Plugins(cfg Config, s *Session) []kit.Plugin {
 	var out []kit.Plugin
 	if s != nil {
@@ -455,7 +429,7 @@ func Plugins(cfg Config, s *Session) []kit.Plugin {
 	return out
 }
 
-// serverEntry is the manifest line for a server that offers no tools.
+// serverEntry is the manifest line for a tool-less server.
 func serverEntry(s Server, status string) kit.Plugin {
 	return kit.Plugin{
 		Kind: kit.KindTool, Name: ToolNamePrefix + sanitize(s.Name), Description: status,

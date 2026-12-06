@@ -14,27 +14,22 @@ import (
 	"github.com/latebit-io/nib/kit/internal/userconfig"
 )
 
-// TrustStore remembers which projects' server lists the person
-// approved. Approval is tied to the file's content: a changed
-// [ProjectConfigName] has to be approved again.
+// TrustStore remembers which projects' server lists the person approved.
 type TrustStore struct {
 	path string
 }
 
-// trustFile is the store's on-disk form: project directory to the
-// SHA-256 of the config file that was approved.
+// trustFile maps project directories to their approved config's SHA-256.
 type trustFile struct {
 	Projects map[string]string `json:"projects"`
 }
 
-// OpenTrustStore returns the store kept at path. The file is created
-// on the first [TrustStore.Approve].
+// OpenTrustStore returns the store kept at path.
 func OpenTrustStore(path string) *TrustStore {
 	return &TrustStore{path: path}
 }
 
-// DefaultTrustPath is where a binary keeps the store: in the user's
-// config directory, which a repository cannot write to.
+// DefaultTrustPath locates the store in the user's config directory.
 func DefaultTrustPath() (string, error) {
 	path, err := userconfig.Path("mcp-trust.json")
 	if err != nil {
@@ -43,8 +38,7 @@ func DefaultTrustPath() (string, error) {
 	return path, nil
 }
 
-// Trusted reports whether projectDir's config file is the one approved.
-// A project without the file has nothing to trust and reports false.
+// Trusted reports whether projectDir's current config file is approved.
 func (t *TrustStore) Trusted(projectDir string) (bool, error) {
 	project, err := readProject(projectDir)
 	if err != nil || !project.found {
@@ -62,9 +56,7 @@ func (t *TrustStore) approved(project projectFile) (bool, error) {
 	return file.Projects[project.key] == project.sum, nil
 }
 
-// Approve records projectDir's config file, as it is now, as approved,
-// and returns what it then allows, so a host can show the person what
-// they agreed to. A project without the file is an error.
+// Approve records projectDir's current config file as approved.
 func (t *TrustStore) Approve(projectDir string) (Config, error) {
 	project, err := readProject(projectDir)
 	if err != nil {
@@ -73,7 +65,7 @@ func (t *TrustStore) Approve(projectDir string) (Config, error) {
 	if !project.found {
 		return Config{}, fmt.Errorf("mcp: %s has no %s to trust", projectDir, ProjectConfigName)
 	}
-	// Parsed from the bytes that are approved, before anything is recorded.
+	// Parses the approved bytes before anything is recorded.
 	servers, refused, err := parseConfig(project.data, project.path, OriginProject, ScopeProject, "")
 	if err != nil {
 		return Config{}, err
@@ -93,7 +85,7 @@ func (t *TrustStore) Approve(projectDir string) (Config, error) {
 	return admit(servers, refused, true), nil
 }
 
-// read loads the store; a missing file is an empty store.
+// read loads the store; a missing file is empty.
 func (t *TrustStore) read() (trustFile, error) {
 	file := trustFile{}
 	if _, err := filecap.ReadJSON(t.path, maxConfigBytes, "MCP trust store", &file); err != nil {
@@ -105,8 +97,7 @@ func (t *TrustStore) read() (trustFile, error) {
 	return file, nil
 }
 
-// projectFile is a project's config file, read once: approval is
-// checked against, and servers parsed from, the same bytes.
+// projectFile is a project's config file, read once.
 type projectFile struct {
 	found bool
 	path  string
@@ -115,8 +106,7 @@ type projectFile struct {
 	data  []byte
 }
 
-// projectKey is the project's real directory, which the person's files
-// know it by: resolved, so one project reached by two paths is one entry.
+// projectKey returns the project's absolute directory, symlinks resolved.
 func projectKey(projectDir string) (string, error) {
 	abs, err := filepath.Abs(projectDir)
 	if err != nil {
@@ -128,8 +118,7 @@ func projectKey(projectDir string) (string, error) {
 	return abs, nil
 }
 
-// readProject reads projectDir's config file. found is false, with no
-// error, when the project has none.
+// readProject reads projectDir's config file; none leaves found false.
 func readProject(projectDir string) (projectFile, error) {
 	abs, err := projectKey(projectDir)
 	if err != nil {

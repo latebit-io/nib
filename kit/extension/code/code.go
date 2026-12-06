@@ -1,6 +1,4 @@
-// Package code is the extension that helps an agent write code:
-// language servers answer where things are defined and used, and every
-// change to a file comes back with the problems now in it.
+// Package code is an agent's extension for writing code.
 package code
 
 import (
@@ -29,12 +27,11 @@ import (
 // Name is what configuration and flags call the extension.
 const Name = "code"
 
-// ConfigFile is the person's list of language servers, in the user
-// config directory: {"servers": {"<language>": {"command", "args", "extensions"}}}.
+// ConfigFile names the person's list of language servers.
 const ConfigFile = "lsp.json"
 
 const (
-	// settle is how long a change waits for its file's diagnostics.
+	// settle is how long a change waits for diagnostics.
 	settle = 3 * time.Second
 	// maxReported bounds the problems one change reports per file.
 	maxReported = 10
@@ -47,7 +44,7 @@ The lsp tool asks the project's language servers: where a symbol is defined (def
 
 After each change to a file, the tool result lists the problems its language server then reports. Fix the errors your change caused before moving on. Keep each edit to the lines that change, in the file's own indentation.`
 
-// Spec returns the extension, off by default until it has proved itself.
+// Spec returns the extension, off by default.
 func Spec() extension.Spec {
 	return extension.Spec{
 		Name:        Name,
@@ -63,11 +60,10 @@ func build(_ context.Context, env extension.Env) (extension.Extension, error) {
 	}
 	servers, err := personal()
 	if err != nil {
-		// A bad list is the person's to fix; the servers found on PATH still serve.
+		// A bad list is logged; PATH servers still serve.
 		slog.Warn("code: language server list not used", "err", err)
 	}
-	// The person's list first, then each plugin's, then what is on PATH:
-	// the earlier keeps a language.
+	// Person's list, plugins', then PATH; earlier keeps a language.
 	for _, list := range env.ServerLists {
 		more, err := lsp.Load(list)
 		if err != nil {
@@ -86,7 +82,7 @@ func build(_ context.Context, env extension.Env) (extension.Extension, error) {
 	}, nil
 }
 
-// personal returns the servers in the person's list, if there is one.
+// personal returns the person's listed servers, if any.
 func personal() ([]lsp.Server, error) {
 	path, err := userconfig.Path(ConfigFile)
 	if err != nil {
@@ -104,14 +100,12 @@ type checker struct {
 // maxMessage bounds one diagnostic's message.
 const maxMessage = 300
 
-// changed is a file a call changed, as read after it.
+// changed is a file a call changed, read afterwards.
 type changed struct {
 	path, shown, text string
 }
 
-// afterChange tells the servers what a change did (a failed patch may have
-// written some files) and appends a successful one's problems. Every file
-// is sent before any report is waited for, so servers check them together.
+// afterChange tells servers of a change and appends problems.
 func (c *checker) afterChange(ctx context.Context, call kit.AfterToolCallInput) (kit.AfterToolCallResult, error) {
 	if call.Result.IsError && call.Name != files.PatchName {
 		return kit.AfterToolCallResult{}, nil // an edit or a write that failed changed nothing
@@ -159,9 +153,7 @@ func (c *checker) afterChange(ctx context.Context, call kit.AfterToolCallInput) 
 	return kit.AfterToolCallResult{Content: &content}, nil
 }
 
-// problems reports what is wrong in one changed file: its server's
-// errors and warnings, or for Go when no server can say, the parser's.
-// "" when nothing is, or nothing can say.
+// problems reports one changed file's errors and warnings.
 func (c *checker) problems(ctx context.Context, f changed, wait time.Duration) string {
 	var diags []lsp.Diagnostic
 	settled := true
@@ -177,7 +169,7 @@ func (c *checker) problems(ctx context.Context, f changed, wait time.Duration) s
 	}
 	diags = slices.DeleteFunc(diags, func(d lsp.Diagnostic) bool { return d.Severity != "error" && d.Severity != "warning" })
 	switch {
-	case !settled: // what the server has may be from before the change: not shown as now
+	case !settled: // the server's diagnostics may predate the change
 		return fmt.Sprintf("The language server had not checked %s yet; ask lsp for its diagnostics.", f.shown)
 	case len(diags) > 0:
 		return fmt.Sprintf("Problems in %s now:\n%s", f.shown, listDiagnostics(diags, maxReported))
@@ -195,7 +187,7 @@ func parseProblems(path, text string) []lsp.Diagnostic {
 	rows := strings.Split(text, "\n")
 	out := make([]lsp.Diagnostic, 0, len(list))
 	for _, e := range list {
-		// The parser counts bytes from 1; a diagnostic counts runes from 0.
+		// Converts 1-based byte columns to 0-based rune columns.
 		col := e.Pos.Column - 1
 		if row := e.Pos.Line - 1; row < len(rows) && col <= len(rows[row]) {
 			col = utf8.RuneCountInString(rows[row][:col])
@@ -212,7 +204,7 @@ func listDiagnostics(diags []lsp.Diagnostic, limit int) string {
 		if i > 0 {
 			b.WriteByte('\n')
 		}
-		// A server's text goes to the model: one line, no control characters.
+		// Server text becomes one line without control characters.
 		fmt.Fprintf(&b, "  %d:%d %s: %s", d.Line+1, d.Column+1, d.Severity, termsafe.Line(d.Message, maxMessage))
 		if d.Source != "" {
 			fmt.Fprintf(&b, " (%s)", termsafe.Line(d.Source, maxMessage))
@@ -224,9 +216,7 @@ func listDiagnostics(diags []lsp.Diagnostic, limit int) string {
 	return b.String()
 }
 
-// choose returns the person's servers, then the detected ones for the
-// languages the person did not configure: a detected server for the
-// same language would serve its other extensions under the same name.
+// choose returns personal, then detected servers for other languages.
 func choose(personal, detected []lsp.Server) []lsp.Server {
 	rest := slices.DeleteFunc(slices.Clone(detected), func(d lsp.Server) bool {
 		return slices.ContainsFunc(personal, func(s lsp.Server) bool { return s.Language == d.Language })

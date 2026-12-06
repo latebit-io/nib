@@ -20,11 +20,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// ConvertReport summarizes what a CC→nib conversion produced and, just
-// as importantly, what it could not yet honor. The unsupported list is
-// the honest record that keeps import from silently dropping capability:
-// each entry names a component and why nib cannot run it at this
-// milestone.
+// ConvertReport summarizes a CC→nib conversion's output and unsupported components.
 type ConvertReport struct {
 	// Commands are the converted command names (namespaced).
 	Commands []string
@@ -32,8 +28,7 @@ type ConvertReport struct {
 	Skills []string
 	// Agents are the converted subagent definition names (namespaced).
 	Agents []string
-	// Hooks are the lifecycle events that have at least one runnable
-	// (command) hook in the converted config.
+	// Hooks lists lifecycle events having a runnable (command) hook.
 	Hooks []string
 	// MCPServers are the converted MCP server names.
 	MCPServers []string
@@ -45,16 +40,14 @@ type ConvertReport struct {
 	Unsupported []Unsupported
 }
 
-// Unsupported is one component or feature the converter recognized but
-// could not translate at this milestone.
+// Unsupported is one recognized component or feature left untranslated.
 type Unsupported struct {
 	// Kind classifies the gap (e.g. "agent", "hooks", "skill-shell",
 	// "mcp-transport", "var").
 	Kind string
 	// Name identifies the specific item (component name, var, …).
 	Name string
-	// Reason is a short human explanation, typically naming the
-	// milestone that will close the gap.
+	// Reason is a short human explanation.
 	Reason string
 }
 
@@ -63,14 +56,7 @@ func (r *ConvertReport) add(kind, name, reason string) {
 	r.Unsupported = append(r.Unsupported, Unsupported{Kind: kind, Name: name, Reason: reason})
 }
 
-// Convert reads the raw CC plugin tree at src (default component
-// locations) and writes nib-native artifacts into dst, returning a
-// report. It is pure file transformation: no network, no execution.
-//
-// M1 converts commands, prompt-only skills, and stdio MCP servers.
-// Agents, hooks, shell-bearing skills, and non-stdio MCP transports are
-// recorded in the report's Unsupported list for the milestone that will
-// handle them, not silently dropped.
+// Convert turns src's CC plugin into nib artifacts in dst.
 func Convert(src, dst string, m Manifest, vars Vars) (ConvertReport, error) {
 	var report ConvertReport
 	if err := os.MkdirAll(dst, 0o755); err != nil {
@@ -113,8 +99,7 @@ func Convert(src, dst string, m Manifest, vars Vars) (ConvertReport, error) {
 
 // --- MCP ---
 
-// mcpServer is one server definition, as a plugin writes it and as nib's
-// MCP config reads it. OAuth is passed through as written.
+// mcpServer is one server definition, as plugins write it.
 type mcpServer struct {
 	Type    string            `json:"type,omitempty"`
 	Command string            `json:"command,omitempty"`
@@ -123,7 +108,7 @@ type mcpServer struct {
 	URL     string            `json:"url,omitempty"`
 	Headers map[string]string `json:"headers,omitempty"`
 	OAuth   json.RawMessage   `json:"oauth,omitempty"`
-	// Cwd is read to be reported: nib starts a server in the project.
+	// Cwd is read only to be reported.
 	Cwd string `json:"cwd,omitempty"`
 }
 
@@ -131,9 +116,7 @@ type mcpFileOut struct {
 	Servers map[string]mcpServer `json:"mcpServers"`
 }
 
-// convertMCP merges the plugin's server definitions (.mcp.json, then the
-// manifest's, a later name replacing an earlier), freezes import-time
-// variables and writes <dst>/.mcp.json for nib's own MCP config to read.
+// convertMCP merges the plugin's server definitions and writes <dst>/.mcp.json.
 func convertMCP(src, dst string, declared json.RawMessage, vars Vars, report *ConvertReport) error {
 	sources, err := configSources(src, "mcp", ".mcp.json", declared, report)
 	if err != nil {
@@ -145,7 +128,7 @@ func convertMCP(src, dst string, declared json.RawMessage, vars Vars, report *Co
 		if err := json.Unmarshal(source.data, &servers); err != nil {
 			return fmt.Errorf("pluginstore: parse %s: %w", source.name, err)
 		}
-		// A file may hold the servers under "mcpServers" or by themselves.
+		// A file may wrap the servers in "mcpServers".
 		if wrapped, ok := servers["mcpServers"]; ok && !source.inline {
 			servers = nil
 			if err := json.Unmarshal(wrapped, &servers); err != nil {
@@ -203,14 +186,11 @@ type StyleMeta struct {
 	Name string `yaml:"name"`
 	// Description says what the style does to answers.
 	Description string `yaml:"description,omitempty"`
-	// Forced asks for the style whenever the plugin is on (Claude Code's
-	// force-for-plugin). A host honours it only for a trusted plugin.
+	// Forced requests the style whenever its plugin is on.
 	Forced bool `yaml:"forced,omitempty"`
 }
 
-// convertStyles copies the plugin's output styles (output-styles/, or
-// the paths its manifest declares in its stead) to <dst>/output-styles,
-// each named for the plugin.
+// convertStyles copies the plugin's output styles to <dst>/output-styles.
 func convertStyles(src, dst, pluginName string, declared json.RawMessage, vars Vars, report *ConvertReport) error {
 	files, err := markdownFiles(componentPaths(src, "output-styles", declared, false, report))
 	if err != nil {
@@ -248,9 +228,7 @@ func convertStyles(src, dst, pluginName string, declared json.RawMessage, vars V
 
 // --- language servers ---
 
-// convertLSP merges the plugin's language servers (.lsp.json, then the
-// manifest's) and writes them as <dst>/.lsp.json, one entry for each
-// language a server serves. Options nib's client has not are reported.
+// convertLSP merges the plugin's language servers into <dst>/.lsp.json.
 func convertLSP(src, dst string, declared json.RawMessage, vars Vars, report *ConvertReport) error {
 	sources, err := configSources(src, "lsp", ".lsp.json", declared, report)
 	if err != nil {
@@ -291,7 +269,7 @@ func convertLSP(src, dst string, declared json.RawMessage, vars Vars, report *Co
 		for _, ext := range slices.Sorted(maps.Keys(s.Languages)) {
 			lang := s.Languages[ext]
 			entry := out[lang]
-			// One language from two servers: the first by name keeps it.
+			// The first server by name keeps a contested language.
 			if entry.Command != "" && (entry.Command != command || !slices.Equal(entry.Args, args)) {
 				report.add("lsp", name, fmt.Sprintf("language %s is already served; %s left out", lang, ext))
 				continue
@@ -319,18 +297,14 @@ func convertLSP(src, dst string, declared json.RawMessage, vars Vars, report *Co
 
 type nibCommandMeta struct {
 	Name string `yaml:"name"`
-	// OptionalAliases holds the name the plugin gave the command, which
-	// its own prompts use: it answers to that while nothing else does.
+	// OptionalAliases holds the name the plugin gave the command.
 	OptionalAliases []string `yaml:"optional-aliases,omitempty"`
 	Description     string   `yaml:"description,omitempty"`
 	AllowedTools    []string `yaml:"allowed-tools,omitempty"`
 	DisallowedTools []string `yaml:"disallowed-tools,omitempty"`
 }
 
-// convertCommands translates <src>/commands/*.md into nib command files
-// under <dst>/commands/, namespacing each command name with the plugin
-// name. CC and nib share the $ARGUMENTS/$1 substitution syntax, so only
-// the frontmatter is rewritten; import-time vars in the body are frozen.
+// convertCommands translates <src>/commands/*.md into namespaced nib commands under <dst>/commands/.
 func convertCommands(src, dst, pluginName string, declared json.RawMessage, vars Vars, report *ConvertReport) error {
 	inputs, err := commandInputs(src, declared, report)
 	if err != nil {
@@ -394,22 +368,19 @@ func convertCommands(src, dst, pluginName string, declared json.RawMessage, vars
 	return nil
 }
 
-// commandInput is one command before conversion: its markdown, the name
-// it gets after the plugin's, and what a manifest's entry sets for it.
+// commandInput is one command before conversion.
 type commandInput struct {
 	label  string // what the report calls it
 	base   string
-	within string // the directory part of base, kept when the file names itself
-	named  bool   // the manifest named it: the file's own name does not count
+	within string // base's directory part, kept when the file names itself
+	named  bool   // the manifest named it
 	data   []byte
 
 	description string
 	allowed     []any // nil when the entry sets none
 }
 
-// commandInputs returns a plugin's commands: the .md files of commands/
-// or of the paths its manifest declares, or, when the manifest declares a
-// map, one for each entry, from the file it sources or its own content.
+// commandInputs returns a plugin's commands from files or manifest.
 func commandInputs(src string, declared json.RawMessage, report *ConvertReport) ([]commandInput, error) {
 	var entries map[string]struct {
 		Source       string `json:"source"`
@@ -472,11 +443,7 @@ type nibSkillMeta struct {
 	Agent           string   `yaml:"agent,omitempty"`
 }
 
-// convertSkills translates <src>/skills/<n>/SKILL.md into nib skills
-// under <dst>/skills/<ns>/. Every skill is copied whole (reference files
-// included) with a namespaced, var-frozen SKILL.md; shell-bearing skills
-// keep their grants and are noted in the report because the loader
-// refuses them until the plugin is trusted.
+// convertSkills translates <src>/skills/<n>/SKILL.md into nib skills under <dst>/skills/<ns>/.
 func convertSkills(src, dst, pluginName string, declared json.RawMessage, vars Vars, report *ConvertReport) error {
 	dirs, err := skillDirs(componentPaths(src, "skills", declared, true, report))
 	if err != nil {
@@ -484,7 +451,7 @@ func convertSkills(src, dst, pluginName string, declared json.RawMessage, vars V
 	}
 	seen := map[string]string{} // namespaced name → source skill dir
 	for _, skillSrc := range dirs {
-		// A skill at the plugin's root is named for the plugin.
+		// A root-level skill takes the plugin's name.
 		file := filepath.Base(skillSrc)
 		if skillSrc == src {
 			file = pluginName
@@ -523,22 +490,17 @@ func convertSkills(src, dst, pluginName string, declared json.RawMessage, vars V
 			report.add("skill", file, "malformed tool grant; skipped: "+gErr.Error())
 			continue
 		}
-		// Normalize + validate `context` so the converted SKILL.md always
-		// satisfies the loader (which accepts only ""/"fork"). An invalid
-		// value would convert "successfully" then fail every later load.
+		// Normalizes `context`; an invalid value skips the skill.
 		ctxMode := strings.ToLower(strings.TrimSpace(stringField(fm, "context")))
 		if ctxMode != "" && ctxMode != "fork" {
 			report.add("skill", file, fmt.Sprintf("invalid context %q; skipped", ctxMode))
 			continue
 		}
-		// `agent:` references are not yet supported and the loader rejects
-		// them; drop (and report) rather than emit an unloadable artifact.
+		// `agent:` references are dropped and reported.
 		if strings.TrimSpace(stringField(fm, "agent")) != "" {
 			report.add("skill", name, "agent: reference dropped (not yet supported)")
 		}
-		// Shell-bearing skills are converted WITH their grants preserved,
-		// but the loader refuses them until the plugin is trusted. Note it
-		// so the user knows the artifact exists but is inert until then.
+		// Shell-bearing skills keep their grants and are reported.
 		if toolperm.AnyShell(allow) {
 			report.add("skill-shell", name, "shell grant carried; runs only once the plugin is trusted")
 		}
@@ -563,8 +525,7 @@ func convertSkills(src, dst, pluginName string, declared json.RawMessage, vars V
 	return nil
 }
 
-// nibAgentMeta is the frontmatter emitted for a converted subagent
-// definition. Mirrors the CC agent keys nib's loader reads.
+// nibAgentMeta is the frontmatter of a converted subagent definition.
 type nibAgentMeta struct {
 	Name            string   `yaml:"name"`
 	Description     string   `yaml:"description,omitempty"`
@@ -577,12 +538,7 @@ type nibAgentMeta struct {
 	Isolation       string   `yaml:"isolation,omitempty"`
 }
 
-// convertAgents translates <src>/agents/*.md into nib-native subagent
-// definitions under <dst>/agents/, namespacing each name and preserving
-// its grants/config. The definitions are inert until the subagent engine
-// lands, but converting them now means a re-sync lights them up rather
-// than requiring a re-import. A malformed definition is reported and
-// skipped, not silently dropped.
+// convertAgents translates <src>/agents/*.md into nib subagent definitions under <dst>/agents/.
 func convertAgents(src, dst, pluginName string, declared json.RawMessage, vars Vars, report *ConvertReport) error {
 	files, err := markdownFiles(componentPaths(src, "agents", declared, false, report))
 	if err != nil {
@@ -616,10 +572,7 @@ func convertAgents(src, dst, pluginName string, declared json.RawMessage, vars V
 			Model:           def.Model,
 			Effort:          def.Effort,
 			MaxTurns:        def.MaxTurns,
-			// The agent's preloaded skills are plugin-local; rewrite each
-			// reference to the namespaced name the skill converter emitted,
-			// so the future subagent loader binds to this plugin's skill
-			// rather than missing it or matching another layer's skill.
+			// Skill references are rewritten to their namespaced names.
 			Skills:    namespaceRefs(pluginName, def.Skills),
 			Isolation: string(def.Isolation),
 		}
@@ -631,9 +584,7 @@ func convertAgents(src, dst, pluginName string, declared json.RawMessage, vars V
 	return nil
 }
 
-// convertHooks merges the plugin's hook configs ([configSources]), freezes
-// import-time vars and writes the managed copy to <dst>/hooks/hooks.json.
-// What cannot be used is reported, never dropped without a word.
+// convertHooks merges the plugin's hook configs ([configSources]) into <dst>/hooks/hooks.json.
 func convertHooks(src, dst string, declared json.RawMessage, vars Vars, report *ConvertReport) error {
 	sources, err := configSources(src, "hooks", "hooks/hooks.json", declared, report)
 	if err != nil {
@@ -642,7 +593,7 @@ func convertHooks(src, dst string, declared json.RawMessage, vars Vars, report *
 	cfg := hookspec.Config{Hooks: map[hookspec.Event][]hookspec.Group{}}
 	for _, s := range sources {
 		data := s.data
-		// In the manifest the events stand by themselves; a file wraps them.
+		// Manifest events stand alone; a file wraps them.
 		var events map[string]json.RawMessage
 		if s.inline && json.Unmarshal(data, &events) == nil {
 			if _, wrapped := events["hooks"]; !wrapped {
@@ -706,9 +657,7 @@ func convertHooks(src, dst string, declared json.RawMessage, vars Vars, report *
 	return nil
 }
 
-// manifestComponents returns what the plugin's manifest declares, by
-// key. None for a plugin without a manifest, or with one that does not
-// parse: the installer reports that.
+// manifestComponents returns what the plugin's manifest declares, by key.
 func manifestComponents(src string) (map[string]json.RawMessage, error) {
 	data, err := os.ReadFile(manifestFile(src, manifestName))
 	if errors.Is(err, os.ErrNotExist) {
@@ -726,8 +675,7 @@ func manifestComponents(src string) (map[string]json.RawMessage, error) {
 	return declared, nil
 }
 
-// eventHasRunnable reports whether any group under an event has a runnable
-// (command) hook.
+// eventHasRunnable reports whether groups hold a runnable (command) hook.
 func eventHasRunnable(groups []hookspec.Group) bool {
 	for _, g := range groups {
 		for _, h := range g.Hooks {
@@ -741,13 +689,10 @@ func eventHasRunnable(groups []hookspec.Group) bool {
 
 // --- helpers ---
 
-// nameSanitizer collapses runs of characters outside nib's name alphabet
-// (lowercase alnum, underscore, dash) into a single dash.
+// nameSanitizer matches runs of characters outside nib's name alphabet.
 var nameSanitizer = regexp.MustCompile(`[^a-z0-9_-]+`)
 
-// namespaceRefs maps a list of plugin-local skill references through
-// [namespacedName] so they match the converter's emitted skill names.
-// Empty results (a ref that sanitizes to nothing) are dropped.
+// namespaceRefs maps skill references through [namespacedName], dropping empty results.
 func namespaceRefs(pluginName string, refs []string) []string {
 	if len(refs) == 0 {
 		return nil
@@ -761,21 +706,17 @@ func namespaceRefs(pluginName string, refs []string) []string {
 	return out
 }
 
-// namespacedName builds a nib-valid, plugin-namespaced command/skill
-// name: "<plugin>-<base>", lowercased and sanitized. Returns "" when
-// nothing valid survives.
+// namespacedName builds "<plugin>-<base>", lowercased and sanitized, or "".
 func namespacedName(pluginName, base string) string {
 	return sanitizeName(pluginName + "-" + base)
 }
 
-// sanitizeName lowers raw and keeps what a command or skill name may
-// hold; "" when nothing valid is left.
+// sanitizeName lowercases raw, replacing invalid runs with a dash.
 func sanitizeName(raw string) string {
 	return strings.Trim(nameSanitizer.ReplaceAllString(strings.ToLower(raw), "-"), "-_")
 }
 
-// bareName is a command's own name, sanitized, as the one optional alias
-// of its namespaced form; none when nothing valid is left of it.
+// bareName returns base, sanitized, as the one optional alias.
 func bareName(base, namespaced string) []string {
 	bare := sanitizeName(base)
 	if bare == "" || bare == namespaced {
@@ -784,11 +725,7 @@ func bareName(base, namespaced string) []string {
 	return []string{bare}
 }
 
-// parseGrants extracts the allowed-tools and disallowed-tools grants from
-// a skill/command frontmatter map. A malformed grant is an error, not a
-// silent drop: converting an artifact with a broad allow but a dropped
-// (malformed) deny would weaken the imported policy. Callers skip and
-// report the artifact on error.
+// parseGrants extracts the allowed-tools and disallowed-tools grants from frontmatter.
 func parseGrants(fm map[string]any) (allow, deny []toolperm.Rule, err error) {
 	allow, aerr := toolperm.ParseField(fm["allowed-tools"])
 	if aerr != nil {
@@ -809,8 +746,7 @@ func stringField(fm map[string]any, key string) string {
 	return ""
 }
 
-// noteVars records unresolved runtime variables once each.
-// expand fills the variables of s that are known now and notes the rest.
+// expand fills s's known variables and notes the rest.
 func (r *ConvertReport) expand(s string, vars Vars) string {
 	out, unresolved := expandVars(s, vars)
 	noteVars(r, unresolved)
@@ -828,8 +764,7 @@ func noteVars(report *ConvertReport, names []string) {
 	}
 }
 
-// writeMarkdown writes a nib markdown artifact with YAML frontmatter and
-// a body, creating parent directories.
+// writeMarkdown writes YAML frontmatter and body, creating parent directories.
 func writeMarkdown(path string, meta any, body string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err

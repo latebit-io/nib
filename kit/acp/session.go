@@ -22,7 +22,7 @@ import (
 	"github.com/latebit-io/nib/kit/permission"
 )
 
-// maxOutput bounds the tool output one update carries to the editor.
+// maxOutput bounds the tool output one update carries.
 const maxOutput = 16 << 10
 
 // SessionOptions configures a [Session]. Client and Agent are required.
@@ -31,38 +31,28 @@ type SessionOptions struct {
 	Client *Client
 	// Agent is the agent the session talks to.
 	Agent *kit.Agent
-	// SystemPrompt is the agent's system prompt. It is needed again
-	// when a conversation continues in a new run.
+	// SystemPrompt is the agent's system prompt.
 	SystemPrompt string
-	// Notes is shown to the person before the first answer: what the
-	// session started without. An editor does not show stderr.
+	// Notes is text shown before the first answer.
 	Notes string
-	// OnPrompt sees each prompt before the agent does and returns what
-	// to send instead, or an error to refuse it. Nil sends it as it came.
+	// OnPrompt rewrites or refuses each prompt before the agent.
 	OnPrompt func(ctx context.Context, text string) (string, error)
-	// OnStop is called when the agent has finished answering, with its
-	// answer; a non-empty return is sent to it as the next message.
-	// active says the agent is answering such a message. Nil means none.
+	// OnStop is called with the agent's finished answer.
 	OnStop func(ctx context.Context, answer string, active bool) string
-	// Describe says how each tool call is shown. Nil shows the tool's name.
+	// Describe says how each tool call is shown.
 	Describe Describer
-	// Modes are the modes the editor lets the person choose from, and
-	// Mode the one the session starts in. No modes means no choice.
+	// Modes are the choosable modes, Mode the starting one.
 	Modes []Mode
 	Mode  string
 	// OnMode applies a mode the person chose in the editor.
 	OnMode func(id string)
-	// ContextSize is the model's context window in tokens, for the
-	// editor's usage display. Zero or less reports no usage.
+	// ContextSize is the model's context window in tokens.
 	ContextSize int
-	// OnClose releases what the host holds for the session: the agent,
-	// its tools. It is called once, after the last run has ended.
+	// OnClose releases what the host holds for the session.
 	OnClose func()
 }
 
-// Session is one conversation an editor has with an agent. The server
-// drives it; a host's commands talk to it from inside a prompt, or from
-// work handed over with [Session.Post].
+// Session is one editor conversation with an agent.
 type Session struct {
 	client   *Client
 	onPrompt func(context.Context, string) (string, error)
@@ -72,13 +62,11 @@ type Session struct {
 	onClose  func()
 	size     int
 	offered  []Mode
-	// runs is the context runs start under: a run outlives the prompt
-	// that started it, parked until the next one. Close ends it.
+	// runs is the runs' parent context; Close ends it.
 	runs context.Context
 	stop context.CancelFunc
 
-	// What follows belongs to whoever holds the session (see own): a
-	// prompt, posted work or Close, one at a time.
+	// What follows belongs to the session's holder (see own).
 	conv     *conversation.Conversation
 	commands *command.Registry
 	notes    string // shown at the next prompt, once
@@ -86,8 +74,7 @@ type Session struct {
 	done     bool   // closed, or unable to go on
 	live     bool   // the editor has the session's id
 
-	// modes orders mode changes, from the editor and from the host: the
-	// mode reported is the one applied.
+	// modes orders mode changes from editor and host.
 	modes sync.Mutex
 
 	// state is what other goroutines read while a prompt runs.
@@ -96,7 +83,7 @@ type Session struct {
 	held      bool       // a prompt, posted work or Close has the session
 	prompting bool       // a prompt has been taken and not yet answered
 	mode      string
-	cancel    context.CancelFunc    // stops the prompt taken, waiting or running; nil when none is
+	cancel    context.CancelFunc    // stops the current prompt; nil when there is none
 	deferred  []func()              // posted work waiting for the prompt to end
 	announced map[string]*sync.Once // the tool calls the editor was told of, still open
 	planned   map[string]bool       // calls held back as plans, still open
@@ -125,9 +112,7 @@ func NewSession(opts SessionOptions) (*Session, error) {
 	return s, nil
 }
 
-// prompt runs one turn: the person's message, or a slash command, and
-// what the agent does until it stops for the person again. The turn
-// ends early when the editor cancels it or hangs up.
+// prompt runs one turn: a message or slash command.
 func (s *Session) prompt(ctx context.Context, blocks []ContentBlock) (StopReason, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -136,7 +121,7 @@ func (s *Session) prompt(ctx context.Context, blocks []ContentBlock) (StopReason
 		s.state.Unlock()
 		return "", &jsonrpc.Error{Code: jsonrpc.CodeInvalidRequest, Message: "a prompt is already running in this session"}
 	}
-	// Cancellable from here: a cancel may come while the prompt waits.
+	// The prompt can be cancelled from here on.
 	s.prompting, s.cancel = true, cancel
 	s.state.Unlock()
 	defer func() {
@@ -164,7 +149,7 @@ func (s *Session) prompt(ctx context.Context, blocks []ContentBlock) (StopReason
 		return "", invalid("the prompt has no text")
 	}
 
-	// A run that ended since the last prompt is noticed before this one.
+	// Runs that ended since the last prompt are noticed.
 	s.conv.CatchUp()
 	s.conv.PersonSpoke()
 	s.lastErr = ""
@@ -180,9 +165,7 @@ func (s *Session) prompt(ctx context.Context, blocks []ContentBlock) (StopReason
 	return s.pump(ctx)
 }
 
-// take hands the person's text to a slash command or to the agent. A
-// slash nobody registered is the agent's to read: a path starts with one.
-// A command takes text only: images sent with one are not used, and said so.
+// take hands text to a slash command or agent.
 func (s *Session) take(ctx context.Context, text string, images []llm.Image) error {
 	if s.commands != nil {
 		matched, err := s.commands.Dispatch(ctx, s, text)
@@ -196,8 +179,7 @@ func (s *Session) take(ctx context.Context, text string, images []llm.Image) err
 	return s.send(ctx, text, images)
 }
 
-// pump shows the run's events until the agent stops for the person,
-// and says why it stopped.
+// pump shows the run's events, returning why it stopped.
 func (s *Session) pump(ctx context.Context) (StopReason, error) {
 	reason, failure := EndTurn, error(nil)
 	for s.conv.Phase() == conversation.Running {
@@ -223,8 +205,7 @@ func (s *Session) pump(ctx context.Context) (StopReason, error) {
 	return reason, failure
 }
 
-// ended says why a finished run stopped. A cancelled one is not an
-// error: the editor asked for it.
+// ended says why a finished run stopped.
 func (s *Session) ended(done event.AgentDone) (StopReason, error) {
 	switch {
 	case done.Reason == event.EndAborted || errors.Is(done.Err, kit.ErrAborted):
@@ -241,12 +222,12 @@ func (s *Session) ended(done event.AgentDone) (StopReason, error) {
 	return "", errors.New(cmp.Or(s.lastErr, "the run failed"))
 }
 
-// again lets OnStop send the agent back to work, and says so.
+// again lets OnStop send the agent back to work.
 func (s *Session) again(ctx context.Context, answer string) {
 	if s.onStop == nil {
 		return
 	}
-	// The hook runs under the turn; the run it starts outlives it.
+	// The hook uses the turn's context, the run s.runs.
 	sent, err := s.conv.Continue(s.runs, func(_ context.Context, answer string, active bool) string {
 		return s.onStop(ctx, answer, active)
 	}, answer)
@@ -270,7 +251,7 @@ func (s *Session) show(ev event.Event) {
 			s.client.update(chunkUpdate{SessionUpdate: updateThought, Content: textBlock(e.Text)})
 		}
 	case event.AgentToolCall:
-		// A plan is not a tool call: the editor is sent it once it is set.
+		// A plan call is held back, not announced.
 		if s.describe.view(e.Name, e.Args).Plan != nil {
 			s.state.Lock()
 			s.planned[e.CallID] = true
@@ -299,9 +280,7 @@ func (s *Session) show(ev event.Event) {
 	}
 }
 
-// endPlan ends a call held back as a plan, and reports whether e was
-// one. A plan that took is sent, from the arguments the call was given at
-// the end; one that failed is shown as the failed call it is.
+// endPlan sends a held-back plan, reporting whether it did.
 func (s *Session) endPlan(e event.AgentToolResult) bool {
 	s.state.Lock()
 	planned := s.planned[e.CallID]
@@ -313,7 +292,7 @@ func (s *Session) endPlan(e event.AgentToolResult) bool {
 	if plan := s.describe.view(e.Name, e.Args).Plan; plan != nil && !e.IsError {
 		s.planShown = len(plan) > 0
 		s.client.update(planUpdate{SessionUpdate: updatePlan, Entries: plan})
-		// A permission question announced it: that announcement is closed too.
+		// A permission question's announcement of the call is settled.
 		s.settle(e.CallID, statusCompleted, "")
 		return true
 	}
@@ -321,9 +300,7 @@ func (s *Session) endPlan(e event.AgentToolResult) bool {
 	return false
 }
 
-// announce tells the editor a tool call has started, once: its event
-// and the question about it come in either order, and the second waits
-// for the first to be sent. A call without an id is not shown.
+// announce tells the editor, once, that a call started.
 func (s *Session) announce(tc toolCall) {
 	if tc.ToolCallID == "" {
 		return
@@ -338,7 +315,7 @@ func (s *Session) announce(tc toolCall) {
 	once.Do(func() { s.client.update(toolUpdate{SessionUpdate: updateToolCall, toolCall: tc}) })
 }
 
-// settle tells the editor how a call it was told of ended, once.
+// settle reports once how an announced call ended.
 func (s *Session) settle(id, status, output string) {
 	s.state.Lock()
 	_, known := s.announced[id]
@@ -354,8 +331,7 @@ func (s *Session) settle(id, status, output string) {
 	s.client.update(toolUpdate{SessionUpdate: updateToolDone, toolCall: tc})
 }
 
-// settleRest ends the calls a run left open, such as one it failed in
-// the middle of: the editor would show them working for ever.
+// settleRest ends the calls a run left open.
 func (s *Session) settleRest() {
 	s.state.Lock()
 	open := slices.Collect(maps.Keys(s.announced))
@@ -373,13 +349,12 @@ const (
 	optionReject = "reject"
 )
 
-// Ask puts a tool call to the person in the editor. It is the session's
-// [permission.Asker]. Anything but a clear yes refuses the call.
+// Ask puts a tool call to the person.
 func (s *Session) Ask(ctx context.Context, req permission.Request) (permission.Decision, error) {
-	// A call nobody numbered still needs an id the editor can answer under.
+	// A call without an id gets a random one.
 	tc := s.describe.call(cmp.Or(req.CallID, "ask_"+rand.Text()), req.Tool, req.Args)
 	s.announce(tc)
-	// A diff from the arguments shows the change better than its text.
+	// The preview is added only without a diff.
 	if req.Preview != "" && len(tc.Content) == 0 {
 		tc.Content = append(tc.Content, toolContent{Type: "content", Content: textBlock("```diff\n" + req.Preview + "\n```")})
 	}
@@ -406,7 +381,7 @@ func (s *Session) Ask(ctx context.Context, req permission.Request) (permission.D
 			return permission.AllowAlways, nil
 		}
 	}
-	// A call that does not run reports no result: the editor is told here.
+	// A refused call is settled as failed here.
 	s.settle(tc.ToolCallID, statusFailed, "")
 	if err != nil {
 		return permission.Deny, fmt.Errorf("acp: asking the editor: %w", err)
@@ -414,8 +389,7 @@ func (s *Session) Ask(ctx context.Context, req permission.Request) (permission.D
 	return permission.Deny, nil
 }
 
-// Display shows text in the editor without involving the model. It
-// implements [command.Session]. Several lines keep their layout.
+// Display shows text in the editor, bypassing the model.
 func (s *Session) Display(text string) {
 	if strings.Contains(text, "\n") {
 		text = "```\n" + text + "\n```"
@@ -423,13 +397,10 @@ func (s *Session) Display(text string) {
 	s.client.update(chunkUpdate{SessionUpdate: updateMessage, Content: textBlock(text + "\n\n")})
 }
 
-// SubmitPrompt sends text to the agent as the person's message: a new
-// run, or a reply to a parked one. It implements [command.Session], for
-// use inside a prompt.
+// SubmitPrompt sends the agent text as the person's message.
 func (s *Session) SubmitPrompt(ctx context.Context, text string) error { return s.send(ctx, text, nil) }
 
-// send gives the person's text and images to the agent, through the
-// prompt hook.
+// send hands the agent text and images via OnPrompt.
 func (s *Session) send(ctx context.Context, text string, images []llm.Image) error {
 	if s.onPrompt != nil {
 		var err error
@@ -443,20 +414,17 @@ func (s *Session) send(ctx context.Context, text string, images []llm.Image) err
 // Clear forgets the conversation, stopping any run first.
 func (s *Session) Clear() {
 	s.conv.Clear()
-	// The list went with the conversation: the editor's plan goes too.
+	// The editor's plan is emptied too.
 	if s.planShown {
 		s.planShown = false
 		s.client.update(planUpdate{SessionUpdate: updatePlan, Entries: []PlanEntry{}})
 	}
 }
 
-// Quit ends the session for good: later prompts are refused. A host
-// calls it when the session cannot go on.
+// Quit ends the session; later prompts are refused.
 func (s *Session) Quit() { s.done = true }
 
-// Swap makes next the session's agent and keeps the conversation. A
-// command uses it after rebuilding the agent with different tools. The
-// caller closes the previous agent once Swap returns.
+// Swap makes next the session's agent, keeping the conversation.
 func (s *Session) Swap(next *kit.Agent, systemPrompt string) error {
 	if err := s.conv.Swap(next, systemPrompt); err != nil {
 		return fmt.Errorf("acp: %w", err)
@@ -464,8 +432,7 @@ func (s *Session) Swap(next *kit.Agent, systemPrompt string) error {
 	return nil
 }
 
-// SetCommands replaces the slash commands and tells the editor. Nil
-// means none.
+// SetCommands replaces the slash commands and tells the editor.
 func (s *Session) SetCommands(commands *command.Registry) {
 	s.commands = commands
 	if s.live {
@@ -473,8 +440,7 @@ func (s *Session) SetCommands(commands *command.Registry) {
 	}
 }
 
-// goLive is called once the editor knows the session's id: an update
-// sent before would name a session it has not heard of.
+// goLive marks the session live and announces its commands.
 func (s *Session) goLive() {
 	s.live = true
 	s.announceCommands()
@@ -497,8 +463,7 @@ func (s *Session) hasMode(id string) bool {
 	return slices.ContainsFunc(s.offered, func(m Mode) bool { return m.ID == id })
 }
 
-// switchMode applies a mode and records it, as one step among mode
-// changes; the caller holds modes. It reports whether id is a mode.
+// switchMode applies and records mode id; caller holds modes.
 func (s *Session) switchMode(id string) bool {
 	if !s.hasMode(id) {
 		return false
@@ -512,16 +477,14 @@ func (s *Session) switchMode(id string) bool {
 	return true
 }
 
-// SetMode switches the mode from the host's side, such as from a slash
-// command: it is applied through OnMode and the editor is told. An
-// unknown mode is ignored.
+// SetMode switches the mode from the host's side.
 func (s *Session) SetMode(id string) {
 	s.modes.Lock()
 	defer s.modes.Unlock()
 	if !s.switchMode(id) {
 		return
 	}
-	// Sent under the lock: the editor hears of changes in their order.
+	// The lock keeps the editor's mode updates in order.
 	s.client.update(modeUpdate{SessionUpdate: updateMode, CurrentModeID: id})
 	s.client.update(configUpdate{SessionUpdate: updateConfig, ConfigOptions: s.configOptions()})
 }
@@ -536,7 +499,7 @@ func (s *Session) chooseMode(id string) error {
 	return nil
 }
 
-// modeState is the modes as session/new reports them, or nil for none.
+// modeState returns the modes for session/new, or nil.
 func (s *Session) modeState() *modeState {
 	if len(s.offered) == 0 {
 		return nil
@@ -546,7 +509,7 @@ func (s *Session) modeState() *modeState {
 	return &modeState{CurrentModeID: s.mode, AvailableModes: s.offered}
 }
 
-// configOptions is the modes again, as the option editors now read.
+// configOptions is the modes as a config option.
 func (s *Session) configOptions() []configOption {
 	if len(s.offered) == 0 {
 		return nil
@@ -560,8 +523,7 @@ func (s *Session) configOptions() []configOption {
 	return []configOption{opt}
 }
 
-// Cancel stops the prompt in progress, if there is one. Its answer
-// says it was cancelled. Any goroutine may call it.
+// Cancel stops the prompt in progress, if any.
 func (s *Session) Cancel() {
 	s.state.Lock()
 	cancel := s.cancel
@@ -571,9 +533,7 @@ func (s *Session) Cancel() {
 	}
 }
 
-// Post hands fn to the session, which runs it while no prompt is: now,
-// or when the one in progress ends. A host uses it to rebuild the agent
-// when its tools change. Any goroutine may call it.
+// Post runs fn while the session has no prompt.
 func (s *Session) Post(fn func()) {
 	s.state.Lock()
 	s.deferred = append(s.deferred, fn)
@@ -586,8 +546,7 @@ func (s *Session) Post(fn func()) {
 	s.release()
 }
 
-// own takes the session, waiting for whoever holds it. It reports
-// false, the session not taken, when ctx ends during the wait.
+// own takes the session unless ctx ends while waiting.
 func (s *Session) own(ctx context.Context) bool {
 	stop := context.AfterFunc(ctx, func() {
 		s.state.Lock()
@@ -607,9 +566,7 @@ func (s *Session) own(ctx context.Context) bool {
 	return true
 }
 
-// release ends the caller's hold on the session once no posted work is
-// left: the check and the letting go are one step, so work posted
-// meanwhile is run here or by its poster, never left over.
+// release runs posted work, then ends the caller's hold.
 func (s *Session) release() {
 	for {
 		s.state.Lock()
@@ -630,8 +587,7 @@ func (s *Session) release() {
 	}
 }
 
-// Close ends the session: any run is stopped and the host's part
-// released. Closing twice is harmless.
+// Close ends the session and stops any run.
 func (s *Session) Close() {
 	s.Cancel()
 	s.own(context.Background()) // never refused: nothing ends this wait early
@@ -648,8 +604,7 @@ func (s *Session) Close() {
 	}
 }
 
-// promptImages decodes the images of a prompt. One that cannot be shown
-// to a model is an error: the person meant it to be seen.
+// promptImages decodes a prompt's images, failing on unshowable ones.
 func promptImages(blocks []ContentBlock) ([]llm.Image, error) {
 	var images []llm.Image
 	for _, b := range blocks {
@@ -665,8 +620,7 @@ func promptImages(blocks []ContentBlock) ([]llm.Image, error) {
 	return images, picture.Fits(images)
 }
 
-// promptText is the person's message as the agent reads it: the text,
-// and what the editor attached, each under its address.
+// promptText is the message text plus the editor's attachments.
 func promptText(blocks []ContentBlock) string {
 	var parts []string
 	for _, b := range blocks {

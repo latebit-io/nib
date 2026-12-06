@@ -1,8 +1,7 @@
 #!/bin/bash
 set -e
 
-# Formatting is checked, not rewritten: a hook that silently reformats
-# leaves the commit and the working tree out of sync.
+# Formatting is checked, not rewritten.
 echo "Checking formatting..."
 make fmt-check
 

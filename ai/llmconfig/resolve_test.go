@@ -647,7 +647,7 @@ func setupResolveTest(t *testing.T, globalJSON, projectJSON string, env map[stri
 	for _, key := range []string{"LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL", "LLM_EFFORT"} {
 		t.Setenv(key, "")
 	}
-	// Clear built-in profile env vars so auto-fallback doesn't trigger unexpectedly.
+	// Clear the built-in profiles' environment variables.
 	for _, p := range builtinProfiles {
 		if p.APIKeyEnv != "" {
 			t.Setenv(p.APIKeyEnv, "")

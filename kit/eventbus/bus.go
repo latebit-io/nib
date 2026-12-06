@@ -91,7 +91,7 @@ func (b *Bus) PublishContext(ctx context.Context, ev event.Event) error {
 	if len(full) == 0 {
 		return nil
 	}
-	// wait can only fail with ctx.Err(), so one flag suffices.
+	// deadline records that a wait failed.
 	var (
 		wg       sync.WaitGroup
 		deadline atomic.Bool

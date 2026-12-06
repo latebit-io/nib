@@ -99,7 +99,7 @@ func setUpMemory(ctx context.Context, pluginDir, helper, done, version string) e
 	}
 	bootstrap := filepath.Join(pluginDir, "scripts", "bootstrap.sh")
 	if _, err := os.Stat(bootstrap); err != nil {
-		return nil // a plugin laid out otherwise sets itself up
+		return nil // no bootstrap script: nothing to set up
 	}
 	fmt.Fprintln(os.Stderr, "nib: setting up memory; a first run downloads the demarkus programs")
 	ctx, cancel := context.WithTimeout(ctx, memorySetupTimeout)

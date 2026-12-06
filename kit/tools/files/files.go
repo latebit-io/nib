@@ -360,7 +360,7 @@ func (t *Tools) writeFile(ctx context.Context, name, content string) error {
 		err = t.root.Rename(tmp, p)
 	}
 	if err != nil {
-		_ = t.root.Remove(tmp) // best effort: the error above is reported instead
+		_ = t.root.Remove(tmp) // remove error dropped; the error above is returned
 		return err
 	}
 	return nil

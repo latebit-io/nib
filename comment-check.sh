@@ -1,7 +1,8 @@
 #!/bin/bash
-# Fails when a Go comment exceeds 10 words.
-set -e
+# Fails when a comment exceeds 10 words.
+status=0
 
+# Go files: directives and example output are not counted.
 git ls-files '*.go' ':!cmd/nib/memoryplugin' | xargs awk -v max=10 '
 function flush() {
 	if (words > max) { printf "%s:%d: comment has %d words, limit %d\n", FILENAME, start, words, max; bad++ }
@@ -37,5 +38,24 @@ FNR == 1 { flush(); raw = 0 }
 	if (!skip) { sub(/^\/\/[ \t]*/, "", text); words += split(text, parts, " ") }
 	if (!full) flush()
 }
-END { flush(); if (bad) { printf "%d comments over the limit\n", bad; exit 1 } }
-'
+END { flush(); if (bad) { printf "%d Go comments over the limit\n", bad; exit 1 } }
+' || status=1
+
+# Scripts and configs: whole-line comment blocks.
+git ls-files Makefile '*.sh' '*.yml' '*.yaml' '*.gitignore' '*go.mod' ':!cmd/nib/memoryplugin' | xargs awk -v max=10 '
+function flush() {
+	if (words > max) { printf "%s:%d: comment has %d words, limit %d\n", FILENAME, start, words, max; bad++ }
+	words = 0; start = 0
+}
+FNR == 1 { flush(); mark = (FILENAME ~ /go\.mod$/) ? "^[ \t]*//[ \t]*" : "^[ \t]*#[ \t]*" }
+$0 ~ mark && !/^#!/ {
+	text = $0; sub(mark, "", text)
+	if (start == 0) start = FNR
+	words += split(text, parts, " ")
+	next
+}
+{ flush() }
+END { flush(); if (bad) { printf "%d script comments over the limit\n", bad; exit 1 } }
+' || status=1
+
+exit $status

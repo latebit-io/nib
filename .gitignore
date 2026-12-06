@@ -1,6 +1,3 @@
-# If you prefer the allow list template instead of the deny list, see community template:
-# https://github.com/github/gitignore/blob/main/community/Golang/Go.AllowList.gitignore
-#
 # Binaries for programs and plugins
 *.exe
 *.exe~
@@ -17,8 +14,6 @@ coverage.*
 *.coverprofile
 profile.cov
 
-# Dependency directories (remove the comment below to include it)
-# vendor/
 
 # Go workspace file
 go.work
@@ -27,31 +22,21 @@ go.work.sum
 # env file
 .env
 
-# Build output — Makefile builds into <module>/bin/, never the package dir.
-# Bare-binary patterns catch `go build` runs that drop the binary in the
-# package directory (default output name = directory name).
+# Build output
 bin/
 cmd/nib/nib
 
 .mcp.json
-# The bundled memory plugin's own server list is part of it.
+# The bundled memory plugin's server list is tracked.
 !cmd/nib/memoryplugin/.mcp.json
 log.txt
-# Top-level .project/ holds a person's own settings, and what earlier
-# nib versions kept there. The .project/commands/ subdir is carved out: it
-# holds team-shared markdown slash-command templates and IS tracked.
-# New top-level subdirs default to ignored; add another `!` line if
-# you want them tracked.
+# A person's own settings; team commands are tracked.
 /.project/*
 !/.project/commands/
-# Left by earlier nib versions run from the source directory. Wholly
-# ignored, no commands surface there.
+# Left by earlier nib versions.
 cmd/nib/.project/
 .claude
 
-# Editor/IDE
-# .idea/
-# .vscode/
 
 # macOS
 .DS_Store

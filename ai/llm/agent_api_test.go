@@ -577,7 +577,7 @@ func TestCodexRequest_MaxOutputTokensSerialization(t *testing.T) {
 
 // jsonInt formats an int the way encoding/json serializes it.
 func jsonInt(v int) string {
-	b, _ := json.Marshal(v) // int never fails to marshal
+	b, _ := json.Marshal(v) // marshal error dropped
 	return string(b)
 }
 

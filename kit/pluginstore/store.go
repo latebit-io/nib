@@ -207,7 +207,7 @@ func (s *Store) promoteInstall(id, name, version, stagedDir string) error {
 	cleanupConv := true
 	defer func() {
 		if cleanupConv {
-			_ = os.RemoveAll(tmpConv) // best-effort rollback; the primary error is returned
+			_ = os.RemoveAll(tmpConv) // remove error dropped; the primary error is returned
 		}
 	}()
 	if err := s.convertInto(id, name, version, stagedDir, tmpConv); err != nil {

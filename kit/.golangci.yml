@@ -7,8 +7,7 @@ linters:
   settings:
     depguard:
       rules:
-        # Whole-module backstop: kit is the public library layer below
-        # cmd. Nothing downstream, ever.
+        # kit never imports cmd.
         kit-no-downstream:
           deny:
             - pkg: "github.com/latebit-io/nib/cmd"
@@ -16,8 +15,7 @@ linters:
             - pkg: "github.com/stretchr/testify"
               desc: "stdlib testing only — no testify"
 
-        # Foundation events are translated exactly once, in kit root's
-        # translator.go. Every sub-package speaks kit/event.
+        # Only kit's root imports the foundation's events.
         foundation-events-root-only:
           files:
             - "$all"
@@ -26,9 +24,7 @@ linters:
             - pkg: "github.com/latebit-io/nib/agent/event"
               desc: "only kit root translates foundation events; sub-packages consume kit/event"
 
-        # Pure ports and shared leaf primitives: consumers across modules
-        # import these directly, so they stay free of the agent loop and
-        # of provider/brand knowledge.
+        # Ports and leaf primitives import no loop or provider.
         ports-stay-pure:
           files:
             - "**/kit/event/*.go"
@@ -42,9 +38,7 @@ linters:
             - pkg: "github.com/latebit-io/nib/ai"
               desc: "port packages must not import providers or brand"
 
-        # The promised packages (STABILITY.md, covered in api-check.sh) may
-        # import only each other, or an unmarked change elsewhere breaks a
-        # consumer. eventbus and proc are used inside, never in signatures.
+        # The promised packages import only each other.
         stable-surface-closed:
           list-mode: strict
           files:
@@ -65,7 +59,7 @@ linters:
             - "github.com/latebit-io/nib/kit/eventbus$"
             - "github.com/latebit-io/nib/kit/proc$"
 
-        # Shared event fan-out is a pure leaf over the event vocabulary.
+        # eventbus imports only the event vocabulary.
         eventbus-isolation:
           list-mode: strict
           files:
@@ -74,8 +68,7 @@ linters:
             - $gostd
             - "github.com/latebit-io/nib/kit/event"
 
-        # The presence port knows the event vocabulary and nothing of the
-        # tools it reports to: a multiplexer's adapter lives outside kit.
+        # presence imports only the event vocabulary.
         presence-isolation:
           list-mode: strict
           files:
@@ -85,8 +78,7 @@ linters:
             - $gostd
             - "github.com/latebit-io/nib/kit/event$"
 
-        # Process execution is confined to the enumerated packages. A new
-        # package is denied until listed here (fail-closed).
+        # Process execution is confined to the listed packages.
         exec-allowlist:
           files:
             - "$all"
@@ -101,8 +93,7 @@ linters:
             - pkg: "os/exec"
               desc: "process execution only in proc, tools/bash, dyncontext, hookrun, mcp, pluginstore, lsp"
 
-        # Network access is confined to the MCP client's HTTP transport and
-        # sign-in, A2A, and the origin rules.
+        # Network access is confined to the listed packages.
         http-allowlist:
           files:
             - "$all"
@@ -116,7 +107,7 @@ linters:
             - pkg: "net/http"
               desc: "kit is offline except the MCP client's HTTP transport and A2A"
 
-        # The MCP SDK reaches the network: only kit/mcp may use it.
+        # Only kit/mcp may use the MCP SDK.
         mcp-sdk-confined:
           files:
             - "$all"
@@ -125,7 +116,7 @@ linters:
             - pkg: "github.com/modelcontextprotocol/go-sdk"
               desc: "the MCP SDK is wrapped by kit/mcp; use that"
 
-        # The A2A SDK reaches the network: only kit/a2a may use it.
+        # Only kit/a2a may use the A2A SDK.
         a2a-sdk-confined:
           files:
             - "$all"

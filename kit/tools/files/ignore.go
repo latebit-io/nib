@@ -79,7 +79,7 @@ func (t *Tools) readRules(name string) []rule {
 		r.anchored = strings.Contains(line, "/")
 		var err error
 		if r.pattern, err = segments(strings.TrimPrefix(line, "/")); err != nil || line == "" {
-			continue // git skips a pattern it cannot read; so does this
+			continue // an unreadable pattern is skipped
 		}
 		// "dir/**" matches what is inside dir, not dir.
 		if n := len(r.pattern); n > 1 && r.pattern[n-1] == "**" {

@@ -172,7 +172,7 @@ func testServer() *sdk.Server {
 var onePixel = func() []byte {
 	var b bytes.Buffer
 	if err := png.Encode(&b, image.NewGray(image.Rect(0, 0, 1, 1))); err != nil {
-		panic(err) // an in-memory encode does not fail
+		panic(err)
 	}
 	return b.Bytes()
 }()

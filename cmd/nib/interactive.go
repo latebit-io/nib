@@ -278,7 +278,7 @@ func (c *extensionCommand) Handle(ctx context.Context, sess command.Session, arg
 		}
 	}
 	if isOn() != want {
-		// Only a start can fail; its warning was printed above.
+		// A failed start leaves the extension off.
 		return fmt.Errorf("%s did not start, so it stays off", name)
 	}
 	s.switches = next

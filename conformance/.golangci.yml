@@ -7,9 +7,7 @@ linters:
   settings:
     depguard:
       rules:
-        # conformance holds nib up against the specifications' own
-        # documents. It checks the released modules from outside, as a
-        # consumer would, and is never built into one.
+        # conformance checks the released modules from outside.
         conformance-outside:
           deny:
             - pkg: "github.com/latebit-io/nib/cmd"

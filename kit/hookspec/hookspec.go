@@ -33,7 +33,7 @@ const (
 	Notification Event = "Notification"
 )
 
-// Notification types, as Claude Code names them.
+// Notification types, by their Claude Code names.
 const (
 	// PermissionPrompt is a tool call waiting for the person's approval.
 	PermissionPrompt = "permission_prompt"

@@ -14,7 +14,7 @@ import (
 // form holds a server's question and the answers given.
 type form struct {
 	req    elicit.Request
-	answer chan elicit.Result // room for one: the loop never waits on it
+	answer chan elicit.Result // room for one value
 	next   int                // the field being asked; len(Fields) means the review
 	values map[string]any     // answers by field name
 }

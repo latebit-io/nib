@@ -4,5 +4,41 @@ reviews:
   path_filters:
     - "!**/README.md"
     - "!STABILITY.md"
-    - "!Claude.md"
+    - "!AGENTS.md"
     - "!docs/**"
+  path_instructions:
+    - path: "**/*.go"
+      instructions: |
+        Question every timer: time.Sleep, time.After, time.NewTimer,
+        time.NewTicker, time.AfterFunc, context.WithTimeout or WithDeadline,
+        Set*Deadline, WaitDelay, polling loops and retry backoff. Ask what
+        event the code is waiting for and whether it can wait on that event
+        instead: a channel, a context's cancellation, a process exit, a
+        descriptor becoming ready. Accept a timer only where time itself is
+        the requirement and the pull request says why. Never propose a
+        timer, timeout or polling loop as the fix for a finding; when no
+        event exists, say so.
+  pre_merge_checks:
+    custom_checks:
+      - name: "Comments document, never justify"
+        mode: "error"
+        instructions: |
+          Check every comment added or changed in this pull request's source
+          files. Fail if any comment justifies the code: defends a design
+          choice, argues against an alternative, answers a review, cites
+          what another project does, or explains why the code is right.
+          Pass when every such comment documents functionality: what a
+          symbol, field or step does, its inputs, outputs and errors, and
+          the order, locking and concurrency a caller relies on. Rationale
+          belongs in the pull request, a commit message or a design record.
+          On a failure, list each comment by file and line, quoted.
+      - name: "Comments: at most 10 words"
+        mode: "error"
+        instructions: |
+          Check every comment added or changed in this pull request's source
+          files. A comment is one block of consecutive comment lines, or one
+          trailing comment. Count its words without the comment markers.
+          Fail if any comment has more than 10 words. Do not count compiler
+          and tool directives (//go:, //nolint, //line, cgo directives) or
+          "Code generated" headers. On a failure, list each comment by file
+          and line, quoted, with its word count.

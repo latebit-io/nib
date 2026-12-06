@@ -17,7 +17,7 @@ When the target is a file or function:
    error-handling shortcuts, surprising allocations, anything that would trip a
    reader who hasn't lived with the code.
 4. Map it to the surrounding architecture. Who calls in? Who does it call out to?
-   Where does it sit in the layering rules from CLAUDE.md / architecture docs?
+   Where does it sit in the layering rules from AGENTS.md / architecture docs?
 
 When the target is a concept or design choice:
 1. State the choice in one sentence.

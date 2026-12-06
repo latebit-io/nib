@@ -204,7 +204,7 @@ func TestModelRegistry_Refresh(t *testing.T) {
 }
 
 func TestModelRegistry_SnapshotFallback(t *testing.T) {
-	// No disk cache, unreachable server — must fall back to embedded snapshot.
+	// No disk cache and an unreachable server.
 	r := &ModelRegistry{
 		cacheDir: t.TempDir(),
 		ttl:      time.Hour,

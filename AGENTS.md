@@ -12,6 +12,7 @@ Instructions for any coding agent working in this repository.
 - **After each implementation, check for SOLID/hexagonal violations, verify no tui↔engine abstraction leaks, and ensure doc comments on all exported symbols.**
 - **If pre-existing issues are found, fix, always leave the code in better state for the next feature**
 - **After each implementation run tests and pre-commit.sh.**
+- **A commit message is one line:** a type prefix (`feat:`, `fix:`, `chore:`) and at most five words after it.
 
 ## demarkus-soul
 

@@ -19,9 +19,7 @@ import (
 	"github.com/latebit-io/nib/kit/elicit"
 )
 
-// mockMCPServer is a shell script that acts as a server of the
-// 2024-11-05 revision: it knows initialize, tools/list and tools/call,
-// and refuses everything else, server/discover included.
+// mockMCPServer is a shell-script server of the 2024-11-05 revision.
 const mockMCPServer = `#!/bin/sh
 while IFS= read -r line; do
   id=$(echo "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
@@ -61,7 +59,7 @@ func startMock(t *testing.T) *Client {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = client.Close() }) // test cleanup; the assertions are the test
+	t.Cleanup(func() { _ = client.Close() }) // close error dropped
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := client.Initialize(ctx); err != nil {
@@ -70,8 +68,7 @@ func startMock(t *testing.T) *Client {
 	return client
 }
 
-// TestClient_EarlierRevision: a server that refuses server/discover
-// gets the handshake of its own revision.
+// TestClient_EarlierRevision checks an earlier server gets its own handshake.
 func TestClient_EarlierRevision(t *testing.T) {
 	client := startMock(t)
 	if info := client.Server(); info.Protocol != "2024-11-05" || !info.Tools {
@@ -99,7 +96,7 @@ func TestClient_CancelledInitialize(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = client.Close() }() // test cleanup; the assertion is the test
+	defer func() { _ = client.Close() }() // close error dropped
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if err := client.Initialize(ctx); err == nil {
@@ -113,8 +110,7 @@ func TestClient_MissingCommand(t *testing.T) {
 	}
 }
 
-// TestClient_AfterCloseFailsFast: calls after Close return the
-// sentinel instead of hanging on a torn-down connection.
+// TestClient_AfterCloseFailsFast checks calls after Close return ErrClientClosed.
 func TestClient_AfterCloseFailsFast(t *testing.T) {
 	client := startMock(t)
 	if err := client.Close(); err != nil {
@@ -131,8 +127,7 @@ func TestClient_AfterCloseFailsFast(t *testing.T) {
 	}
 }
 
-// inMemory connects a Client to server through the SDK's in-process
-// transport, which speaks the newest revision.
+// inMemory connects a Client to server in process.
 func inMemory(t *testing.T, server *sdk.Server) *Client {
 	t.Helper()
 	serverSide, clientSide := sdk.NewInMemoryTransports()
@@ -142,16 +137,16 @@ func inMemory(t *testing.T, server *sdk.Server) *Client {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = ss.Close() }) // test cleanup
+	t.Cleanup(func() { _ = ss.Close() }) // close error dropped
 	client := &Client{transport: func() sdk.Transport { return clientSide }}
-	t.Cleanup(func() { _ = client.Close() }) // test cleanup
+	t.Cleanup(func() { _ = client.Close() }) // close error dropped
 	if err := client.Initialize(ctx); err != nil {
 		t.Fatalf("Initialize: %v", err)
 	}
 	return client
 }
 
-// testServer offers one of everything: a tool, a prompt, a resource.
+// testServer offers one tool, one prompt and one resource.
 func testServer() *sdk.Server {
 	server := sdk.NewServer(&sdk.Implementation{Name: "test", Version: "1"}, &sdk.ServerOptions{Instructions: "Use echo to echo."})
 	sdk.AddTool(server, &sdk.Tool{Name: "echo", Description: "Echoes"}, func(_ context.Context, _ *sdk.CallToolRequest, in struct {
@@ -182,8 +177,7 @@ var onePixel = func() []byte {
 	return b.Bytes()
 }()
 
-// TestClient_NewestRevision: through the newest revision, the client
-// reaches tools, prompts and resources.
+// TestClient_NewestRevision checks the newest revision reaches tools, prompts, resources.
 func TestClient_NewestRevision(t *testing.T) {
 	client := inMemory(t, testServer())
 	info := client.Server()
@@ -220,7 +214,7 @@ func TestClient_NewestRevision(t *testing.T) {
 	}
 }
 
-// askServer has a tool that asks the person for a name before it answers.
+// askServer has a tool that elicits a name first.
 func askServer() *sdk.Server {
 	server := sdk.NewServer(&sdk.Implementation{Name: "asker", Version: "1"}, nil)
 	server.AddTool(&sdk.Tool{Name: "hello", InputSchema: map[string]any{"type": "object"}},
@@ -240,9 +234,7 @@ func askServer() *sdk.Server {
 	return server
 }
 
-// TestClient_Elicitation: a question the server asks in the middle of a
-// call reaches the elicitor, and the answer reaches the server. With
-// nobody to ask, the question is dismissed.
+// TestClient_Elicitation checks mid-call questions are answered or dismissed.
 func TestClient_Elicitation(t *testing.T) {
 	client := inMemory(t, askServer())
 	ctx := context.Background()
@@ -262,7 +254,7 @@ func TestClient_Elicitation(t *testing.T) {
 	}
 }
 
-// TestClient_ListChanged: a tool added while connected is announced.
+// TestClient_ListChanged checks a tool added while connected is announced.
 func TestClient_ListChanged(t *testing.T) {
 	server := testServer()
 	client := inMemory(t, server)
@@ -294,7 +286,7 @@ func toolNames(tools []ToolInfo) string {
 	return strings.Join(names, ",")
 }
 
-// TestRequest_PageMode: a page to open must be a web address.
+// TestRequest_PageMode checks a page must be a web address.
 func TestRequest_PageMode(t *testing.T) {
 	r, err := request(&sdk.ElicitParams{Mode: elicit.Page, Message: "Connect your account", URL: "https://auth.example/start?x=1"})
 	if err != nil || r.URL != "https://auth.example/start?x=1" || r.Mode != elicit.Page {
@@ -307,8 +299,7 @@ func TestRequest_PageMode(t *testing.T) {
 	}
 }
 
-// exitOnDiscover is a server of an earlier revision that exits when it
-// sees a request it does not know, as some do.
+// exitOnDiscover is an earlier-revision server exiting on unknown requests.
 const exitOnDiscover = `#!/bin/sh
 while IFS= read -r line; do
   id=$(echo "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
@@ -323,8 +314,7 @@ while IFS= read -r line; do
 done
 `
 
-// TestClient_ServerExitsOnDiscover: such a server is started again
-// and gets the earlier handshake.
+// TestClient_ServerExitsOnDiscover checks the server restarts with the earlier handshake.
 func TestClient_ServerExitsOnDiscover(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "old.sh")
 	if err := os.WriteFile(path, []byte(exitOnDiscover), 0o755); err != nil {
@@ -334,7 +324,7 @@ func TestClient_ServerExitsOnDiscover(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = client.Close() }) // test cleanup
+	t.Cleanup(func() { _ = client.Close() }) // close error dropped
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := client.Initialize(ctx); err != nil {
@@ -345,8 +335,7 @@ func TestClient_ServerExitsOnDiscover(t *testing.T) {
 	}
 }
 
-// TestClient_ChangesBeforeWatch: a change announced before anyone
-// watches is passed on once someone does.
+// TestClient_ChangesBeforeWatch checks earlier changes reach a later watcher.
 func TestClient_ChangesBeforeWatch(t *testing.T) {
 	c := &Client{}
 	c.changed(ToolsChanged)
@@ -358,8 +347,7 @@ func TestClient_ChangesBeforeWatch(t *testing.T) {
 	}
 }
 
-// hangOnCall answers the handshake, then never answers a tool call; it
-// creates the file $NIB_TEST_RECEIVED when one arrives.
+// hangOnCall answers the handshake but never a tool call.
 const hangOnCall = `#!/bin/sh
 while IFS= read -r line; do
   id=$(echo "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
@@ -375,8 +363,7 @@ while IFS= read -r line; do
 done
 `
 
-// TestClient_CloseDoesNotWaitOnAStuckCall: a call the server never
-// answers cannot hold Close; the process is killed.
+// TestClient_CloseDoesNotWaitOnAStuckCall checks Close returns despite an unanswered call.
 func TestClient_CloseDoesNotWaitOnAStuckCall(t *testing.T) {
 	closeGrace = 200 * time.Millisecond
 	t.Cleanup(func() { closeGrace = 5 * time.Second })
@@ -412,7 +399,7 @@ func TestClient_CloseDoesNotWaitOnAStuckCall(t *testing.T) {
 	go func() { closed <- client.Close() }()
 	select {
 	case err := <-closed:
-		// The server was killed, so Close may report how it ended; only the wait matters.
+		// Close may report how the killed server ended.
 		t.Logf("Close: %v", err)
 	case <-time.After(5 * time.Second):
 		t.Fatal("Close waited on the stuck call")

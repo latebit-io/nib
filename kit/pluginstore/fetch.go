@@ -10,21 +10,12 @@ import (
 	"strings"
 )
 
-// Fetcher materializes a [Source] into dest (an empty directory the
-// caller owns) and returns the resolved version pin — a commit SHA for
-// git sources, empty for local ones. Implementations must not touch any
-// path outside dest.
-//
-// Splitting fetch behind an interface keeps the store's install/sync
-// orchestration testable without the network: tests inject a local
-// fetcher (or a fake) while production wires [DefaultFetcher].
+// Fetcher fetches a [Source] into dest, returning its pin.
 type Fetcher interface {
 	Fetch(ctx context.Context, src Source, dest string) (pin string, err error)
 }
 
-// DefaultFetcher dispatches by [Source.Type] to the built-in fetchers:
-// a copy of a local directory or of a Claude Code plugin, and git clone
-// (covering github shorthand). npm is not yet supported (M5).
+// DefaultFetcher fetches by [Source.Type] with the built-in fetchers.
 type DefaultFetcher struct{}
 
 // Fetch implements [Fetcher].
@@ -53,16 +44,7 @@ func (DefaultFetcher) Fetch(ctx context.Context, src Source, dest string) (strin
 	}
 }
 
-// gitFetch clones the source repository into dest at the requested ref
-// and returns the checked-out commit SHA. A subdir source clones the
-// whole repo (git has no first-class sparse single-dir clone that is
-// also portable) and the caller scopes to the subdir afterward.
-//
-// Ref handling: with no ref we shallow-clone the default branch (fast).
-// With a ref we do a full clone and `checkout`, because `--branch` only
-// accepts branch/tag names — a SHA-pinned ref fails there. Trading the
-// shallow optimization for a ref keeps pin-by-commit working, which the
-// re-sync ledger relies on.
+// gitFetch clones src into dest, returning the checked-out SHA.
 func gitFetch(ctx context.Context, src Source, dest string) (string, error) {
 	url, err := src.gitURL()
 	if err != nil {
@@ -89,9 +71,7 @@ func gitFetch(ctx context.Context, src Source, dest string) (string, error) {
 	return strings.TrimSpace(sha), nil
 }
 
-// runGit runs a git subcommand, optionally in dir, returning combined
-// output. Kept tiny and shell-free (no string interpolation into a
-// shell) so plugin-supplied refs cannot inject commands.
+// runGit runs git in dir, returning its combined output.
 func runGit(ctx context.Context, dir string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	if dir != "" {
@@ -101,10 +81,7 @@ func runGit(ctx context.Context, dir string, args ...string) (string, error) {
 	return string(out), err
 }
 
-// copyTree recursively copies the directory tree rooted at src into dst,
-// preserving file modes. dst is created if absent. Symlinks are copied
-// as regular files (their target content) to avoid escaping the store;
-// this is sufficient for plugin source trees, which are plain files.
+// copyTree copies src into dst, keeping modes; symlinks become files.
 func copyTree(src, dst string) error {
 	info, err := os.Stat(src)
 	if err != nil {
@@ -142,13 +119,13 @@ func copyFile(src, dst string, perm os.FileMode) error {
 	if err != nil {
 		return err
 	}
-	defer func() { _ = in.Close() }() // read-only handle; close error is not actionable
+	defer func() { _ = in.Close() }() // close error dropped
 	out, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, perm)
 	if err != nil {
 		return err
 	}
 	if _, err := io.Copy(out, in); err != nil {
-		_ = out.Close() // surface the copy error, not the close
+		_ = out.Close() // close error dropped
 		return err
 	}
 	return out.Close()

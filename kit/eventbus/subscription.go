@@ -8,26 +8,23 @@ import (
 	"github.com/latebit-io/nib/kit/event"
 )
 
-// DropPolicy names how publication reacts when a subscriber inbox is full.
+// DropPolicy says how publication reacts to a full inbox.
 type DropPolicy int
 
 const (
-	// DefaultPolicy resolves to [Drop] for streaming events and [Block] for
-	// control events.
+	// DefaultPolicy is [Drop] for streaming events, [Block] for control.
 	DefaultPolicy DropPolicy = iota
 
-	// Block waits until the inbox accepts the event or delivery is canceled.
+	// Block waits until the inbox accepts or delivery cancels.
 	Block
 
-	// Drop discards an event when the inbox cannot accept it immediately.
+	// Drop discards an event the inbox cannot accept immediately.
 	Drop
 )
 
 // SubscribeOptions configures one subscription's buffer and backpressure.
-// The zero value uses a buffer of 64, drops streaming events on a full inbox,
-// and blocks control-event publication until the inbox accepts.
 type SubscribeOptions struct {
-	// BufferSize is the inbox capacity. Values below one use the default.
+	// BufferSize is the inbox capacity.
 	BufferSize int
 
 	// OnStreamingFull controls delivery when a streaming event would block.
@@ -37,9 +34,7 @@ type SubscribeOptions struct {
 	OnControlFull DropPolicy
 }
 
-// Subscription is one subscriber's view of a [Bus]. Construct through
-// [Bus.Subscribe] and release with [Subscription.Close]. A Subscription must
-// not be copied after first use.
+// Subscription is one subscriber's view of a [Bus].
 type Subscription struct {
 	bus *Bus
 	// Policies resolved from SubscribeOptions at Subscribe; never DefaultPolicy.
@@ -55,8 +50,7 @@ type Subscription struct {
 	drops     atomic.Int64
 }
 
-// Events returns the inbox channel. It closes after the subscription or its
-// bus closes, once buffered events have drained.
+// Events returns the inbox channel.
 func (s *Subscription) Events() <-chan event.Event {
 	return s.inbox
 }
@@ -66,8 +60,7 @@ func (s *Subscription) Drops() int64 {
 	return s.drops.Load()
 }
 
-// Close unregisters the subscription, interrupts its blocked deliveries, and
-// closes its inbox after in-flight deliveries finish. Close is idempotent.
+// Close unregisters the subscription and closes its inbox.
 func (s *Subscription) Close() {
 	s.bus.unsubscribe(s)
 	s.signalDone()
@@ -82,9 +75,7 @@ func (s *Subscription) policy(streaming bool) DropPolicy {
 	return s.controlPolicy
 }
 
-// offer delivers ev if the inbox takes it now, or drops it under Drop,
-// and ends the delivery. False means a Block send must wait: [wait] then
-// owns the delivery.
+// offer delivers or drops ev now; false means wait.
 func (s *Subscription) offer(ev event.Event, streaming bool) bool {
 	select {
 	case s.inbox <- ev:
@@ -99,8 +90,7 @@ func (s *Subscription) offer(ev event.Event, streaming bool) bool {
 	return true
 }
 
-// wait delivers ev once the inbox has room, the subscription closes or
-// ctx ends, and ends the delivery. It fails only with ctx.Err().
+// wait delivers ev unless s closes or ctx ends.
 func (s *Subscription) wait(ctx context.Context, ev event.Event) error {
 	defer s.deliverWG.Done()
 	select {

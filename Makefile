@@ -9,7 +9,7 @@ MODULES := ai agent kit cmd/nib conformance
 # release.yml tags exactly these, in lockstep.
 RELEASED_MODULES := ai agent kit
 
-.PHONY: all build clean install uninstall test fmt fmt-check mod-tidy-check vet lint consumer-smoke api-check sync-memory-plugin run-nib
+.PHONY: all build clean install uninstall test fmt fmt-check comment-check mod-tidy-check vet lint consumer-smoke api-check sync-memory-plugin run-nib
 
 all: build
 
@@ -40,6 +40,10 @@ fmt-check:
 		if [ -n "$$files" ]; then printf 'unformatted files in %s:\n%s\n' "$$mod" "$$files"; failed=1; fi; \
 	done; \
 	if [ $$failed -ne 0 ]; then echo "Error: run 'make fmt'" >&2; exit 1; fi
+
+# Fail on a Go comment over 10 words.
+comment-check:
+	@bash comment-check.sh
 
 mod-tidy-check:
 	@set -e; for mod in $(MODULES); do echo "tidy $$mod"; (cd $$mod && go mod tidy -diff); done

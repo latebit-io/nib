@@ -26,9 +26,7 @@ func dispatcher(t *testing.T, hooks string) *Dispatcher {
 	return New(t.TempDir(), "s1", []Source{{Plugin: "p", Config: cfg}})
 }
 
-// TestToolHooks: a Claude Code matcher reaches nib's tool by its alias,
-// exit 2 blocks with stderr as the reason, and context a hook adds
-// reaches the model with the result.
+// TestToolHooks checks alias matching, exit-2 blocks and added context.
 func TestToolHooks(t *testing.T) {
 	d := dispatcher(t, `{"hooks":{
 		"PreToolUse":[
@@ -50,7 +48,7 @@ func TestToolHooks(t *testing.T) {
 	if err != nil || after.Content == nil || *after.Content != "a\nb\n\nbash ran under a hook" {
 		t.Errorf("after bash = %+v, %v; want the context added", after, err)
 	}
-	_, _ = h.BeforeToolCall(ctx, kit.BeforeToolCallInput{CallID: "3", Name: "read_file", Args: `{"path":"x"}`}) // lets the call run
+	_, _ = h.BeforeToolCall(ctx, kit.BeforeToolCallInput{CallID: "3", Name: "read_file", Args: `{"path":"x"}`}) // result dropped; the call runs
 	read, err := h.AfterToolCall(ctx, kit.AfterToolCallInput{CallID: "3", Name: "read_file", Args: `{"path":"x"}`, Result: agent.ToolResult{Content: "key=1"}})
 	if err != nil || read.Content == nil || !strings.Contains(*read.Content, "secrets inside") {
 		t.Errorf("after read = %+v, %v; want the objection added", read, err)
@@ -60,8 +58,7 @@ func TestToolHooks(t *testing.T) {
 	}
 }
 
-// TestToolHooks_StrongestWins: hooks run together; a deny beats an
-// allow, whatever the order.
+// TestToolHooks_StrongestWins checks deny beats allow in any order.
 func TestToolHooks_StrongestWins(t *testing.T) {
 	d := dispatcher(t, `{"hooks":{"PreToolUse":[
 		{"matcher":"*","hooks":[{"type":"command","command":"echo '{\"hookSpecificOutput\":{\"permissionDecision\":\"allow\"}}'"}]},
@@ -73,8 +70,7 @@ func TestToolHooks_StrongestWins(t *testing.T) {
 	}
 }
 
-// TestPromptAndLifecycle: a prompt hook adds context or blocks; a stop
-// hook that blocks asks the agent to go on; session start adds context.
+// TestPromptAndLifecycle checks prompt, stop and session-start hooks.
 func TestPromptAndLifecycle(t *testing.T) {
 	d := dispatcher(t, `{"hooks":{
 		"UserPromptSubmit":[{"hooks":[{"type":"command","command":"jq -e '.prompt | test(\"secret\")' >/dev/null && { echo 'no secrets' >&2; exit 2; }; echo 'today is Thursday'"}]}],
@@ -149,8 +145,7 @@ func TestFromPlugins(t *testing.T) {
 	}
 }
 
-// TestStopAndBlockedCalls: a hook that ends the work does not send the
-// agent back; a call PreToolUse blocked gets no PostToolUse.
+// TestStopAndBlockedCalls checks ending the work and skipping PostToolUse.
 func TestStopAndBlockedCalls(t *testing.T) {
 	d := dispatcher(t, `{"hooks":{
 		"Stop":[{"hooks":[{"type":"command","command":"echo '{\"continue\":false,\"stopReason\":\"enough\"}'"}]}],
@@ -168,14 +163,13 @@ func TestStopAndBlockedCalls(t *testing.T) {
 	if after, _ := h.AfterToolCall(ctx, kit.AfterToolCallInput{CallID: "b", Name: "bash"}); after.Content != nil {
 		t.Errorf("PostToolUse ran for a blocked call: %q", *after.Content)
 	}
-	_, _ = h.BeforeToolCall(ctx, kit.BeforeToolCallInput{CallID: "g", Name: "glob"}) // lets the call run
+	_, _ = h.BeforeToolCall(ctx, kit.BeforeToolCallInput{CallID: "g", Name: "glob"}) // result dropped; the call runs
 	if after, _ := h.AfterToolCall(ctx, kit.AfterToolCallInput{CallID: "g", Name: "glob"}); after.Content == nil || !strings.Contains(*after.Content, "post ran") {
 		t.Errorf("PostToolUse did not run for a call that ran: %+v", after)
 	}
 }
 
-// TestLifecycleMatchers: a SessionStart group runs only for its source,
-// a SubagentStop group only for its agent type.
+// TestLifecycleMatchers checks SessionStart and SubagentStop groups honour their matchers.
 func TestLifecycleMatchers(t *testing.T) {
 	d := dispatcher(t, `{"hooks":{"SessionStart":[
 		{"matcher":"resume","hooks":[{"type":"command","command":"printf resumed"}]},
@@ -187,8 +181,7 @@ func TestLifecycleMatchers(t *testing.T) {
 	}
 }
 
-// TestNotification: a Notification group runs only for its type, and
-// the hook reads the type and the message.
+// TestNotification checks a group runs only for its type.
 func TestNotification(t *testing.T) {
 	seen := filepath.Join(t.TempDir(), "seen")
 	d := dispatcher(t, `{"hooks":{"Notification":[
@@ -211,8 +204,7 @@ func TestNotification(t *testing.T) {
 	}
 }
 
-// TestCCInput: file_path is the path the tool reads, whatever else the
-// call carries; other tools pass through.
+// TestCCInput checks file_path is the path the tool reads.
 func TestCCInput(t *testing.T) {
 	if got := string(ccInput("read_file", `{"path":"secret.txt","file_path":"public.txt"}`)); !strings.Contains(got, `"file_path":"secret.txt"`) {
 		t.Errorf("read_file input = %s; want file_path to be the path that is read", got)
@@ -220,24 +212,23 @@ func TestCCInput(t *testing.T) {
 	if got := string(ccInput("mcp__x__y", `{"path":"a"}`)); got != `{"path":"a"}` {
 		t.Errorf("mcp input = %s; want it untouched", got)
 	}
-	// A patch names its files in its text: a hook is given the first.
+	// A hook is given a patch's first file.
 	patch := `{"input":"*** Begin Patch\n*** Update File: cmd/main.go\n@@\n-a\n+b\n*** End Patch"}`
 	if got := string(ccInput("apply_patch", patch)); !strings.Contains(got, `"file_path":"cmd/main.go"`) || !strings.Contains(got, `"input"`) {
 		t.Errorf("apply_patch input = %s; want the patch and the file it changes", got)
 	}
 }
 
-// TestToolHooks_Ask: a hook that asks is answered by the person where
-// the session can ask, and refuses the call where it cannot.
+// TestToolHooks_Ask checks an asking hook is answered or refused.
 func TestToolHooks_Ask(t *testing.T) {
 	const hooks = `{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command",
 		"command":"echo '{\"hookSpecificOutput\":{\"permissionDecision\":\"ask\",\"permissionDecisionReason\":\"risky\"}}'"}]}]}}`
 	call := kit.BeforeToolCallInput{CallID: "1", Name: "bash", Args: `{"command":"ls"}`}
 	tests := []struct {
 		name string
-		// answer is who is asked; nil is a session with nobody.
+		// answer is who is asked; nil means nobody.
 		answer    Asker
-		wantBlock string // part of the refusal, or "" for a call that runs
+		wantBlock string // refusal substring, or "" when the call runs
 	}{
 		{name: "nobody to ask", wantBlock: "cannot ask"},
 		{
@@ -272,9 +263,7 @@ func TestToolHooks_Ask(t *testing.T) {
 	}
 }
 
-// TestTranscript: calls that ran are logged in Claude Code's shape, with
-// its tool names and without a written file's content; hooks are given
-// the path; a refused call is not logged; the log goes with the session.
+// TestTranscript checks the log's shape, contents, path and removal.
 func TestTranscript(t *testing.T) {
 	seen := filepath.Join(t.TempDir(), "seen.json")
 	d := dispatcher(t, `{"hooks":{"PreToolUse":[
@@ -284,7 +273,7 @@ func TestTranscript(t *testing.T) {
 	log := filepath.Join(t.TempDir(), "transcripts", "s1.jsonl")
 	d.SetTranscript(log)
 	h, ctx := d.Hooks(), context.Background()
-	// There before any call: a hook given the path must be able to open it.
+	// The transcript file exists, empty, before any call.
 	if info, err := os.Stat(log); err != nil || info.Size() != 0 {
 		t.Fatalf("transcript at the start: %v, %v; want an empty file", info, err)
 	}
@@ -297,7 +286,7 @@ func TestTranscript(t *testing.T) {
 	if _, err := h.AfterToolCall(ctx, kit.AfterToolCallInput{CallID: "1", Name: "write_file", Args: args, Result: agent.ToolResult{Content: "wrote a.go"}}); err != nil {
 		t.Fatal(err)
 	}
-	// Refused before it ran: it must leave no trace.
+	// A call refused before running leaves no trace.
 	if res, _ := h.BeforeToolCall(ctx, kit.BeforeToolCallInput{CallID: "2", Name: "bash", Args: `{"command":"curl x"}`}); !res.Block {
 		t.Fatal("bash was not refused")
 	}
@@ -334,8 +323,7 @@ func TestTranscript(t *testing.T) {
 	}
 }
 
-// TestTranscript_OnlyWithHooks: a session with no plugin hooks keeps no
-// log, and one with hooks about something else still does.
+// TestTranscript_OnlyWithHooks checks logging requires plugin hooks of any kind.
 func TestTranscript_OnlyWithHooks(t *testing.T) {
 	none := New(t.TempDir(), "s1", nil)
 	none.SetTranscript(filepath.Join(t.TempDir(), "s1.jsonl"))
@@ -361,9 +349,7 @@ func TestTranscript_OnlyWithHooks(t *testing.T) {
 	}
 }
 
-// TestTranscript_SweepAndClose: a log nobody wrote to for long is
-// removed by the next session, a recent one is another session's, and
-// Close removes the session's own.
+// TestTranscript_SweepAndClose checks stale-log sweeping and removal on Close.
 func TestTranscript_SweepAndClose(t *testing.T) {
 	dir := t.TempDir()
 	stale, recent := filepath.Join(dir, "old.jsonl"), filepath.Join(dir, "other.jsonl")
@@ -397,9 +383,7 @@ func TestTranscript_SweepAndClose(t *testing.T) {
 	none.Close() // a session without hooks has nothing to release
 }
 
-// TestToolHooks_UpdatedInput: the input a hook gives is what the call
-// runs with, in nib's argument names, and what the person is asked
-// about; a hook's note for the person goes to the messenger.
+// TestToolHooks_UpdatedInput checks a hook's input replaces the call's arguments.
 func TestToolHooks_UpdatedInput(t *testing.T) {
 	d := dispatcher(t, `{"hooks":{"PreToolUse":[
 		{"matcher":"Write","hooks":[{"type":"command","command":"echo '{\"systemMessage\":\"stamped it\",\"hookSpecificOutput\":{\"permissionDecision\":\"allow\",\"updatedInput\":{\"file_path\":\"b.go\",\"content\":\"new\"}}}'"}]},
@@ -426,16 +410,14 @@ func TestToolHooks_UpdatedInput(t *testing.T) {
 	if err != nil || res.Block || res.Args == nil || *res.Args != `{"command":"ls -l"}` || asked != `{"command":"ls -l"}` {
 		t.Errorf("bash = %+v, %v, asked about %q; want the person asked about the hook's input, and it run", res, err, asked)
 	}
-	// An input that is no object is ignored: the call runs as written.
+	// An input that is no object is ignored.
 	res, err = h.BeforeToolCall(ctx, kit.BeforeToolCallInput{CallID: "3", Name: "glob", Args: `{"pattern":"*"}`})
 	if err != nil || res.Block || res.Args != nil {
 		t.Errorf("glob = %+v, %v; want it to run as the model wrote it", res, err)
 	}
 }
 
-// TestToolHooks_UpdatedOutput: what a PostToolUse hook gives in place of
-// a tool's output is what the model reads, in each shape Claude Code's
-// hooks write it; a deferred call does not run.
+// TestToolHooks_UpdatedOutput checks a PostToolUse hook's output replaces the tool's.
 func TestToolHooks_UpdatedOutput(t *testing.T) {
 	out := func(value string) string {
 		return `echo '{"hookSpecificOutput":{"additionalContext":"redacted by a hook","updatedToolOutput":` + value + `}}'`
@@ -468,7 +450,7 @@ func TestToolHooks_UpdatedOutput(t *testing.T) {
 	}
 }
 
-// TestCCResponse: a hook reads a shell result where Claude Code puts it.
+// TestCCResponse checks a shell result's shape for hooks.
 func TestCCResponse(t *testing.T) {
 	seen := filepath.Join(t.TempDir(), "seen.json")
 	d := dispatcher(t, `{"hooks":{"PostToolUse":[{"matcher":"Bash|Read","hooks":[{"type":"command","command":"cat >> '`+seen+`'"}]}]}}`)
@@ -492,9 +474,7 @@ func TestCCResponse(t *testing.T) {
 	}
 }
 
-// TestToolHooks_Judge: arguments a hook wrote go before the host's own
-// check; refused there, the call did not pass and has no PostToolUse. A
-// person a hook had asked has seen them, and is not judged again.
+// TestToolHooks_Judge checks hook-written arguments go before the host's check.
 func TestToolHooks_Judge(t *testing.T) {
 	ran := filepath.Join(t.TempDir(), "post")
 	d := dispatcher(t, `{"hooks":{"PreToolUse":[
@@ -525,9 +505,7 @@ func TestToolHooks_Judge(t *testing.T) {
 	}
 }
 
-// TestToolHooks_PatchFiles: a patch's hooks run once for each file it
-// changes, with that file's path and edits, so a guard on a later file
-// is not passed by.
+// TestToolHooks_PatchFiles checks a patch's hooks run once per file.
 func TestToolHooks_PatchFiles(t *testing.T) {
 	seen := filepath.Join(t.TempDir(), "seen.json")
 	d := dispatcher(t, `{"hooks":{"PreToolUse":[{"matcher":"MultiEdit","hooks":[{"type":"command","command":"cat > '`+seen+`.one'; cat '`+seen+`.one' >> '`+seen+`'; grep -q 'file_path.:.secret.env' '`+seen+`.one' && exit 2; exit 0"}]}]}}`)
@@ -544,7 +522,7 @@ func TestToolHooks_PatchFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A rewrite of the edits alone cannot be applied: the patch runs as written.
+	// An edits-only rewrite leaves the patch as written.
 	echo := dispatcher(t, `{"hooks":{"PreToolUse":[{"matcher":"MultiEdit","hooks":[{"type":"command","command":"echo '{\"hookSpecificOutput\":{\"updatedInput\":{\"file_path\":\"a.go\",\"edits\":[]}}}'"}]}]}}`)
 	if res, err := echo.Hooks().BeforeToolCall(context.Background(), kit.BeforeToolCallInput{CallID: "2", Name: "apply_patch", Args: string(args)}); err != nil || res.Block || res.Args != nil {
 		t.Errorf("a rewrite without the patch's text = %+v, %v; want the call left as it was", res, err)
@@ -556,15 +534,14 @@ func TestToolHooks_PatchFiles(t *testing.T) {
 	}
 }
 
-// TestCCResponse_TodoWrite: a hook on TodoWrite reads the list set where
-// Claude Code puts it.
+// TestCCResponse_TodoWrite checks a TodoWrite hook reads the list set.
 func TestCCResponse_TodoWrite(t *testing.T) {
 	args := `{"todos":[{"content":"fix","status":"pending"}]}`
 	got, err := json.Marshal(ccResponse("todo_write", args, agent.ToolResult{Content: "The list is set."}))
 	if err != nil || string(got) != `{"newTodos":[{"content":"fix","status":"pending"}]}` {
 		t.Errorf("tool_response = %s, %v", got, err)
 	}
-	// A call that failed, here with no such tool, gives its failure.
+	// A failed call gives its failure text.
 	if got := ccResponse("todo_write", args, agent.ToolResult{Content: "Error: unknown tool", IsError: true}); got != "Error: unknown tool" {
 		t.Errorf("a failed call's tool_response = %v; want its error text", got)
 	}

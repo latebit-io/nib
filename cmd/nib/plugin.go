@@ -103,8 +103,7 @@ func listPlugins(store *pluginstore.Store) error {
 	return nil
 }
 
-// listClaudePlugins shows the plugins Claude Code has installed here that
-// nib has not: each can be installed by the name shown.
+// listClaudePlugins shows Claude Code's installed plugins that nib lacks.
 func listClaudePlugins(have []pluginstore.InstalledPlugin) {
 	found, err := pluginstore.ClaudePlugins()
 	if err != nil {
@@ -122,14 +121,12 @@ func listClaudePlugins(have []pluginstore.InstalledPlugin) {
 	}
 }
 
-// installPlugin installs and enables a plugin; its skills load at once,
-// the rest once the person trusts it.
+// installPlugin installs and enables a plugin.
 func installPlugin(store *pluginstore.Store, arg string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	var p pluginstore.InstalledPlugin
-	// <plugin>@<marketplace> names an entry of a catalog added before; an
-	// @ elsewhere, as in a git URL, is part of a source.
+	// <plugin>@<marketplace> names an entry of an added catalog.
 	name, market, listed := strings.Cut(arg, "@")
 	if listed && slices.ContainsFunc(store.ListMarketplaces(), func(m pluginstore.MarketplaceRef) bool { return m.Name == market }) {
 		var err error
@@ -149,7 +146,7 @@ func installPlugin(store *pluginstore.Store, arg string) error {
 	if p.Renamed > 0 {
 		fmt.Printf("  written for Claude Code: %d mentions of Claude now say %s\n", p.Renamed, brand.Name)
 	}
-	// What the plugin brings that nib cannot use is said, not dropped.
+	// Parts of the plugin nib cannot use are reported.
 	report, err := store.ImportReport(p.ID)
 	if err != nil {
 		warn("plugin import report", err)
@@ -161,8 +158,7 @@ func installPlugin(store *pluginstore.Store, arg string) error {
 	return nil
 }
 
-// updatePlugin fetches a plugin again from its recorded source. Its
-// switches and its trust stay: the source is the one that earned it.
+// updatePlugin refetches a plugin, keeping its switches and trust.
 func updatePlugin(store *pluginstore.Store, id string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
@@ -170,7 +166,7 @@ func updatePlugin(store *pluginstore.Store, id string) error {
 	if err != nil {
 		return setupErr("update: %v", err)
 	}
-	p, _ := store.Get(id) // just updated, so it is there
+	p, _ := store.Get(id) // id is installed after Update
 	if !changed {
 		fmt.Printf("%s: already at %s.\n", id, p.Version)
 		return nil
@@ -179,8 +175,7 @@ func updatePlugin(store *pluginstore.Store, id string) error {
 	return nil
 }
 
-// runMarketplace is `nib plugin marketplace ...`: catalogs of plugins,
-// in Claude Code's marketplace format.
+// runMarketplace is `nib plugin marketplace ...`: manages plugin catalogs.
 func runMarketplace(store *pluginstore.Store, args []string) error {
 	switch {
 	case len(args) == 1 && args[0] == "list":

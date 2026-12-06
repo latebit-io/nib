@@ -110,7 +110,7 @@ func TestMatcher_PermitsArg(t *testing.T) {
 	t.Parallel()
 
 	t.Run("allowlist scopes the tool", func(t *testing.T) {
-		// `tools: Bash(git *)` — bash is admitted only for git commands.
+		// `Bash(git *)` admits bash for git commands only.
 		allow := mustParse(t, "Bash(git *)")
 		m := New(allow, nil)
 		cases := []struct {
@@ -129,9 +129,7 @@ func TestMatcher_PermitsArg(t *testing.T) {
 	})
 
 	t.Run("deny-only grant blocks only matching commands", func(t *testing.T) {
-		// `disallowedTools: Bash(rm *)` with no allow list — bash is
-		// unrestricted except for the denied pattern. Allows would wrongly
-		// deny everything here (empty allow list); PermitsArg does not.
+		// A deny-only `Bash(rm *)` blocks just that pattern.
 		deny := mustParse(t, "Bash(rm *)")
 		m := New(nil, deny)
 		if !m.PermitsArg("bash", "git status") {
@@ -147,8 +145,7 @@ func TestMatcher_PermitsArg(t *testing.T) {
 	})
 
 	t.Run("tool not named is permitted (deny-aware)", func(t *testing.T) {
-		// An allow list that names other tools imposes no arg restriction
-		// on bash, but a bash deny still blocks.
+		// An allow list naming other tools leaves bash unrestricted.
 		allow := mustParse(t, "Read")
 		deny := mustParse(t, "Bash(sudo *)")
 		m := New(allow, deny)
@@ -219,8 +216,7 @@ func TestGrantsAndDeniesTool(t *testing.T) {
 	}
 }
 
-// TestDenyAll: it refuses whichever method asks; a matcher with no rules
-// refuses through Allows only.
+// TestDenyAll checks DenyAll refuses through every method.
 func TestDenyAll(t *testing.T) {
 	t.Parallel()
 	m := DenyAll()
@@ -272,7 +268,7 @@ func TestAnyShell(t *testing.T) {
 	}
 }
 
-// mustParse parses a tools field, failing the test on an error.
+// mustParse parses a tools field or fails the test.
 func mustParse(t *testing.T, v any) []Rule {
 	t.Helper()
 	rules, err := ParseField(v)

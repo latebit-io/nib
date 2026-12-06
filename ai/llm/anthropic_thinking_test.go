@@ -11,7 +11,7 @@ func newAnthropicState() *anthropicStreamState {
 	return &anthropicStreamState{blocks: make(map[int]*anthropicBlockState)}
 }
 
-// feedStart and feedDelta pass one stream event, failing the test on an error.
+// feedStart and feedDelta feed one event, failing on error.
 func feedStart(t *testing.T, s *anthropicStreamState, data string) {
 	t.Helper()
 	if err := s.handleBlockStart(data); err != nil {
@@ -44,8 +44,7 @@ func mustJSON(t *testing.T, v any) []byte {
 func TestAnthropicStream_CapturesThinking(t *testing.T) {
 	s := newAnthropicState()
 
-	// A thinking block, then a tool_use block — reasoning must be captured
-	// alongside the tool call, in order.
+	// A thinking block, then a tool_use block.
 	feedStart(t, s, `{"index":0,"content_block":{"type":"thinking"}}`)
 	// Thinking streams apart from the answer, never as a token.
 	if ev := feedDelta(t, s, `{"index":0,"delta":{"type":"thinking_delta","thinking":"step one "}}`); ev.Token != "" || ev.Thinking != "step one " {
@@ -85,9 +84,7 @@ func TestAnthropicStream_CapturesRedactedThinking(t *testing.T) {
 }
 
 func TestAnthropicStream_ThinkingOverflowAborts(t *testing.T) {
-	// A thinking block whose text exceeds the cap must terminate the stream,
-	// not silently truncate — a capped text would mismatch the signature and
-	// 400 on the next replay turn.
+	// Thinking text over the cap terminates the stream.
 	s := newAnthropicState()
 	if err := s.handleBlockStart(`{"index":0,"content_block":{"type":"thinking"}}`); err != nil {
 		t.Fatal(err)
@@ -160,15 +157,14 @@ func TestConvertAssistantMessage_ReplaysReasoningFirst(t *testing.T) {
 		t.Errorf("reasoning must lead text/tool_use; got %q,%q", blocks[2].Type, blocks[3].Type)
 	}
 
-	// The wire form must place thinking before text so the API accepts it.
+	// The wire form places thinking before text.
 	data := mustJSON(t, am)
 	if strings.Index(string(data), `"thinking"`) > strings.Index(string(data), `"text"`) {
 		t.Errorf("thinking block must serialize before text; got %s", data)
 	}
 }
 
-// Adaptive thinking with the default display returns thinking blocks with
-// empty text; the replay must still carry "thinking":"" next to the signature.
+// TestConvertAssistantMessage_ReplaysEmptyThinkingText checks replay keeps "thinking":"" beside the signature.
 func TestConvertAssistantMessage_ReplaysEmptyThinkingText(t *testing.T) {
 	am := convertAssistantMessage(Message{
 		Role:      "assistant",
@@ -230,9 +226,7 @@ func TestAnthropicRequest_BudgetThinkingOnPre46Models(t *testing.T) {
 	}
 }
 
-// Current models reject budget_tokens with a 400; effort must go through
-// adaptive thinking and output_config.effort. The thinking is asked for as
-// a summary: current models stream it empty by default.
+// TestAnthropicRequest_AdaptiveThinkingOnCurrentModels checks effort is sent as adaptive, summarized thinking.
 func TestAnthropicRequest_AdaptiveThinkingOnCurrentModels(t *testing.T) {
 	a := NewAnthropicAPI("https://x", "claude-sonnet-5-5", AnthropicKeyAuth("k"), false, EffortHigh)
 	req := a.buildAnthropicRequest([]Message{{Role: "user", Content: "hi"}}, nil)
@@ -297,16 +291,14 @@ func TestAnthropicRequest_ThinkingDisabledByDefault(t *testing.T) {
 	if req.MaxTokens != anthropicDefaultMaxTokens {
 		t.Errorf("MaxTokens = %d, want unchanged default %d", req.MaxTokens, anthropicDefaultMaxTokens)
 	}
-	// The thinking field must be omitted entirely so existing runs are
-	// byte-identical.
+	// thinking and output_config are omitted entirely.
 	data := mustJSON(t, req)
 	if strings.Contains(string(data), "thinking") || strings.Contains(string(data), "output_config") {
 		t.Errorf("request JSON must omit thinking and output_config when effort is unset; got %s", data)
 	}
 }
 
-// TestAnthropicStream_ThinkingBlocksApart: the thinking of a later block,
-// as interleaved between tool calls, opens with a break.
+// TestAnthropicStream_ThinkingBlocksApart checks later blocks' thinking opens with a break.
 func TestAnthropicStream_ThinkingBlocksApart(t *testing.T) {
 	s := newAnthropicState()
 	feedStart(t, s, `{"index":0,"content_block":{"type":"thinking"}}`)

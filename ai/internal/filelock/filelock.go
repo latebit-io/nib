@@ -1,3 +1,2 @@
-// Package filelock provides an advisory cross-process lock on a sidecar
-// file, for read-modify-write cycles on files several processes share.
+// Package filelock provides advisory cross-process locks on sidecar files.
 package filelock

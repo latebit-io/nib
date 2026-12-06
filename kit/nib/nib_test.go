@@ -51,7 +51,7 @@ func write(t *testing.T, path, body string) {
 	}
 }
 
-// isolateHome keeps the person's home and config directory out of a test.
+// isolateHome hides the person's home and config directory.
 func isolateHome(t *testing.T) {
 	t.Helper()
 	home := t.TempDir()
@@ -75,9 +75,7 @@ func installPlugin(t *testing.T, src string) (*pluginstore.Store, pluginstore.In
 	return store, p
 }
 
-// project builds a repository with an AGENTS.md at the root and in a
-// subdirectory, one skill and an untrusted .mcp.json. It returns the
-// subdirectory, with the user-level skill directories isolated.
+// project builds a test repository, returning root and subdirectory.
 func project(t *testing.T) (root, sub string) {
 	t.Helper()
 	isolateHome(t)
@@ -102,9 +100,7 @@ func toolNames(ts kit.Toolset) []string {
 	return out
 }
 
-// TestAssemble_Blocks: started in a subdirectory, a session gets the
-// host's tools, the default extension, the repository's skills and its
-// instruction files, and a manifest that says what was refused.
+// TestAssemble_Blocks checks what a session assembles from a subdirectory.
 func TestAssemble_Blocks(t *testing.T) {
 	root, sub := project(t)
 	closed := 0
@@ -169,8 +165,7 @@ func TestAssemble_Blocks(t *testing.T) {
 	}
 }
 
-// TestAssemble_BadExtension: a name nobody registered stops the
-// session; an extension that fails to start is a warning.
+// TestAssemble_BadExtension checks unregistered names fail and failed starts warn.
 func TestAssemble_BadExtension(t *testing.T) {
 	_, sub := project(t)
 	registry, err := extension.NewRegistry(extension.Spec{Name: "flaky", Default: true,
@@ -206,9 +201,7 @@ func TestAssemble_NeedsDir(t *testing.T) {
 	}
 }
 
-// TestSwitch_KeepsTheOtherBlocks: switching an extension changes the
-// tools and the prompt, closes what was switched off, and leaves the
-// rest of the session as it was.
+// TestSwitch_KeepsTheOtherBlocks checks switching an extension leaves other blocks unchanged.
 func TestSwitch_KeepsTheOtherBlocks(t *testing.T) {
 	_, sub := project(t)
 	built, closed := 0, 0
@@ -270,22 +263,21 @@ func TestProjectRoot(t *testing.T) {
 	if got := ProjectRoot(leaf); got != leaf {
 		t.Errorf("without a repository: ProjectRoot = %q, want the directory itself %q", got, leaf)
 	}
-	// A worktree's .git is a file, so any entry of that name counts.
+	// A .git file, as in a worktree, counts too.
 	write(t, filepath.Join(root, ".git"), "gitdir: elsewhere")
 	if got := ProjectRoot(leaf); got != root {
 		t.Errorf("ProjectRoot = %q, want %q", got, root)
 	}
 }
 
-// TestAgent_BudgetEndsTheRun: once the session has used its token
-// budget, the next request is refused and the run ends with that error.
+// TestAgent_BudgetEndsTheRun checks a spent token budget ends the run.
 func TestAgent_BudgetEndsTheRun(t *testing.T) {
 	_, sub := project(t)
 	a, err := Assemble(context.Background(), Options{Dir: sub, Limits: Limits{TokenBudget: 50}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = a.Close() }() // nothing was started that can fail to stop
+	defer func() { _ = a.Close() }() // close error dropped
 	spend := &llm.Usage{PromptTokens: 40, CompletionTokens: 20}
 	provider := llmtest.NewScripted(llmtest.TextUsage(spend, "first"), llmtest.Text("never sent"))
 	ag, err := a.Agent(provider)
@@ -305,9 +297,7 @@ func TestAgent_BudgetEndsTheRun(t *testing.T) {
 	}
 }
 
-// TestAgent_Delegates: a project's agent definition becomes a tool; the
-// child runs on the session's model and budget, with the session's tools
-// but not the delegation tools, and its answer reaches the parent.
+// TestAgent_Delegates checks delegation to a project's agent definition.
 func TestAgent_Delegates(t *testing.T) {
 	root, sub := project(t)
 	t.Setenv(subagent.EnvGlobalDir, t.TempDir())
@@ -316,7 +306,7 @@ func TestAgent_Delegates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = a.Close() }() // nothing was started that can fail to stop
+	defer func() { _ = a.Close() }() // close error dropped
 	if !strings.Contains(kit.RenderPlugins(a.Plugins), "agent_helper") {
 		t.Errorf("manifest lacks the agent:\n%s", kit.RenderPlugins(a.Plugins))
 	}
@@ -357,9 +347,7 @@ func TestAgent_Delegates(t *testing.T) {
 	}
 }
 
-// TestAgent_SkillDirectivesGoThroughTheGate: a project skill's shell
-// directives are bash calls of the session's: the approve mode asks
-// about each, and the shell's own refusals apply in the autonomous mode.
+// TestAgent_SkillDirectivesGoThroughTheGate checks skill shell directives go through the gate.
 func TestAgent_SkillDirectivesGoThroughTheGate(t *testing.T) {
 	root, sub := project(t)
 	write(t, filepath.Join(root, ".agents", "skills", "probe", "SKILL.md"),
@@ -372,8 +360,8 @@ func TestAgent_SkillDirectivesGoThroughTheGate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = a.Close() }() // nothing was started that can fail to stop
-	// result runs the skill once and returns what the model got back.
+	defer func() { _ = a.Close() }() // close error dropped
+	// result runs the skill, returning what the model received.
 	result := func() string {
 		t.Helper()
 		provider := llmtest.NewScripted(llmtest.ToolCalls(llmtest.Call("s1", "skill_probe", `{}`)), llmtest.Text("done"))
@@ -411,7 +399,7 @@ func TestAgent_SkillDirectivesGoThroughTheGate(t *testing.T) {
 		t.Errorf("asked %q; want %q among them", asked, want)
 	}
 
-	// A subagent not granted the shell gets none for a skill's directives.
+	// A subagent without the shell runs no skill directives.
 	a.Permission.SetMode(permission.Autonomous)
 	t.Setenv(subagent.EnvGlobalDir, t.TempDir())
 	write(t, filepath.Join(root, ".project", "agents", "reader.md"), "---\nname: reader\ndescription: Reads.\ntools: skill_probe\n---\nYou read.\n")
@@ -419,7 +407,7 @@ func TestAgent_SkillDirectivesGoThroughTheGate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = b.Close() }() // nothing was started that can fail to stop
+	defer func() { _ = b.Close() }() // close error dropped
 	provider := llmtest.NewScripted(
 		llmtest.ToolCalls(llmtest.Call("p1", "agent_reader", `{"task":"probe"}`)),
 		llmtest.ToolCalls(llmtest.Call("c1", "skill_probe", `{}`)),
@@ -439,8 +427,7 @@ func TestAgent_SkillDirectivesGoThroughTheGate(t *testing.T) {
 	}
 }
 
-// TestAgent_WorktreeSubagent: an agent asking for a worktree changes
-// files there, not in the project, and the parent learns where they are.
+// TestAgent_WorktreeSubagent checks a worktree agent changes files only there.
 func TestAgent_WorktreeSubagent(t *testing.T) {
 	root, sub := project(t)
 	ctx := context.Background()
@@ -455,7 +442,7 @@ func TestAgent_WorktreeSubagent(t *testing.T) {
 	if res := proc.Run(ctx, proc.Request{Dir: root, Shell: "git init -q && git add -A && git -c user.name=test -c user.email=test@example.invalid commit -qm first"}); res.ExitCode != 0 || res.StartErr != nil {
 		t.Fatalf("git: %s %v", res.Output, res.StartErr)
 	}
-	// probe's hook records the root of the instance that saw each call.
+	// probe's hook records each call with its instance's root.
 	var seen []string
 	probe := extension.Spec{Name: "probe", Default: true, New: func(_ context.Context, env extension.Env) (extension.Extension, error) {
 		return extension.Extension{Toolset: kit.Toolset{Hooks: kit.Hooks{AfterToolCall: func(_ context.Context, c kit.AfterToolCallInput) (kit.AfterToolCallResult, error) {
@@ -471,7 +458,7 @@ func TestAgent_WorktreeSubagent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = a.Close() }() // nothing was started that can fail to stop
+	defer func() { _ = a.Close() }() // close error dropped
 	provider := llmtest.NewScripted(
 		llmtest.ToolCalls(llmtest.Call("p1", "agent_iso", `{"task":"make a file"}`)),
 		llmtest.ToolCalls(llmtest.Call("c1", "write_file", `{"path":"made.txt","content":"x\n"}`)),
@@ -506,11 +493,11 @@ func TestAgent_WorktreeSubagent(t *testing.T) {
 	if prompt := reqs[1].Messages[0].Content; !strings.Contains(prompt, "## Worktree") || !strings.Contains(prompt, "You work in the project at "+dir) {
 		t.Errorf("child prompt does not place it in the worktree:\n%s", prompt)
 	}
-	// The child's call went through the worktree's instance of the extension.
+	// The child's call went through the worktree's extension instance.
 	if !slices.Contains(seen, "write_file@"+dir) || !slices.Contains(seen, "agent_iso@"+root) {
 		t.Errorf("hooks saw %v; want the child's write in the worktree and the parent's call in the project", seen)
 	}
-	// The host's glob shadows the workspace's, in the worktree as in the session.
+	// The host's glob shadows the workspace's, in worktrees too.
 	for _, d := range reqs[1].Tools {
 		if d.Function.Name == "glob" && d.Function.Description != "A test tool." {
 			t.Errorf("the child's glob is %q; want the host's", d.Function.Description)
@@ -518,7 +505,7 @@ func TestAgent_WorktreeSubagent(t *testing.T) {
 	}
 }
 
-// TestAssemble_ToolNotes: the tools' own guidance reaches the prompt.
+// TestAssemble_ToolNotes checks the tools' own guidance reaches the prompt.
 func TestAssemble_ToolNotes(t *testing.T) {
 	_, sub := project(t)
 	registry, err := extension.NewRegistry(workspace.Spec())
@@ -529,14 +516,13 @@ func TestAssemble_ToolNotes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = a.Close() }() // nothing was started that can fail to stop
+	defer func() { _ = a.Close() }() // close error dropped
 	if !strings.Contains(a.SystemPrompt, "## Tool notes\n\n- `bash` is for build/test commands") || !strings.Contains(a.SystemPrompt, "use `search_project`") {
 		t.Errorf("prompt lacks the tool notes:\n%s", a.SystemPrompt)
 	}
 }
 
-// TestAssemble_Plugins: an installed plugin's skills load at once; its
-// hooks and agents only once it is trusted.
+// TestAssemble_Plugins checks what loads from trusted and untrusted plugins.
 func TestAssemble_Plugins(t *testing.T) {
 	_, sub := project(t)
 	t.Setenv(subagent.EnvGlobalDir, t.TempDir())
@@ -552,7 +538,7 @@ func TestAssemble_Plugins(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = a.Close() }) // nothing was started that can fail to stop
+		t.Cleanup(func() { _ = a.Close() }) // close error dropped
 		return a
 	}
 	blocked := func(a *Assembly) bool {
@@ -578,9 +564,7 @@ func TestAssemble_Plugins(t *testing.T) {
 	}
 }
 
-// TestAssemble_Commands: the project's, the person's own and an enabled
-// plugin's markdown commands load, each marked with where it came from;
-// a file that does not parse is a warning.
+// TestAssemble_Commands checks markdown commands load with their source marked.
 func TestAssemble_Commands(t *testing.T) {
 	root, sub := project(t)
 	global, err := userconfig.Path("commands")
@@ -599,7 +583,7 @@ func TestAssemble_Commands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = a.Close() }) // nothing was started that can fail to stop
+	t.Cleanup(func() { _ = a.Close() }) // close error dropped
 	kinds := map[string]command.SourceKind{}
 	for _, c := range a.Toolset.Commands {
 		kinds[c.Definition().Name] = c.Definition().Source.Kind
@@ -616,9 +600,7 @@ func TestAssemble_Commands(t *testing.T) {
 	}
 }
 
-// TestAssemble_OutputStyles: a plugin's output style is part of the
-// system prompt when chosen; one that asks to be forced is in use only
-// once its plugin is trusted, and then whatever is chosen.
+// TestAssemble_OutputStyles checks chosen and forced plugin output styles.
 func TestAssemble_OutputStyles(t *testing.T) {
 	isolateHome(t)
 	src := t.TempDir()
@@ -637,7 +619,7 @@ func TestAssemble_OutputStyles(t *testing.T) {
 		if err := a.SetOutputStyle(style); err != nil {
 			t.Log(err)
 		}
-		t.Cleanup(func() { _ = a.Close() }) // nothing was started that can fail to stop
+		t.Cleanup(func() { _ = a.Close() }) // close error dropped
 		return a
 	}
 	inUse := func(a *Assembly) string {
@@ -673,9 +655,7 @@ func TestAssemble_OutputStyles(t *testing.T) {
 	}
 }
 
-// TestSwitchPlugin_LanguageServers: an extension is built from the
-// plugins' language server lists, so a plugin switched off or on has the
-// running extensions built again; one that changes no list does not.
+// TestSwitchPlugin_LanguageServers checks extensions rebuild when language server lists change.
 func TestSwitchPlugin_LanguageServers(t *testing.T) {
 	isolateHome(t)
 	src := t.TempDir()
@@ -699,7 +679,7 @@ func TestSwitchPlugin_LanguageServers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = a.Close() }) // nothing was started that can fail to stop
+	t.Cleanup(func() { _ = a.Close() }) // close error dropped
 	if len(built) != 1 || len(built[0]) != 1 {
 		t.Fatalf("at the start the extension was built with %v; want once, with the plugin's list", built)
 	}

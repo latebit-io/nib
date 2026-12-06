@@ -24,7 +24,7 @@ func TestScripted_ServesTurnsInOrderThenHangsUp(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Stream: %v", err)
 		}
-		// The caller reuses its slice; what was recorded must not follow.
+		// The caller reuses its slice after the call.
 		transcript[0].Content = "overwritten"
 		transcript = append(transcript, llm.Message{Role: "assistant", Content: "reply"})
 		var text []string

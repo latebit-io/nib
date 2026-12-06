@@ -7,8 +7,7 @@ import (
 	"testing"
 )
 
-// TestLogin_Refuses: an unknown provider, or a device flow with nowhere
-// to show its code, fails before anything is requested.
+// TestLogin_Refuses checks refused logins fail before any request.
 func TestLogin_Refuses(t *testing.T) {
 	store, err := NewStore(filepath.Join(t.TempDir(), "auth.json"))
 	if err != nil {

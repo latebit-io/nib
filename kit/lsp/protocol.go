@@ -53,8 +53,7 @@ type publishParams struct {
 	Diagnostics []diagnostic `json:"diagnostics"`
 }
 
-// documentSymbol is the hierarchical answer to documentSymbol;
-// symbolInformation the flat one, which workspace/symbol gives too.
+// documentSymbol is the hierarchical answer to a documentSymbol request.
 type documentSymbol struct {
 	Name           string           `json:"name"`
 	Kind           int              `json:"kind"`
@@ -69,8 +68,7 @@ type symbolInformation struct {
 	ContainerName string   `json:"containerName,omitempty"`
 }
 
-// hoverContents is a hover's contents in any of the protocol's forms: a
-// string, a MarkupContent, a MarkedString or a list of them.
+// hoverContents is a hover's contents in any protocol form.
 type hoverContents string
 
 // UnmarshalJSON implements json.Unmarshaler.
@@ -122,7 +120,7 @@ func uriPath(uri string) string {
 	return u.Path
 }
 
-// encoding is how a server counts the characters of a line.
+// encoding is how a server counts a line's characters.
 type encoding string
 
 const (
@@ -142,8 +140,7 @@ func (e encoding) width(r rune) int {
 	return utf16.RuneLen(r)
 }
 
-// units is how many of the server's units the first column runes of
-// line take.
+// units converts line's rune column to server units.
 func (e encoding) units(line string, column int) int {
 	n := 0
 	for _, r := range line {
@@ -156,7 +153,7 @@ func (e encoding) units(line string, column int) int {
 	return n
 }
 
-// runes is how many runes of line the server's first units cover.
+// runes converts line's server units to a rune column.
 func (e encoding) runes(line string, units int) int {
 	n := 0
 	for _, r := range line {

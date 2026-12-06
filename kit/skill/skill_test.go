@@ -115,7 +115,7 @@ description: a real skill.
 ---
 do the thing
 `)
-	// A sibling dir with no SKILL.md (e.g. shared resources) is ignored.
+	// A sibling dir with no SKILL.md is ignored.
 	if err := os.MkdirAll(filepath.Join(root, "resources"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +134,7 @@ func TestLoad_RejectsOversizeFile(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// A header that would parse fine, followed by a body over the cap.
+	// A valid header, then a body over the cap.
 	body := strings.Repeat("x", maxSkillFileBytes+1)
 	content := "---\ndescription: huge.\n---\n" + body
 	if err := os.WriteFile(filepath.Join(dir, skillFile), []byte(content), 0o644); err != nil {
@@ -180,8 +180,7 @@ func TestNeedsShell(t *testing.T) {
 		{[]string{"Bash"}, true},
 		{[]string{"Read", "shell"}, true},
 		{[]string{"execute_command"}, true},
-		// False-positive guards: substring matching on "sh"/"run" would
-		// have wrongly flagged these.
+		// These contain "sh" or "run" yet need no shell.
 		{[]string{"publish"}, false},
 		{[]string{"push"}, false},
 		{[]string{"refresh"}, false},
@@ -197,9 +196,7 @@ func TestNeedsShell(t *testing.T) {
 	}
 }
 
-// isolateUser points both user-global skill directories at temp dirs,
-// so Discover never reads the developer's real ones. Returns the nib
-// global dir; the shared one is SharedGlobalDir().
+// isolateUser points both user-global skill directories at temp dirs.
 func isolateUser(t *testing.T) (globalDir string) {
 	t.Helper()
 	globalDir = t.TempDir()
@@ -210,18 +207,13 @@ func isolateUser(t *testing.T) (globalDir string) {
 	return globalDir
 }
 
-// newProject creates a temp project root with the user-global skill
-// directories isolated. Returns (projectRoot, globalDir); project
-// skills go under ProjectDir(projectRoot), global under globalDir.
+// newProject returns a temp project root and isolated globalDir.
 func newProject(t *testing.T) (projectRoot, globalDir string) {
 	t.Helper()
 	return t.TempDir(), isolateUser(t)
 }
 
-// TestDiscover_AdaptsPromptAndShellSkills: project (and global) shell
-// skills load like prompt-only ones — the hosting agent's bash gate,
-// not the loader, decides what shell they may run. Only plugin shell
-// skills carry a load-time trust gate (plugin_discovery_test.go).
+// TestDiscover_AdaptsPromptAndShellSkills checks shell skills load like prompt-only ones.
 func TestDiscover_AdaptsPromptAndShellSkills(t *testing.T) {
 	projectRoot, globalDir := newProject(t)
 	skillsDir := ProjectDir(projectRoot)
@@ -371,9 +363,7 @@ func TestSkillToolContract(t *testing.T) {
 	})
 }
 
-// TestDiscover_SharedDirs: the cross-client .agents/skills directories
-// load at both scopes, and nib's own directory wins a name clash within
-// a scope.
+// TestDiscover_SharedDirs checks .agents/skills loads, nib's directory winning clashes.
 func TestDiscover_SharedDirs(t *testing.T) {
 	projectRoot, globalDir := newProject(t)
 	sharedGlobal, ok := SharedGlobalDir()
@@ -403,8 +393,7 @@ func TestDiscover_SharedDirs(t *testing.T) {
 	}
 }
 
-// TestSharedProjectShadowsGlobal: project scope wins over user scope
-// whichever directory convention each side uses.
+// TestSharedProjectShadowsGlobal checks project scope wins across directory conventions.
 func TestSharedProjectShadowsGlobal(t *testing.T) {
 	projectRoot, globalDir := newProject(t)
 	writeSkill(t, SharedProjectDir(projectRoot), "review", "---\ndescription: project.\n---\nP")
@@ -430,8 +419,7 @@ func writeFile(t *testing.T, path, content string) {
 	}
 }
 
-// link creates a symlink at path naming target, or skips the test where
-// symlinks are unavailable.
+// link symlinks path to target, or skips the test.
 func link(t *testing.T, target, path string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -450,7 +438,7 @@ func loadedByName(res Result) map[string]Skill {
 	return got
 }
 
-// loadOne writes a minimal skill under root and returns it as loaded.
+// loadOne writes then loads a minimal skill under root.
 func loadOne(t *testing.T, root, name string) Skill {
 	t.Helper()
 	writeSkill(t, root, name, "---\ndescription: d.\n---\nbody")
@@ -525,8 +513,7 @@ func TestResourceNote_CapsListing(t *testing.T) {
 	}
 }
 
-// TestBundled_BoundsEntries: a directory larger than the entry budget is
-// read only up to it, and the listing is reported as cut short.
+// TestBundled_BoundsEntries checks an over-budget directory is reported cut short.
 func TestBundled_BoundsEntries(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -554,8 +541,7 @@ func TestBundled_BoundsEntries(t *testing.T) {
 	}
 }
 
-// TestBundled_ExactBudget: a tree that fits the budget exactly is not
-// reported as cut short.
+// TestBundled_ExactBudget checks an exactly-fitting tree is not reported cut.
 func TestBundled_ExactBudget(t *testing.T) {
 	dir := t.TempDir()
 	for i := range maxListedResources {
@@ -567,9 +553,7 @@ func TestBundled_ExactBudget(t *testing.T) {
 	}
 }
 
-// TestResourceNote_UnreadableSubtree: a listing that failed part-way
-// still names the directory and says it is incomplete, even with no
-// file collected.
+// TestResourceNote_UnreadableSubtree checks a failed listing is marked incomplete.
 func TestResourceNote_UnreadableSubtree(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root reads any directory")
@@ -624,8 +608,7 @@ func TestReadResource_Cap(t *testing.T) {
 	}
 }
 
-// TestFileReaders: the skill's own tool and the standalone reader both
-// return a bundled file and report an escaping path as a tool error.
+// TestFileReaders checks both tools read files and refuse escapes.
 func TestFileReaders(t *testing.T) {
 	s := bundle(t, t.TempDir(), "pdf")
 	own, reader := adaptTool(s), ResourceTool(s)
@@ -652,8 +635,7 @@ func TestFileReaders(t *testing.T) {
 	}
 }
 
-// TestDiscover_LinkedSkills: a symlinked skill directory loads under the
-// link's name at project and user scope, and lists its target's files.
+// TestDiscover_LinkedSkills checks symlinked skills load under the link's name.
 func TestDiscover_LinkedSkills(t *testing.T) {
 	projectRoot, globalDir := newProject(t)
 	inRepo := filepath.Join(projectRoot, "vendor-skills")
@@ -676,8 +658,7 @@ func TestDiscover_LinkedSkills(t *testing.T) {
 	}
 }
 
-// TestDiscover_ProjectLinkOutsideRefused: a project skill link that
-// names a directory outside the project is refused and surfaced.
+// TestDiscover_ProjectLinkOutsideRefused checks links leaving the project are refused.
 func TestDiscover_ProjectLinkOutsideRefused(t *testing.T) {
 	projectRoot, _ := newProject(t)
 	outside := t.TempDir()

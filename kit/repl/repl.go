@@ -1,6 +1,4 @@
-// Package repl drives an agent from a line-based terminal: a prompt,
-// streamed output, a way to stop a run, replies while it works, and
-// slash commands. It is a session without a TUI.
+// Package repl drives an agent from a line-based terminal.
 package repl
 
 import (
@@ -21,39 +19,33 @@ import (
 	"github.com/latebit-io/nib/kit/tools/todo"
 )
 
-// maxArgPreview is how much of a tool call's arguments one line shows.
+// maxArgPreview caps the tool-call arguments shown on one line.
 const maxArgPreview = 100
 
 // Options configures a [REPL]. Agent, In and Out are required.
 type Options struct {
 	// Agent is the agent the session talks to.
 	Agent *kit.Agent
-	// SystemPrompt is the agent's system prompt. It is needed again
-	// when a conversation continues in a new run.
+	// SystemPrompt is the agent's system prompt.
 	SystemPrompt string
-	// In is where lines are read from. Its end ends the session.
+	// In is where lines are read from.
 	In io.Reader
 	// Out is where everything is printed.
 	Out io.Writer
-	// Commands handles lines that start with a slash. Nil means none.
+	// Commands handles lines that start with a slash.
 	Commands *command.Registry
-	// Interrupt delivers Ctrl-C: it stops the active run, or ends the
-	// session when no run is active. Nil means no interrupts.
+	// Interrupt delivers Ctrl-C to the session.
 	Interrupt <-chan os.Signal
-	// OnPrompt sees each prompt before the agent does and returns what
-	// to send instead, or an error to refuse it. Nil sends it as typed.
+	// OnPrompt sees each prompt and returns what to send.
 	OnPrompt func(ctx context.Context, text string) (string, error)
-	// OnStop is called when the agent has finished answering, with its
-	// answer; a non-empty return is sent to it as the next message.
-	// active says the agent is answering such a message. Nil means none.
+	// OnStop receives the agent's finished answer.
 	OnStop func(ctx context.Context, answer string, active bool) string
 }
 
 // prompt is printed when the session wants a line.
 const prompt = "> "
 
-// REPL is one interactive session. It is driven by [REPL.Run] on one
-// goroutine; commands call its methods from inside that loop.
+// REPL is one interactive session.
 type REPL struct {
 	in        io.Reader
 	out       io.Writer
@@ -68,7 +60,7 @@ type REPL struct {
 	deferred  []func()         // posted work waiting for the run to end
 
 	conv    *conversation.Conversation // the agent and what was said so far
-	pending string                     // a line typed during a run that the agent did not take
+	pending string                     // a typed line the running agent did not take
 	asking  interaction                // the question the person is answering
 	ended   bool                       // the input is at its end: nobody can answer
 	midLine bool                       // output so far does not end with a newline
@@ -94,22 +86,19 @@ func New(opts Options) (*REPL, error) {
 	return r, nil
 }
 
-// Run reads lines and prints the agent's output until the input ends,
-// the person quits, or ctx is cancelled. A run still active at the end
-// of input is allowed to finish. The caller closes the agent afterwards.
+// Run reads lines and prints the agent's output.
 func (r *REPL) Run(ctx context.Context) error {
 	defer close(r.stopped)
 	defer r.detach()
-	// Cancelled on return, so the reader does not wait on a line nobody
-	// takes. It can still sit in Read until In is closed.
+	// The reader's context is cancelled on return.
 	readCtx, stopReading := context.WithCancel(ctx)
 	defer stopReading()
 	lines := make(chan string)
 	go readLines(readCtx, r.in, lines)
 	r.prompt()
-	// After the end of input, only a run in progress keeps the loop alive.
+	// Past end of input, the loop runs while busy.
 	for !r.quit && (lines != nil || r.Busy()) {
-		// One question at a time: the next waits until this one is answered.
+		// The next question waits until this one is answered.
 		asks := r.asks
 		if r.asking != nil {
 			asks = nil
@@ -162,12 +151,12 @@ func readLines(ctx context.Context, in io.Reader, out chan<- string) {
 			return
 		}
 	}
-	// A read error ends the session the same way the end of input does.
+	// A read error also closes out, ending the session.
 }
 
 // line handles one line the person typed.
 func (r *REPL) line(ctx context.Context, line string) {
-	// During a run the output stream is the agent's; otherwise ask again.
+	// Prompts again on return unless a run is active.
 	defer r.promptUnlessRunning()
 	r.midLine = false // the person's Enter ended the line
 	line = strings.TrimSpace(line)
@@ -204,9 +193,7 @@ func (r *REPL) line(ctx context.Context, line string) {
 // [command.Session].
 func (r *REPL) Display(text string) { r.println(text) }
 
-// SubmitPrompt sends text to the agent as the person's message: a new
-// run, a reply to a parked one, or a follow-up queued behind the work
-// in progress. It implements [command.Session].
+// SubmitPrompt sends the agent text as the person's message.
 func (r *REPL) SubmitPrompt(ctx context.Context, text string) error {
 	if r.onPrompt != nil {
 		var err error
@@ -217,13 +204,12 @@ func (r *REPL) SubmitPrompt(ctx context.Context, text string) error {
 	return r.send(ctx, text)
 }
 
-// send gives text to the agent as SubmitPrompt does, without OnPrompt.
+// send is SubmitPrompt without OnPrompt.
 func (r *REPL) send(ctx context.Context, text string) error {
 	if !r.Busy() {
 		return r.conv.Send(ctx, text)
 	}
-	// A refusal means the agent's queue is full or the run just
-	// ended. Either way the line is kept and sent when it can be.
+	// A refused line is kept and sent later.
 	if !r.conv.Reply(ctx, text) {
 		if r.pending != "" {
 			return errors.New("one message is already waiting; press Ctrl-C to stop the run")
@@ -234,8 +220,7 @@ func (r *REPL) send(ctx context.Context, text string) error {
 	return nil
 }
 
-// flush sends a held line now that the run has parked or ended. A
-// parked run that still does not take it keeps it for the next chance.
+// flush sends the held line, keeping it if refused.
 func (r *REPL) flush(ctx context.Context) {
 	text := r.pending
 	if text == "" {
@@ -257,12 +242,11 @@ func (r *REPL) flush(ctx context.Context) {
 // planMarks show where each step of the to-do list stands.
 var planMarks = map[todo.Status]string{todo.Pending: "[ ]", todo.InProgress: "[>]", todo.Completed: "[x]"}
 
-// printPlan prints the to-do list a call set, a step a line, from the
-// arguments it ran with.
+// printPlan prints args' to-do list, one step a line.
 func (r *REPL) printPlan(args string) {
 	items, err := todo.Parse(args)
 	if err != nil {
-		return // the tool refused it too, and said why to the model
+		return // the tool refused it too, telling the model why
 	}
 	if len(items) == 0 {
 		r.println("  (the to-do list is cleared)")
@@ -272,16 +256,14 @@ func (r *REPL) printPlan(args string) {
 	}
 }
 
-// event prints one event from the agent, once the conversation has
-// followed the run through it.
+// event has the conversation observe ev, then prints it.
 func (r *REPL) event(ctx context.Context, ev event.Event) {
 	r.conv.Observe(ev)
 	switch e := ev.(type) {
 	case event.AgentToken:
 		r.print(e.Text)
 	case event.AgentToolCall:
-		// A to-do list is shown whole once it is set, not as a call; one the
-		// tool will refuse is shown as the call it is.
+		// A to-do call that parses is not shown here.
 		if _, err := todo.Parse(e.Args); e.Name == todo.Name && err == nil {
 			return
 		}
@@ -303,7 +285,7 @@ func (r *REPL) event(ctx context.Context, ev event.Event) {
 		r.promptUnlessRunning()
 	case event.AgentDone:
 		r.finished(e)
-		// A stopped run takes its queued line with it: the person hit Ctrl-C.
+		// A stopped run drops its queued line.
 		if errors.Is(e.Err, kit.ErrAborted) {
 			r.pending = ""
 		}
@@ -316,8 +298,7 @@ func (r *REPL) event(ctx context.Context, ev event.Event) {
 	}
 }
 
-// stopHook asks OnStop, once the agent has finished answering and
-// nothing else set it going, whether to send it back to work.
+// stopHook asks OnStop whether the agent should continue working.
 func (r *REPL) stopHook(ctx context.Context, answer string) {
 	sent, err := r.conv.Continue(ctx, r.onStop, answer)
 	if sent != "" {
@@ -328,9 +309,7 @@ func (r *REPL) stopHook(ctx context.Context, answer string) {
 	}
 }
 
-// Post hands fn to the session's loop, which runs it while the agent is
-// not working, so a rebuilt agent never cuts a step short. Any goroutine
-// may call it; after the session ends it does nothing.
+// Post hands fn to the session's loop.
 func (r *REPL) Post(fn func()) {
 	select {
 	case r.posted <- fn:
@@ -338,8 +317,7 @@ func (r *REPL) Post(fn func()) {
 	}
 }
 
-// runDeferred runs posted work unless the agent is working, and
-// reports whether it ran any.
+// runDeferred runs posted work when idle, reporting whether any ran.
 func (r *REPL) runDeferred() bool {
 	if r.Busy() || len(r.deferred) == 0 {
 		return false
@@ -354,7 +332,7 @@ func (r *REPL) runDeferred() bool {
 
 // finished says how a run ended, when that needs saying.
 func (r *REPL) finished(done event.AgentDone) {
-	r.asking = nil // the run is over, and with it the wait for an answer
+	r.asking = nil // the wait for an answer ends with the run
 	switch {
 	case errors.Is(done.Err, kit.ErrAborted):
 		r.println("(stopped)")
@@ -363,7 +341,7 @@ func (r *REPL) finished(done event.AgentDone) {
 	}
 }
 
-// stopRun cancels an active or parked run and waits for it to end.
+// stopRun cancels an active or parked run and waits.
 func (r *REPL) stopRun() {
 	if done, ran := r.conv.Stop(); ran {
 		r.finished(done)
@@ -376,9 +354,7 @@ func (r *REPL) detach() {
 	r.conv.Close()
 }
 
-// Swap makes next the session's agent and keeps the conversation. A
-// command uses it after rebuilding the agent with different tools. The
-// caller closes the previous agent once Swap returns.
+// Swap makes next the session's agent, keeping the conversation.
 func (r *REPL) Swap(next *kit.Agent, systemPrompt string) error {
 	r.stopRun()
 	if err := r.conv.Swap(next, systemPrompt); err != nil {
@@ -387,8 +363,7 @@ func (r *REPL) Swap(next *kit.Agent, systemPrompt string) error {
 	return nil
 }
 
-// SetCommands replaces the slash commands, for a host whose commands
-// change during the session. Nil means none.
+// SetCommands replaces the slash commands.
 func (r *REPL) SetCommands(commands *command.Registry) { r.commands = commands }
 
 // Clear forgets the conversation, stopping any run first.
@@ -421,8 +396,7 @@ func (r *REPL) println(text string) {
 	r.midLine = false
 }
 
-// prompt asks for the next line. The cursor stays after it, so output
-// before the person types starts on a new line.
+// prompt asks for the next line; the cursor stays after.
 func (r *REPL) prompt() {
 	if r.midLine {
 		r.write("\n")
@@ -438,8 +412,7 @@ func (r *REPL) promptUnlessRunning() {
 	}
 }
 
-// write sends text to Out. A terminal that went away cannot be told
-// about it, so the error is dropped; the session ends at end of input.
+// write sends text to Out, dropping any error.
 func (r *REPL) write(text string) {
 	_, _ = io.WriteString(r.out, text)
 }

@@ -1,6 +1,4 @@
-// Package nib assembles the base agent: the default set of kit blocks
-// (skills, AGENTS.md, MCP, plugins, extensions) behind explicit options.
-// [kit.New] stays the minimal constructor underneath.
+// Package nib assembles the base agent from kit blocks.
 package nib
 
 import (
@@ -38,60 +36,47 @@ import (
 	"github.com/latebit-io/nib/kit/truncation"
 )
 
-// Options selects what a session is assembled from. Only Dir is
-// required; every other zero value leaves that part out or at its default.
+// Options selects what a session is assembled from.
 type Options struct {
-	// Dir is the session's working directory. Its repository root is
-	// the project root that skills, AGENTS.md and .mcp.json load from.
+	// Dir is the session's working directory.
 	Dir string
 	// SystemPrompt is the host's own prompt. Blocks append to it.
 	SystemPrompt string
-	// Toolset is what the host wires in itself. Its tools come first.
+	// Toolset is what the host wires in itself.
 	Toolset kit.Toolset
-	// MCP says where server definitions come from. An empty ProjectDir
-	// means the project root; its servers still need the person's approval.
+	// MCP says where server definitions come from.
 	MCP mcp.DiscoverOptions
-	// MCPTokens are the person's sign-ins to HTTP servers. Nil means a
-	// server that asks for one does not start.
+	// MCPTokens are the person's sign-ins to HTTP servers.
 	MCPTokens *mcp.TokenStore
-	// A2A is the person's list of remote agents, from [a2a.LoadConfig].
-	// Each one reached becomes a tool.
+	// A2A lists the person's remote agents, from [a2a.LoadConfig].
 	A2A a2a.Config
-	// Plugins are the installed plugins. Their skills load; a trusted
-	// plugin's MCP servers, hooks and agents too. Nil means none.
+	// Plugins is the store of installed plugins.
 	Plugins *pluginstore.Store
 	// SessionID names the session to hooks.
 	SessionID string
-	// Transcript keeps a log of the session's tool calls for the hooks
-	// ([pluginhooks.Dispatcher.SetTranscript]), in a file named by
-	// SessionID. Leave it off where one assembly serves unrelated runs.
+	// Transcript logs the session's tool calls for the hooks.
 	Transcript bool
-	// ProviderFor builds a provider for a subagent that names its own
-	// model or effort. Nil means such a subagent cannot start.
+	// ProviderFor builds the provider for a subagent's model and effort.
 	ProviderFor func(model, effort string) (llm.Provider, error)
 	// Extensions are the compiled extensions the binary offers.
 	Extensions *extension.Registry
 	// Switches turns extensions on and off for this session.
 	Switches extension.Switches
-	// Limits tunes the run machinery. The zero value is the default.
+	// Limits tunes the run machinery.
 	Limits Limits
-	// Editor, when set, has the project's files open: the extensions'
-	// file tools read and write text through it.
+	// Editor, when set, has the project's files open.
 	Editor editor.Files
 }
 
-// Limits switches parts of the run machinery off and sets the budget.
+// Limits switches run machinery off and sets the budget.
 type Limits struct {
-	// NoTrimming sends tool output whole in every request: no cutting
-	// of results already seen, no reduction of older ones.
+	// NoTrimming sends tool output whole in every request.
 	NoTrimming bool
-	// TokenBudget ends the session's runs once this many tokens are
-	// used. Zero or less means no budget.
+	// TokenBudget ends the session's runs after this many tokens.
 	TokenBudget int
 }
 
-// Assembly is the base agent without a model: what a session runs
-// with and the manifest that describes it. Close it when done.
+// Assembly is the base agent without a model.
 type Assembly struct {
 	// Root is the project root the blocks were loaded for.
 	Root string
@@ -101,19 +86,16 @@ type Assembly struct {
 	SystemPrompt string
 	// Plugins is the manifest, including what was refused and why.
 	Plugins []kit.Plugin
-	// Warnings are problems the session survives, such as a file that
-	// could not be loaded. The host decides how to show them.
+	// Warnings are problems the session survives.
 	Warnings []error
-	// Permission is the session's gate. A frontend switches its mode and
-	// sets who is asked ([permission.Gate.SetAsker]).
+	// Permission is the session's gate.
 	Permission *permission.Gate
-	// Hooks runs the trusted plugins' hooks. The tool-call hooks are in
-	// Toolset; a frontend calls the rest (Prompt, Stop). Never nil-unsafe.
+	// Hooks runs the trusted plugins' hooks.
 	Hooks *pluginhooks.Dispatcher
 
 	presence *presence.Tracker // what the agent is doing, for the extensions' reporters
 	env      extension.Env
-	opts     Options       // as given: a plugin switched later is loaded from them
+	opts     Options       // the options as given
 	ask      elicit.Asker  // who answers the servers, kept for a reconnect
 	onChange func()        // the host's server watch, kept likewise
 	styles   []OutputStyle // the plugins' output styles
@@ -148,9 +130,7 @@ type ExtensionState struct {
 	On          bool
 }
 
-// Assemble loads every block for opts. A block that fails is recorded
-// in [Assembly.Warnings] and left out; err is for what makes the
-// session meaningless: no directory, or an extension name nobody registered.
+// Assemble loads every block for opts.
 func Assemble(ctx context.Context, opts Options) (*Assembly, error) {
 	if opts.Dir == "" {
 		return nil, errors.New("nib: Options.Dir is required")
@@ -159,7 +139,7 @@ func Assemble(ctx context.Context, opts Options) (*Assembly, error) {
 	if err != nil {
 		return nil, fmt.Errorf("nib: %w", err)
 	}
-	// Checked first: a mistyped name must not cost a server start.
+	// Extension names are checked before anything starts.
 	if _, err := opts.Extensions.Select(opts.Switches); err != nil {
 		return nil, fmt.Errorf("nib: %w", err)
 	}
@@ -187,13 +167,13 @@ func Assemble(ctx context.Context, opts Options) (*Assembly, error) {
 	a.Hooks = pluginhooks.New(root, opts.SessionID, nil)
 	tracker.Add(notifier(a.Hooks.Notification))
 	a.loadPlugins()
-	// The gate saw the model's arguments: ones a hook wrote go before it too.
+	// Arguments a hook wrote go before the gate too.
 	a.Hooks.SetJudge(gate.Hooks().BeforeToolCall)
 	a.Hooks.SetAsker(func(ctx context.Context, c kit.BeforeToolCallInput, reason string) (bool, bool, error) {
 		decision, asked, err := gate.Ask(ctx, permission.Request{Tool: c.Name, CallID: c.CallID, Args: c.Args, Reason: "a plugin's hook asks: " + reason})
 		return decision != permission.Deny, asked, err
 	})
-	// The file is named by the session ID, which must be one file name.
+	// The session ID, one file name, names the transcript.
 	if id := opts.SessionID; opts.Transcript && id != "" && id != "." && id != ".." && filepath.Base(id) == id {
 		dir, err := userconfig.CachePath("transcripts")
 		a.warn(err)
@@ -217,9 +197,7 @@ func Assemble(ctx context.Context, opts Options) (*Assembly, error) {
 	return a, nil
 }
 
-// connect starts the MCP servers and reaches the A2A agents it was given,
-// recording each one left out. Both wait on the network, so they run at
-// once: a slow agent card must not add to a slow server.
+// connect starts MCP servers and reaches A2A agents concurrently.
 func (a *Assembly) connect(ctx context.Context) {
 	remote := make(chan *a2a.Session, 1)
 	go func() { remote <- a2a.Connect(ctx, a.opts.A2A) }()
@@ -236,9 +214,7 @@ func (a *Assembly) connect(ctx context.Context) {
 	a.Warnings = append(a.Warnings, a.remote.Warnings...)
 }
 
-// loadPlugins reads what the plugins that are on bring without starting
-// anything: their skills, commands, hooks, output styles and language
-// server lists. Called again when a plugin is switched.
+// loadPlugins reads what enabled plugins bring, starting nothing.
 func (a *Assembly) loadPlugins() {
 	a.plugins = installed{}
 	if store := a.opts.Plugins; store != nil {
@@ -249,7 +225,7 @@ func (a *Assembly) loadPlugins() {
 	var errs []error
 	a.styles, errs = loadStyles(a.plugins)
 	a.Warnings = append(a.Warnings, errs...)
-	// A style chosen before stays chosen while a plugin still offers it.
+	// Clears the chosen style when no plugin offers it.
 	if !slices.ContainsFunc(a.styles, func(s OutputStyle) bool { return s.Name == a.style }) {
 		a.style = ""
 	}
@@ -263,8 +239,7 @@ func (a *Assembly) loadPlugins() {
 	a.Hooks.SetSources(sources)
 }
 
-// discoverServers reads the lists of MCP servers: the person's, the
-// project's and the trusted plugins'. It starts none.
+// discoverServers reads the MCP server lists without starting any.
 func (a *Assembly) discoverServers() (mcp.Config, error) {
 	discover := a.opts.MCP
 	if discover.ProjectDir == "" {
@@ -274,15 +249,13 @@ func (a *Assembly) discoverServers() (mcp.Config, error) {
 	return mcp.Discover(discover)
 }
 
-// sameServers reports whether two readings of the lists name the same
-// servers, those to start and those refused.
+// sameServers reports whether two readings name the same servers.
 func sameServers(a, b mcp.Config) bool {
 	refused := func(x, y mcp.Refusal) bool { return reflect.DeepEqual(x.Server, y.Server) }
 	return reflect.DeepEqual(a.Servers, b.Servers) && slices.EqualFunc(a.Refused, b.Refused, refused)
 }
 
-// connectServers starts the servers of a reading of the lists, recording
-// each one left out.
+// connectServers starts servers, recording each one left out.
 func (a *Assembly) connectServers(ctx context.Context, servers mcp.Config) {
 	a.servers = servers
 	a.warnRefused()
@@ -299,8 +272,7 @@ func (a *Assembly) connectServers(ctx context.Context, servers mcp.Config) {
 	}
 }
 
-// loadAgents reads the subagent definitions and builds the delegation
-// tools from them. Called again when a plugin is switched.
+// loadAgents reads subagent definitions and builds their delegation tools.
 func (a *Assembly) loadAgents() {
 	defs, errs := subagent.Discover(a.Root, a.plugins.agentDirs())
 	a.Warnings = append(a.Warnings, errs...)
@@ -316,9 +288,7 @@ func (a *Assembly) Installed() []pluginstore.InstalledPlugin {
 	return a.opts.Plugins.List()
 }
 
-// SwitchPlugin turns an installed plugin on or off, for this session at
-// once and for those after it. known is false when no plugin has the id.
-// Toolset and SystemPrompt change: an agent built before must be rebuilt.
+// SwitchPlugin turns an installed plugin on or off.
 func (a *Assembly) SwitchPlugin(ctx context.Context, id string, on bool) (known bool, err error) {
 	store := a.opts.Plugins
 	if store == nil {
@@ -333,25 +303,23 @@ func (a *Assembly) SwitchPlugin(ctx context.Context, id string, on bool) (known 
 	}
 	lists := a.env.ServerLists
 	a.loadPlugins()
-	// The plugins' language servers are read when an extension is built.
+	// Extensions restart when the plugins' language server lists changed.
 	if !slices.Equal(lists, a.env.ServerLists) {
 		a.restartExtensions(ctx)
 	}
 	servers, err := a.discoverServers()
-	// Said once: a file that stays broken is not a new problem at each switch.
+	// A warning already recorded is not repeated.
 	if err != nil && !slices.ContainsFunc(a.Warnings, func(w error) bool { return w.Error() == err.Error() }) {
 		a.warn(err)
 	}
-	// Servers are restarted only when the lists changed: a restart costs
-	// every server its state.
+	// Servers restart only when the lists changed.
 	if !sameServers(servers, a.servers) {
-		// Closed first: a server kept on would otherwise run twice at once.
+		// Closes the running servers before starting the new list.
 		a.warn(a.session.Close())
 		a.connectServers(ctx, servers)
 	}
 	a.loadAgents()
-	// A plugin that came on gets its session start, as its guidance may be
-	// there. What one that went off said stays until the next session start.
+	// A plugin switched on gets its session-start hooks run.
 	if on {
 		a.started = strings.TrimSpace(a.started + "\n" + a.Hooks.SessionStartOf(ctx, id, "startup"))
 	}
@@ -359,9 +327,7 @@ func (a *Assembly) SwitchPlugin(ctx context.Context, id string, on bool) (known 
 	return true, nil
 }
 
-// machinery returns the hooks every run goes through: output trimming
-// (unless trim is nil), truncation recovery and the permission gate. The
-// budget needs no hook: the meter refuses the request itself.
+// machinery returns run hooks: trimming, truncation recovery, permission gate.
 func machinery(limit llm.OutputCapEscalator, gate *permission.Gate, trim *compact.Trimmer) kit.Toolset {
 	sets := []kit.Toolset{{Hooks: truncation.Hooks(limit)}, {Hooks: gate.Hooks()}}
 	if trim != nil {
@@ -370,17 +336,16 @@ func machinery(limit llm.OutputCapEscalator, gate *permission.Gate, trim *compac
 	return kit.Merge(sets...)
 }
 
-// newTrimmer returns a fresh output trimmer, or nil when trimming is off.
+// newTrimmer returns a fresh output trimmer; nil with NoTrimming.
 func (a *Assembly) newTrimmer() *compact.Trimmer {
 	if a.limits.NoTrimming {
 		return nil
 	}
-	// A skill's instructions arrive as a tool result and must stay whole.
+	// Skill tool results are never trimmed.
 	return compact.New(func(tool string) bool { return strings.HasPrefix(tool, skill.ToolNamePrefix) })
 }
 
-// Compact has the next request send the session's older tool output as
-// a line each, freeing context. It reports false when trimming is off.
+// Compact shrinks older tool output to one line each.
 func (a *Assembly) Compact() bool {
 	if a.trimmer == nil {
 		return false
@@ -389,9 +354,7 @@ func (a *Assembly) Compact() bool {
 	return true
 }
 
-// Switch turns extensions on and off to match switches, then rebuilds
-// Toolset, SystemPrompt and Plugins. Skills, files and MCP servers are
-// kept. An agent built before a change must be rebuilt with [Assembly.Agent].
+// Switch turns extensions on and off to match switches.
 func (a *Assembly) Switch(ctx context.Context, switches extension.Switches) (changed bool, err error) {
 	specs, err := a.registry.Select(switches)
 	if err != nil {
@@ -419,8 +382,7 @@ func (a *Assembly) Switch(ctx context.Context, switches extension.Switches) (cha
 	return changed, nil
 }
 
-// start builds an extension from the Env as it is and keeps it running.
-// One that cannot start is a warning, and false.
+// start builds an extension, keeps it and reports success.
 func (a *Assembly) start(ctx context.Context, spec extension.Spec) bool {
 	ext, err := spec.New(ctx, a.env)
 	if err == nil {
@@ -432,8 +394,7 @@ func (a *Assembly) start(ctx context.Context, spec extension.Spec) bool {
 		a.warn(fmt.Errorf("extension %s: %w", spec.Name, err))
 		return false
 	}
-	// Here, not in the factory: a worktree child builds the extension again
-	// and must not report, nor release, the session's status.
+	// The extension's reporter joins presence; Close removes it.
 	if ext.Reporter != nil {
 		remove, closeExt := a.presence.Add(ext.Reporter), ext.Close
 		ext.Close = func() error {
@@ -448,8 +409,7 @@ func (a *Assembly) start(ctx context.Context, spec extension.Spec) bool {
 	return true
 }
 
-// restartExtensions builds the running extensions again: each was built
-// from an Env that has since changed.
+// restartExtensions rebuilds the running extensions from the current Env.
 func (a *Assembly) restartExtensions(ctx context.Context) {
 	for _, spec := range a.registry.Specs() {
 		old, on := a.running[spec.Name]
@@ -462,9 +422,9 @@ func (a *Assembly) restartExtensions(ctx context.Context) {
 	}
 }
 
-// compose rebuilds what the host reads from the blocks as they are now.
+// compose rebuilds what the host reads from the blocks.
 func (a *Assembly) compose() {
-	// Plugin hooks see a call once nib's own gate has let it through.
+	// Plugin hooks run after nib's own gate.
 	sets := []kit.Toolset{a.machinery, {Hooks: a.Hooks.Hooks()}, a.base}
 	prompt := []string{a.prompt}
 	rows := describe(a.base, "")
@@ -477,16 +437,14 @@ func (a *Assembly) compose() {
 		}
 		rows = append(rows, kit.Plugin{Kind: kit.KindExtension, Name: spec.Name, Description: desc})
 		if running {
-			// A child's sets are these less the machinery: one place earlier.
+			// set indexes the child's sets, which omit the machinery.
 			on = append(on, childExtension{spec: spec, prompt: ext.Prompt, set: len(sets) - 1})
 			sets = append(sets, ext.Toolset)
 			prompt = append(prompt, ext.Prompt)
 			rows = append(rows, describe(ext.Toolset, "extension:"+spec.Name)...)
 		}
 	}
-	// A server's own word on a tool decides whether the approve mode asks:
-	// each is one the person chose to run. Set at every compose, from the
-	// tools the toolset is built with: a server may change them mid-session.
+	// Server tools' read-only hints set whether approve mode asks.
 	serverTools := a.session.Tools()
 	for _, t := range serverTools {
 		if hinted, ok := t.(mcp.ReadOnlyTool); ok {
@@ -502,8 +460,7 @@ func (a *Assembly) compose() {
 	rows = append(rows, describe(kit.Toolset{Commands: a.commands}, "")...)
 	rest := []string{contextfile.Prompt(a.files), a.session.Prompt()}
 
-	// A subagent gets the session's tools, hooks and project text: not the
-	// run machinery, which keeps state per run, nor the delegation tools.
+	// Subagent sets omit the run machinery and delegation tools.
 	shared := newChild(slices.Clone(sets[1:]), on, nil)
 	rest = append(rest, toolNotes(shared.merged.Tools))
 	shared.rest = rest
@@ -515,16 +472,14 @@ func (a *Assembly) compose() {
 	prompt = append(prompt, a.stylePrompt())
 	sets = append(sets, kit.Toolset{Tools: a.delegates})
 	a.Toolset = kit.Merge(sets...)
-	// A skill's directives run as bash calls, through the gate and the hooks.
+	// Skill directives run as bash calls through the hooks.
 	a.Toolset.Tools = toolshell.Bind(a.Toolset.Tools, a.Toolset.Hooks)
 	a.SystemPrompt = joinParts(prompt)
 	a.Plugins = slices.Concat(rows, a.plugins.manifest(), a.agentRows, contextfile.Plugins(a.Root, a.files),
 		skill.Plugins(a.skills), mcp.Plugins(a.servers, a.session), a2a.Plugins(a.remote))
 }
 
-// builtinOnly refuses a command that is not built in. An extension is
-// compiled, and only a builtin's clash is an error that undoes a switch
-// ([command.Registry.RegisterAll] skips the others).
+// builtinOnly refuses a command that is not built in.
 func builtinOnly(cmds []command.Command) error {
 	for _, c := range cmds {
 		if def := c.Definition(); def.Source.Kind != command.SourceBuiltin {
@@ -539,8 +494,7 @@ func joinParts(parts []string) string {
 	return strings.Join(slices.DeleteFunc(slices.Clone(parts), func(s string) bool { return s == "" }), "\n\n")
 }
 
-// toolNotes is the prompt section of the tools' own guidance, in tool
-// order, or "" when none has any.
+// toolNotes returns the tools' guidance prompt section, or "".
 func toolNotes(tools []kit.Tool) string {
 	var notes []string
 	for _, t := range tools {
@@ -556,8 +510,7 @@ func toolNotes(tools []kit.Tool) string {
 	return "## Tool notes\n\n- " + strings.Join(notes, "\n- ")
 }
 
-// describe returns the manifest rows for a toolset's tools and slash
-// commands. source, when set, says which block brought them.
+// describe returns manifest rows for set's tools and commands.
 func describe(set kit.Toolset, source string) []kit.Plugin {
 	rows := make([]kit.Plugin, 0, len(set.Tools)+len(set.Commands))
 	for _, t := range set.Tools {
@@ -574,8 +527,7 @@ func describe(set kit.Toolset, source string) []kit.Plugin {
 	return rows
 }
 
-// Extensions lists every registered extension, in registration order,
-// with whether it is on. A frontend reads this, not the manifest text.
+// Extensions lists registered extensions and whether each is on.
 func (a *Assembly) Extensions() []ExtensionState {
 	specs := a.registry.Specs()
 	states := make([]ExtensionState, 0, len(specs))
@@ -586,9 +538,7 @@ func (a *Assembly) Extensions() []ExtensionState {
 	return states
 }
 
-// ProjectRoot returns the nearest ancestor of dir, or dir itself, that
-// holds a .git entry. With none it returns dir: without a repository
-// boundary, no parent directory is read.
+// ProjectRoot returns dir's nearest ancestor holding a .git entry.
 func ProjectRoot(dir string) string {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
@@ -607,8 +557,7 @@ func ProjectRoot(dir string) string {
 	}
 }
 
-// warnRefused records the servers that will not start. Those waiting
-// for approval share one warning: a person may never give it.
+// warnRefused records the servers that will not start.
 func (a *Assembly) warnRefused() {
 	untrusted := 0
 	for _, r := range a.servers.Refused {
@@ -630,9 +579,7 @@ func (a *Assembly) warn(err error) {
 	}
 }
 
-// Agent returns the session's agent on provider. The Assembly still
-// owns the blocks: close the agent first, then the Assembly. From the
-// first one, the extensions' reporters are told what the agent does.
+// Agent returns the session's agent on provider.
 func (a *Assembly) Agent(provider llm.Provider) (*kit.Agent, error) {
 	a.meter.Set(provider)
 	agent, err := kit.New(kit.Config{Provider: a.meter, SystemPrompt: a.SystemPrompt, Toolset: a.Toolset})
@@ -644,8 +591,7 @@ func (a *Assembly) Agent(provider llm.Provider) (*kit.Agent, error) {
 		agent.Close()
 		return nil, fmt.Errorf("nib: watch the agent: %w", err)
 	}
-	// Ends when the agent closes, which closes the subscription; once a
-	// newer agent is followed, the late events of this one count for nothing.
+	// The goroutine ends when the agent closes the subscription.
 	observe := a.presence.Follow()
 	go func() {
 		for ev := range sub.Events() {
@@ -656,34 +602,28 @@ func (a *Assembly) Agent(provider llm.Provider) (*kit.Agent, error) {
 	return agent, nil
 }
 
-// SetProvider switches the model for the session's agent, from its
-// next request on. The conversation and the token count carry over.
+// SetProvider switches the model for the session's agent.
 func (a *Assembly) SetProvider(provider llm.Provider) { a.meter.Set(provider) }
 
 // Usage returns the tokens the session has used.
 func (a *Assembly) Usage() budget.Session { return a.meter.Usage() }
 
-// SetAsker sets who answers the MCP servers' questions to the person.
-// Without one, every question is answered as dismissed.
+// SetAsker sets who answers the MCP servers' questions.
 func (a *Assembly) SetAsker(ask elicit.Asker) {
 	a.ask = watchForms(ask, a.presence)
 	a.session.SetAsker(a.ask)
 }
 
-// WatchServers sets what is called, on a goroutine of its own, when an
-// MCP server's tools or prompts changed. The host then calls
-// [Assembly.Refresh] and rebuilds its agent when no run is active.
+// WatchServers sets onChange for MCP tool or prompt changes.
 func (a *Assembly) WatchServers(onChange func()) {
 	a.onChange = onChange
 	a.session.Watch(onChange)
 }
 
-// Refresh rebuilds Toolset, SystemPrompt and Plugins from the blocks
-// as they are now. An agent built before must be rebuilt.
+// Refresh rebuilds Toolset, SystemPrompt and Plugins from the blocks.
 func (a *Assembly) Refresh() { a.compose() }
 
-// StartSession runs the SessionStart hooks; source says why, such as
-// "startup". What they add joins the system prompt of agents built after.
+// StartSession runs the SessionStart hooks; source says why.
 func (a *Assembly) StartSession(ctx context.Context, source string) {
 	if text := a.Hooks.SessionStart(ctx, source); text != a.started {
 		a.started = text
@@ -691,9 +631,7 @@ func (a *Assembly) StartSession(ctx context.Context, source string) {
 	}
 }
 
-// EndSession runs the SessionEnd hooks; reason says why, such as
-// "other". The reporters are released first, a question being told
-// finished, so no Notification hook runs after the plugins' cleanup.
+// EndSession runs the SessionEnd hooks; reason says why.
 func (a *Assembly) EndSession(ctx context.Context, reason string) {
 	a.presence.Close()
 	a.Hooks.SessionEnd(ctx, reason)
@@ -701,8 +639,7 @@ func (a *Assembly) EndSession(ctx context.Context, reason string) {
 
 // Close releases every block. A second call does nothing.
 func (a *Assembly) Close() error {
-	// First: the reporters are told the agent is gone while all they
-	// use, the plugin hooks included, still runs.
+	// Reporters are released first, before the hooks close.
 	a.presence.Close()
 	a.Hooks.Close()
 	errs := []error{closeExtensions(slices.Collect(maps.Values(a.running)))}

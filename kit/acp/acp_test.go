@@ -192,10 +192,10 @@ func (e *client) snapshot() ([]seen, string) {
 	return append([]seen(nil), e.updates...), strings.Join(e.raw, "\n")
 }
 
-// said is the text of the agent's message chunks so far.
+// said returns the text of the agent's message chunks.
 func (e *client) said() string { return e.streamed(updateMessage) }
 
-// streamed is the text of the chunks of one kind so far.
+// streamed returns the text of chunks of one kind.
 func (e *client) streamed(kind string) string {
 	updates, _ := e.snapshot()
 	var b strings.Builder
@@ -224,7 +224,7 @@ func (e *client) until(what string, ok func(updates []seen) bool) {
 	}
 }
 
-// find returns the first update of kind for a tool call, if any.
+// find returns the first update of kind for id.
 func find(updates []seen, kind, id string) (seen, bool) {
 	for _, u := range updates {
 		if u.SessionUpdate == kind && u.ToolCallID == id {
@@ -236,7 +236,7 @@ func find(updates []seen, kind, id string) (seen, bool) {
 
 type noArgs struct{}
 
-// host opens sessions on one agent, and keeps the last one opened.
+// host opens sessions on one agent, keeping the last.
 type host struct {
 	t       *testing.T
 	agent   *kit.Agent
@@ -269,9 +269,7 @@ func newAgent(t *testing.T, provider llm.Provider, set kit.Toolset) *kit.Agent {
 	return ag
 }
 
-// TestServe_Handshake: initialize answers version 1 and offers a
-// terminal sign-in only to an editor that can run it; a session needs
-// initialize first, an absolute directory, and a sign-in when asked.
+// TestServe_Handshake checks initialize, sign-in offers and session requirements.
 func TestServe_Handshake(t *testing.T) {
 	needsLogin := false
 	h := &host{t: t, agent: newAgent(t, llmtest.NewScripted(), kit.Toolset{})}
@@ -326,9 +324,7 @@ func tinyPNG(t *testing.T) []byte {
 	return b.Bytes()
 }
 
-// TestServe_Conversation: a prompt streams the answer and ends the
-// turn; the next one continues the conversation; what the editor
-// attached, images included, is part of the message; a closed session is gone.
+// TestServe_Conversation checks streaming, continuation, attachments and a closed session.
 func TestServe_Conversation(t *testing.T) {
 	provider := llmtest.NewScripted(llmtest.Text("hel", "lo"), llmtest.Text("again"), llmtest.Text("seen"))
 	closed := 0
@@ -343,7 +339,7 @@ func TestServe_Conversation(t *testing.T) {
 	e.call("session/prompt", promptParams{SessionID: id, Prompt: []ContentBlock{
 		*textBlock("look at"), {Type: "resource_link", URI: "file:///p/a.go", Name: "a.go"},
 		{Type: "resource", Resource: &Resource{URI: "file:///p/b.go", Text: "package b"}},
-		// Labelled as editors sometimes do; the bytes say what it is.
+		// A PNG labelled image/jpg; the bytes decide its type.
 		{Type: "image", MimeType: "image/jpg", Data: tinyPNG(t)},
 	}}, &res)
 	if res.StopReason != EndTurn || e.said() != "helloagain" {
@@ -364,7 +360,7 @@ func TestServe_Conversation(t *testing.T) {
 	if sent := reqs[1].Messages[len(reqs[1].Messages)-1]; len(sent.Images) != 1 || sent.Images[0].MediaType != "image/png" {
 		t.Errorf("the image was sent as %+v; want the editor's PNG", sent.Images)
 	}
-	// A picture alone is a prompt; one that cannot be shown is refused.
+	// A lone picture is a prompt; unshowable ones fail.
 	if got := e.promptBlocks(id, []ContentBlock{{Type: "image", MimeType: "image/png", Data: tinyPNG(t)}}); got != EndTurn {
 		t.Errorf("a prompt of an image alone = %s; want end_turn", got)
 	}
@@ -388,9 +384,7 @@ func TestServe_Conversation(t *testing.T) {
 	}
 }
 
-// TestServe_ToolCalls: a tool call is shown when it starts and when it
-// ends, with its output; in approve mode the person is asked under the
-// same call, and a refusal keeps the tool from running.
+// TestServe_ToolCalls checks tool call updates and approve mode's question.
 func TestServe_ToolCalls(t *testing.T) {
 	ran := 0
 	touch := agent.NewTool("touch", "Changes something.", func(context.Context, noArgs) (string, error) {
@@ -449,8 +443,7 @@ func TestServe_ToolCalls(t *testing.T) {
 	}
 }
 
-// TestServe_Cancel: session/cancel stops the run and the prompt answers
-// cancelled, not an error; the conversation goes on after.
+// TestServe_Cancel checks session/cancel ends the prompt as cancelled.
 func TestServe_Cancel(t *testing.T) {
 	slow := agent.NewTool("slow", "Waits.", func(ctx context.Context, _ noArgs) (string, error) {
 		<-ctx.Done()
@@ -498,9 +491,7 @@ func (note) Handle(_ context.Context, sess command.Session, args string) error {
 	return nil
 }
 
-// TestServe_CommandsAndModes: the editor is told the commands; one runs
-// without the model, an unknown slash goes to it; a mode chosen in the
-// editor reaches the host, and one the host switches reaches the editor.
+// TestServe_CommandsAndModes checks slash commands and mode switches both ways.
 func TestServe_CommandsAndModes(t *testing.T) {
 	provider := llmtest.NewScripted(llmtest.Text("a path"), llmtest.Text("fresh"))
 	var chosen []string
@@ -537,7 +528,7 @@ func TestServe_CommandsAndModes(t *testing.T) {
 	if got := e.prompt(id, "/note this"); got != EndTurn || e.said() != "noted this\n\n" {
 		t.Errorf("/note = %s, said %q; want it shown without the model", got, e.said())
 	}
-	// A command runs with an image attached; the image is not used, and said so.
+	// A command ignores an attached image and says so.
 	if got := e.promptBlocks(id, []ContentBlock{*textBlock("/note pic"), {Type: "image", MimeType: "image/png", Data: tinyPNG(t)}}); got != EndTurn || !strings.Contains(e.said(), "noted pic") || !strings.Contains(e.said(), "1 image(s) not sent") {
 		t.Errorf("/note with an image = %s, said %q; want the command run and the image named as not sent", got, e.said())
 	}
@@ -581,9 +572,7 @@ func TestServe_CommandsAndModes(t *testing.T) {
 	}
 }
 
-// TestSession_PostedWork: a prompt waits for posted work and is not
-// refused; cancelled while it waits, it answers cancelled and never
-// runs; work posted from many sides at once is all run.
+// TestSession_PostedWork checks a prompt waits for posted work.
 func TestSession_PostedWork(t *testing.T) {
 	provider := llmtest.NewScripted(llmtest.Text("hello"))
 	h := &host{t: t, agent: newAgent(t, provider, kit.Toolset{})}
@@ -611,7 +600,7 @@ func TestSession_PostedWork(t *testing.T) {
 			err := e.try("session/prompt", promptParams{SessionID: id, Prompt: []ContentBlock{*textBlock(text)}}, &res)
 			answered <- answer{res.StopReason, err}
 		}()
-		// A cancel sent before the session has the prompt would do nothing.
+		// Waits until the session has the prompt.
 		for start := time.Now(); !prompting(); time.Sleep(time.Millisecond) {
 			if time.Since(start) > 5*time.Second {
 				t.Fatal("the prompt never reached the session")
@@ -660,8 +649,7 @@ func TestSession_PostedWork(t *testing.T) {
 	}
 }
 
-// TestClient_Files: the editor's file system is used only when it both
-// reads and writes, and a file it does not have is a missing file.
+// TestClient_Files checks when the editor's file system is used.
 func TestClient_Files(t *testing.T) {
 	var files [2]interface {
 		ReadText(context.Context, string) (string, error)
@@ -698,9 +686,7 @@ func TestClient_Files(t *testing.T) {
 	}
 }
 
-// TestTools_Describe: kit's tools are shown by what they do, with the
-// files they touch as absolute paths. An edit carries no diff: its
-// arguments are not the file's text. A host's own diff is passed on.
+// TestTools_Describe checks how kit's tool calls are shown.
 func TestTools_Describe(t *testing.T) {
 	dir := t.TempDir()
 	d := Tools(dir)
@@ -746,8 +732,7 @@ func TestTools_Describe(t *testing.T) {
 	}
 }
 
-// TestServe_Plan: a to-do list the model sets is the editor's plan, not
-// a tool call; one the tool refuses is shown as the failed call it is.
+// TestServe_Plan checks a to-do list becomes the editor's plan.
 func TestServe_Plan(t *testing.T) {
 	list := `{"todos":[{"content":"read","status":"completed"},{"content":"fix","status":"in_progress"}]}`
 	provider := llmtest.NewScripted(
@@ -770,8 +755,7 @@ func TestServe_Plan(t *testing.T) {
 	}
 }
 
-// TestServe_PlanBlockedAndCleared: a to-do call a hook blocks is shown as
-// the failed call it is; /clear takes the plan out of the editor.
+// TestServe_PlanBlockedAndCleared checks a blocked to-do call and cleared plan.
 func TestServe_PlanBlockedAndCleared(t *testing.T) {
 	list := `{"todos":[{"content":"fix","status":"in_progress"}],"path":1}`
 	provider := llmtest.NewScripted(
@@ -796,7 +780,7 @@ func TestServe_PlanBlockedAndCleared(t *testing.T) {
 		t.Fatalf("prompt = %s", got)
 	}
 	updates, raw := e.snapshot()
-	// A field the list does not have still leaves it a plan.
+	// An unknown field still leaves the list a plan.
 	if !strings.Contains(raw, `"sessionUpdate":"plan","entries":[{"content":"fix"`) || strings.Contains(raw, `"toolCallId":"p1"`) {
 		t.Errorf("want p1 as the plan, not a call:\n%s", raw)
 	}
@@ -809,8 +793,7 @@ func TestServe_PlanBlockedAndCleared(t *testing.T) {
 	}
 }
 
-// TestServe_PlanApproved: a plan call the person was asked about, and
-// allowed, ends completed as well as setting the plan.
+// TestServe_PlanApproved checks an approved plan call ends completed.
 func TestServe_PlanApproved(t *testing.T) {
 	provider := llmtest.NewScripted(
 		llmtest.ToolCalls(llmtest.Call("p1", todo.Name, `{"todos":[{"content":"fix","status":"pending"}]}`)),
@@ -833,8 +816,7 @@ func TestServe_PlanApproved(t *testing.T) {
 	}
 }
 
-// TestServe_Thoughts: the model's reasoning reaches the editor as thought
-// chunks, apart from the answer.
+// TestServe_Thoughts checks reasoning reaches the editor as thought chunks.
 func TestServe_Thoughts(t *testing.T) {
 	provider := llmtest.NewScripted([]llm.StreamEvent{{Thinking: "weighing "}, {Thinking: "it"}, {Token: "answer"}, {Done: true}})
 	h := &host{t: t, agent: newAgent(t, provider, kit.Toolset{})}

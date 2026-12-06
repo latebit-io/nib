@@ -2,14 +2,7 @@ package skill
 
 import "github.com/latebit-io/nib/kit"
 
-// Plugins renders a [Discover] Result into kit.Plugin entries for a
-// `--plugins` manifest: each loaded skill (tagged with its source
-// layer), each untrusted plugin shell/fork skill refused, and each
-// shadowed skill.
-// Centralized here so every composition root surfaces skills — and
-// their refusal/shadow reasons — identically; callers skip the
-// [ToolNamePrefix]-named tools in their generic tool loop and append
-// these instead.
+// Plugins renders a [Discover] Result into kit.Plugin entries.
 func Plugins(r Result) []kit.Plugin {
 	out := make([]kit.Plugin, 0, len(r.Loaded)+len(r.Skipped)+len(r.Shadowed)+len(r.Refused))
 	for _, s := range r.Loaded {

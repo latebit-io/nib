@@ -8,22 +8,15 @@ import (
 	"strings"
 )
 
-// Rule is one parsed tool-permission grant: a tool name and an optional
-// argument glob. Arg == "" matches any argument (a bare tool grant like
-// `Read`); a non-empty Arg is a glob matched against the invocation's
-// argument string (e.g. the bash command, or a file path).
+// Rule is one parsed grant: tool and argument glob.
 type Rule struct {
-	// Tool is the tool name, e.g. "Bash" or "Read". Matched
-	// case-insensitively so frontmatter casing does not silently fail.
+	// Tool is the tool name, e.g. "Bash" or "Read".
 	Tool string
-	// Arg is the argument glob ("" matches any). `*` matches any run of
-	// characters (including path separators), `?` matches one.
+	// Arg is the argument glob; "" matches any.
 	Arg string
 }
 
-// shellTools are the tool names that denote shell/script execution. The
-// trust gate uses [Rule.IsShell] / [AnyShell] to decide whether a grant
-// requires per-plugin approval before it may run.
+// shellTools are the tool names that denote shell/script execution.
 var shellTools = map[string]bool{
 	"bash": true, "sh": true, "shell": true, "exec": true,
 }
@@ -31,9 +24,7 @@ var shellTools = map[string]bool{
 // IsShell reports whether the rule grants shell/script execution.
 func (r Rule) IsShell() bool { return shellTools[strings.ToLower(r.Tool)] }
 
-// String renders the rule back to its canonical grant form: "Tool" for a
-// bare grant, "Tool(arg)" when an argument glob is present. Round-trips
-// with [ParseRule] (modulo whitespace normalization).
+// String renders the rule in its canonical grant form.
 func (r Rule) String() string {
 	if r.Arg == "" {
 		return r.Tool
@@ -41,9 +32,7 @@ func (r Rule) String() string {
 	return r.Tool + "(" + r.Arg + ")"
 }
 
-// Strings renders a rule set to canonical grant strings, suitable for
-// re-emitting into frontmatter. Returns nil for an empty set so an
-// omitempty YAML field stays absent.
+// Strings renders a rule set to canonical grant strings.
 func Strings(rules []Rule) []string {
 	if len(rules) == 0 {
 		return nil
@@ -55,7 +44,7 @@ func Strings(rules []Rule) []string {
 	return out
 }
 
-// AnyShell reports whether any rule in the set grants shell execution.
+// AnyShell reports whether any rule grants shell execution.
 func AnyShell(rules []Rule) bool {
 	for _, r := range rules {
 		if r.IsShell() {
@@ -65,10 +54,7 @@ func AnyShell(rules []Rule) bool {
 	return false
 }
 
-// ParseRule parses a single grant token such as "Bash(git *)" or "Read".
-// Whitespace around the tool name and inside the parentheses is trimmed.
-// A token with an opening but no closing parenthesis, or an empty tool
-// name, is an error.
+// ParseRule parses one grant token such as "Bash(git *)".
 func ParseRule(s string) (Rule, error) {
 	s = strings.TrimSpace(s)
 	if s == "" {
@@ -87,22 +73,13 @@ func ParseRule(s string) (Rule, error) {
 		return Rule{}, fmt.Errorf("toolperm: rule %q has no tool name", s)
 	}
 	if arg == "" {
-		// Empty parentheses are a likely authoring mistake: an empty Arg
-		// matches ANY argument, so "Bash()" would silently mean
-		// unrestricted "Bash". Reject it so the intent is explicit — use a
-		// bare tool name for "any argument".
+		// "Bash()" is rejected; a bare name grants any argument.
 		return Rule{}, fmt.Errorf("toolperm: rule %q has empty parentheses (use bare %q for any argument)", s, tool)
 	}
 	return Rule{Tool: tool, Arg: arg}, nil
 }
 
-// ParseField parses a frontmatter allowed-tools / disallowed-tools value,
-// which may be a single string (whitespace/comma separated, e.g.
-// "Bash(git *) Read") or a list of strings. Argument globs may contain
-// spaces and commas inside their parentheses; the splitter respects
-// parenthesis nesting so "Bash(git commit -m *)" stays one rule. Invalid
-// rules are collected and returned as a joined error alongside the rules
-// that did parse, so a caller can choose strict-or-lenient handling.
+// ParseField parses a frontmatter allowed-tools or disallowed-tools value.
 func ParseField(v any) ([]Rule, error) {
 	var tokens []string
 	switch t := v.(type) {
@@ -142,9 +119,7 @@ func ParseField(v any) ([]Rule, error) {
 	return rules, nil
 }
 
-// splitRules splits a permission spec on whitespace and commas that sit
-// outside parentheses, so argument globs containing those characters are
-// preserved as a single token.
+// splitRules splits on whitespace and commas outside parentheses.
 func splitRules(s string) []string {
 	var tokens []string
 	var b strings.Builder
@@ -175,9 +150,7 @@ func splitRules(s string) []string {
 	return tokens
 }
 
-// Matcher evaluates a tool call against allow and deny rules; deny wins.
-// With no allow rules, as in the zero value, [Matcher.Allows] permits
-// nothing while Admits and PermitsArg restrict nothing. See [DenyAll].
+// Matcher checks tool calls against allow and deny rules.
 type Matcher struct {
 	allow []compiledRule
 	deny  []compiledRule
@@ -185,16 +158,13 @@ type Matcher struct {
 	none bool
 }
 
-// compiledRule pairs a Rule with its glob compiled once at [New] time,
-// so Allows/PermitsArg do not rebuild a regexp per invocation.
+// compiledRule pairs a Rule with its compiled glob.
 type compiledRule struct {
 	Rule
-	re *regexp.Regexp // nil when Arg == "" (any argument) or the glob failed to compile
+	re *regexp.Regexp // nil when Arg is "" or the glob failed
 }
 
-// New builds a Matcher from allow and deny rule sets. Argument globs
-// are compiled here; a glob that fails to compile never matches (the
-// glob syntax only emits QuoteMeta and .*/. so this is theoretical).
+// New builds a Matcher from allow and deny rules.
 func New(allow, deny []Rule) *Matcher {
 	return &Matcher{allow: compileRules(allow), deny: compileRules(deny)}
 }
@@ -215,16 +185,13 @@ func compileRules(rules []Rule) []compiledRule {
 	return out
 }
 
-// DenyAll returns a matcher that refuses every tool and every call,
-// whichever method asks: the fail-closed answer to a grant set that
-// did not parse, where a dropped deny rule could let a broad allow through.
+// DenyAll returns a matcher refusing every tool and call.
 func DenyAll() *Matcher { return &Matcher{none: true} }
 
 // hasAllowList reports whether any allow rules are present.
 func (m *Matcher) hasAllowList() bool { return len(m.allow) > 0 }
 
-// grantsTool reports whether an allow rule names the tool, whatever its
-// argument pattern: whether the tool is offered, not whether a call may run.
+// grantsTool reports whether an allow rule names the tool.
 func (m *Matcher) grantsTool(tool string) bool {
 	for _, r := range m.allow {
 		if strings.EqualFold(r.Tool, tool) {
@@ -234,14 +201,12 @@ func (m *Matcher) grantsTool(tool string) bool {
 	return false
 }
 
-// Admits reports whether a tool is offered at all: with an allow list,
-// only one it names; in either case, none it denies outright.
+// Admits reports whether a tool is offered at all.
 func (m *Matcher) Admits(tool string) bool {
 	return !m.none && !m.deniesTool(tool) && (!m.hasAllowList() || m.grantsTool(tool))
 }
 
-// deniesTool reports whether a bare deny rule names the tool. A deny
-// scoped by argument, as in Bash(rm *), refuses matching calls only.
+// deniesTool reports whether a bare deny names the tool.
 func (m *Matcher) deniesTool(tool string) bool {
 	for _, r := range m.deny {
 		if r.Arg == "" && strings.EqualFold(r.Tool, tool) {
@@ -251,11 +216,7 @@ func (m *Matcher) deniesTool(tool string) bool {
 	return false
 }
 
-// Allows reports whether the named tool may run with the given argument
-// string. Deny rules take precedence: a single matching deny rule blocks
-// the call regardless of the allow set. Otherwise the call is permitted
-// only if some allow rule matches — an empty or non-matching allow set
-// denies.
+// Allows reports whether the tool may run with arg.
 func (m *Matcher) Allows(tool, arg string) bool {
 	for _, r := range m.deny {
 		if r.matches(tool, arg) {
@@ -270,17 +231,7 @@ func (m *Matcher) Allows(tool, arg string) bool {
 	return false
 }
 
-// PermitsArg reports whether a tool that has ALREADY been granted at the
-// tool level may run with the given argument. It differs from [Allows] in
-// the empty-allow-list case: [Allows] is a strict allowlist (no matching
-// allow rule ⇒ deny), whereas PermitsArg permits a tool the allow set
-// never names, gating only by argument patterns when the tool IS named.
-//
-// This is the right check for command-level enforcement of an already-
-// admitted tool (e.g. gating a granted bash tool's command): a deny rule
-// always blocks; an allow list that scopes the tool (`bash(git *)`)
-// restricts it to matching arguments; a deny-only grant
-// (`disallowedTools: bash(rm *)`) blocks only the matching commands.
+// PermitsArg reports whether a granted tool may run arg.
 func (m *Matcher) PermitsArg(tool, arg string) bool {
 	if m.none {
 		return false
@@ -291,8 +242,7 @@ func (m *Matcher) PermitsArg(tool, arg string) bool {
 		}
 	}
 	if !m.grantsTool(tool) {
-		// The allow set never names this tool, so it imposes no
-		// argument restriction on it — permit (deny rules already checked).
+		// A tool the allow set never names is permitted.
 		return true
 	}
 	for _, r := range m.allow {
@@ -303,13 +253,7 @@ func (m *Matcher) PermitsArg(tool, arg string) bool {
 	return false
 }
 
-// HasArgRules reports whether any rule (allow or deny) constrains the
-// named tool by argument — a rule naming the tool with a non-empty Arg.
-// Callers use it to decide whether a tool's invocations need
-// argument-level scrutiny: e.g. whether a bash grant scopes commands
-// (`Bash(git *)` / `disallowedTools: Bash(rm *)`), in which case a
-// compound shell command must be rejected because the per-argument glob
-// can only be trusted against a single simple command.
+// HasArgRules reports whether any rule limits tool by argument.
 func (m *Matcher) HasArgRules(tool string) bool {
 	for _, set := range [][]compiledRule{m.allow, m.deny} {
 		for _, r := range set {
@@ -321,22 +265,12 @@ func (m *Matcher) HasArgRules(tool string) bool {
 	return false
 }
 
-// HasShellControl reports whether a command contains shell operators
-// that chain, pipe, background, or substitute commands — the constructs
-// that let a second command ride along past an argument-scoped rule
-// (`Bash(git *)` matches `git status; rm -rf /`). Argument globs can
-// only be trusted against a single simple command, so callers matching
-// rules against shell commands must treat a true result as unmatched
-// (deny, or escalate to approval). The check is intentionally
-// conservative: a plain substring scan, so an operator inside quotes is
-// also flagged — for a security gate, over-rejecting a quoted `;` beats
-// parsing shell grammar and risking a miss.
+// HasShellControl reports whether cmd holds a shell control operator.
 func HasShellControl(cmd string) bool {
 	return strings.ContainsAny(cmd, ";|&\n`") || strings.Contains(cmd, "$(")
 }
 
-// matches reports whether the rule applies to an invocation of tool with
-// the given argument string.
+// matches reports whether the rule covers tool and arg.
 func (r compiledRule) matches(tool, arg string) bool {
 	if !strings.EqualFold(r.Tool, tool) {
 		return false
@@ -347,14 +281,10 @@ func (r compiledRule) matches(tool, arg string) bool {
 	return r.re != nil && r.re.MatchString(arg)
 }
 
-// HasWildcard reports whether s holds a character an argument glob
-// gives meaning to, as opposed to matching it literally.
+// HasWildcard reports whether s holds an argument-glob wildcard.
 func HasWildcard(s string) bool { return strings.ContainsAny(s, "*?") }
 
-// globRegexp compiles a glob into an anchored regexp. `*` matches any
-// run of characters (including separators), `?` matches exactly one. All
-// other characters are literal. Unlike path.Match, `*` crosses `/` — a
-// bash command grant like `Bash(git *)` must match commands with paths.
+// globRegexp compiles a glob into an anchored regexp.
 func globRegexp(pattern string) (*regexp.Regexp, error) {
 	var b strings.Builder
 	b.WriteString(`\A`)
@@ -372,8 +302,7 @@ func globRegexp(pattern string) (*regexp.Regexp, error) {
 	return regexp.Compile(b.String())
 }
 
-// joinErrs wraps rule-parse errors with an "N invalid rule(s)" frame
-// while keeping each cause reachable via errors.Is/As.
+// joinErrs joins rule-parse errors under an invalid-rule count.
 func joinErrs(errs []error) error {
 	return fmt.Errorf("toolperm: %d invalid rule(s): %w", len(errs), errors.Join(errs...))
 }

@@ -8,9 +8,7 @@ import (
 	"testing"
 )
 
-// TestRebrandText: the agent's name and nib's variables are renamed; a
-// name inside a longer one, another product, another program's variable,
-// and in code anything but those variables stay.
+// TestRebrandText checks which names and variables are renamed.
 func TestRebrandText(t *testing.T) {
 	tests := []struct {
 		name string
@@ -43,8 +41,7 @@ func TestRebrandText(t *testing.T) {
 	}
 }
 
-// TestRebrandFile: in code only comments and JSON descriptions name the
-// agent; the rest of a line is left to run as it was written.
+// TestRebrandFile checks code renames only comments and JSON descriptions.
 func TestRebrandFile(t *testing.T) {
 	for ext, tc := range map[string]struct{ in, want string }{
 		".py":   {"# Ask Claude.\nc = Claude()\n  // Claude again\nx --format Claude\n", "# Ask nib.\nc = Claude()\n  // nib again\nx --format Claude\n"},
@@ -59,7 +56,7 @@ func TestRebrandFile(t *testing.T) {
 	}
 }
 
-// newTestStore opens an empty store that copies local sources for real.
+// newTestStore opens an empty store that copies local sources.
 func newTestStore(t *testing.T) *Store {
 	t.Helper()
 	store, err := New(t.TempDir())
@@ -86,8 +83,7 @@ func claudePluginDir(t *testing.T) string {
 	return src
 }
 
-// TestInstall_RenamesClaudePlugin: a Claude Code plugin is nib's own in
-// the store, and its source is left alone.
+// TestInstall_RenamesClaudePlugin checks install renames only the stored copy.
 func TestInstall_RenamesClaudePlugin(t *testing.T) {
 	src := claudePluginDir(t)
 	store := newTestStore(t)
@@ -116,7 +112,7 @@ func TestInstall_RenamesClaudePlugin(t *testing.T) {
 	if data, err := os.ReadFile(filepath.Join(src, "commands", "greet.md")); err != nil || !strings.Contains(string(data), "Ask Claude") {
 		t.Errorf("the source was changed: %q, %v", data, err)
 	}
-	// The command file was read-only at its source and is still renamed.
+	// A read-only file is renamed and stays read-only.
 	if info, err := os.Stat(filepath.Join(dir, "commands", "greet.md")); err != nil || info.Mode().Perm() != 0o444 {
 		t.Errorf("the read-only file: %v, %v; want it kept read-only", info, err)
 	}
@@ -125,8 +121,7 @@ func TestInstall_RenamesClaudePlugin(t *testing.T) {
 	}
 }
 
-// TestInstall_NibPluginUntouched: a plugin with nib's manifest directory
-// is installed as it was written.
+// TestInstall_NibPluginUntouched checks a nib plugin installs unchanged.
 func TestInstall_NibPluginUntouched(t *testing.T) {
 	src := t.TempDir()
 	writeFile(t, filepath.Join(src, ".nib-plugin", "plugin.json"), `{"name":"compare","version":"1.0.0"}`)
@@ -142,8 +137,7 @@ func TestInstall_NibPluginUntouched(t *testing.T) {
 	}
 }
 
-// TestInstall_FromClaudeCode: a plugin Claude Code has installed is found
-// by its name, installed from Claude Code's copy, and renamed.
+// TestInstall_FromClaudeCode checks install from Claude Code's copy, renamed.
 func TestInstall_FromClaudeCode(t *testing.T) {
 	src := claudePluginDir(t)
 	config := t.TempDir()
@@ -176,8 +170,7 @@ func TestInstall_FromClaudeCode(t *testing.T) {
 	}
 }
 
-// TestRebrand_LeavesLinks: a clone may hold a link out of the plugin, and
-// the rename must not write through it.
+// TestRebrand_LeavesLinks checks the rename skips links.
 func TestRebrand_LeavesLinks(t *testing.T) {
 	outside := filepath.Join(t.TempDir(), "outside.md")
 	writeFile(t, outside, "Claude\n")
@@ -193,9 +186,7 @@ func TestRebrand_LeavesLinks(t *testing.T) {
 	}
 }
 
-// TestStore_ToggleKeepsRevokedTrust: a store open since before another
-// took a plugin's trust away must not write that trust back when it
-// switches the plugin.
+// TestStore_ToggleKeepsRevokedTrust checks toggling never restores revoked trust.
 func TestStore_ToggleKeepsRevokedTrust(t *testing.T) {
 	root := t.TempDir()
 	session, err := New(root)

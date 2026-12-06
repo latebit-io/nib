@@ -15,8 +15,7 @@ import (
 	"github.com/latebit-io/nib/kit/pluginstore"
 )
 
-// memoryPlugin is the demarkus-memory plugin as nib ships it: the memory
-// every demarkus plugin shares. `make sync-memory-plugin` refreshes it.
+// memoryPlugin embeds demarkus-memory; `make sync-memory-plugin` refreshes it.
 //
 //go:embed all:memoryplugin
 var memoryPlugin embed.FS
@@ -35,8 +34,7 @@ func bundledMemory() (fs.FS, pluginstore.Manifest, error) {
 	return files, manifest, err
 }
 
-// bundleFetcher supplies the plugin nib carries in itself; any other
-// source goes to the store's own fetcher.
+// bundleFetcher supplies nib's embedded plugin and defers other sources.
 type bundleFetcher struct{ pluginstore.DefaultFetcher }
 
 // Fetch implements [pluginstore.Fetcher].
@@ -51,9 +49,7 @@ func (b bundleFetcher) Fetch(ctx context.Context, src pluginstore.Source, dest s
 	return "", writeTree(files, dest)
 }
 
-// ensureMemory installs nib's bundled memory plugin when the person has
-// none, brings nib's own copy up to this binary's, and sets it up. A
-// failure is said and costs the session its memory only.
+// ensureMemory installs, updates and sets up nib's memory plugin.
 func ensureMemory(ctx context.Context) {
 	if os.Getenv(envMemory) == "off" {
 		return
@@ -78,7 +74,7 @@ func installMemory(ctx context.Context) error {
 	}
 	p, ok := store.Get(manifest.Name)
 	if !ok || p.Source.Type != pluginstore.SourceBundled || !p.Enabled || !p.Trusted {
-		return nil // not nib's copy, or switched off: nothing of nib's to set up
+		return nil // not nib's copy, or switched off
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -92,20 +88,18 @@ func installMemory(ctx context.Context) error {
 // memorySetupTimeout bounds the downloads of a first run.
 const memorySetupTimeout = 10 * time.Minute
 
-// setUpMemory runs what the plugin's MCP launcher runs before it serves:
-// its bootstrap, then the helper's provision, so their downloads do not
-// outlast the server's handshake. done records the version both finished for.
+// setUpMemory runs bootstrap, then provision; done records the version.
 func setUpMemory(ctx context.Context, pluginDir, helper, done, version string) error {
 	finished, err := os.ReadFile(done)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("set up memory: %w", err)
 	}
 	if _, err := os.Stat(helper); err == nil && string(finished) == version {
-		return nil // set up for this version: the launcher's own check is quick
+		return nil // already set up for this version
 	}
 	bootstrap := filepath.Join(pluginDir, "scripts", "bootstrap.sh")
 	if _, err := os.Stat(bootstrap); err != nil {
-		return nil // a plugin laid out otherwise sets itself up, in its launcher
+		return nil // a plugin laid out otherwise sets itself up
 	}
 	fmt.Fprintln(os.Stderr, "nib: setting up memory; a first run downloads the demarkus programs")
 	ctx, cancel := context.WithTimeout(ctx, memorySetupTimeout)
@@ -117,7 +111,7 @@ func setUpMemory(ctx context.Context, pluginDir, helper, done, version string) e
 			return fmt.Errorf("set up memory: %s: %w", filepath.Base(step[0]), err)
 		}
 	}
-	// Only now: a start after a failed step tries again.
+	// done is written only after both steps succeed.
 	if err := os.MkdirAll(filepath.Dir(done), 0o755); err != nil {
 		return fmt.Errorf("set up memory: %w", err)
 	}
@@ -127,9 +121,7 @@ func setUpMemory(ctx context.Context, pluginDir, helper, done, version string) e
 	return nil
 }
 
-// writeTree writes files into dir. Embedded files carry no mode, so
-// scripts are made executable by their name: hooks and the MCP launcher
-// are run directly.
+// writeTree writes files into dir and marks scripts executable.
 func writeTree(files fs.FS, dir string) error {
 	return fs.WalkDir(files, ".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil {

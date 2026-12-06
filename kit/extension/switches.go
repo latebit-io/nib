@@ -8,11 +8,10 @@ import (
 	"github.com/latebit-io/nib/kit/internal/userconfig"
 )
 
-// maxSwitchesBytes caps the configuration file; it holds two short lists.
+// maxSwitchesBytes caps the configuration file's size.
 const maxSwitchesBytes = 64 << 10
 
-// Switches is one level's choice of extensions: configuration, a
-// session's flags, or a command in a running session.
+// Switches is one level's choice of extensions.
 type Switches struct {
 	// Enable switches extensions on, by name.
 	Enable []string `json:"enable"`
@@ -20,8 +19,7 @@ type Switches struct {
 	Disable []string `json:"disable"`
 }
 
-// Then returns s with next applied on top: where both name an
-// extension, the later level decides. Flags override configuration.
+// Then returns s with next applied on top.
 func (s Switches) Then(next Switches) Switches {
 	drop := func(names, taken []string) []string {
 		return slices.DeleteFunc(slices.Clone(names), func(n string) bool { return slices.Contains(taken, n) })
@@ -32,8 +30,7 @@ func (s Switches) Then(next Switches) Switches {
 	}
 }
 
-// DefaultSwitchesPath is where a binary keeps the person's choices:
-// extensions.json in the user's config directory.
+// DefaultSwitchesPath returns where a binary keeps the person's choices.
 func DefaultSwitchesPath() (string, error) {
 	path, err := userconfig.Path("extensions.json")
 	if err != nil {
@@ -42,8 +39,7 @@ func DefaultSwitchesPath() (string, error) {
 	return path, nil
 }
 
-// LoadSwitches reads a configuration file of the form
-// {"enable": ["a"], "disable": ["b"]}. A missing file switches nothing.
+// LoadSwitches reads the switches in a configuration file.
 func LoadSwitches(path string) (Switches, error) {
 	var s Switches
 	if _, err := filecap.ReadJSON(path, maxSwitchesBytes, "extension config", &s); err != nil {

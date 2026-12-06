@@ -1,6 +1,4 @@
-// Package openresponses holds the Open Responses specification's OpenAPI
-// document and the schemas a client's traffic is checked against. The
-// checks themselves are this package's tests.
+// Package openresponses holds the Open Responses specification and schemas.
 package openresponses
 
 import (
@@ -18,25 +16,22 @@ import (
 // Release is the specification release the document is.
 const Release = "2026-04-24"
 
-// document is https://www.openresponses.org/openapi/2026-04-24/openapi.json
-// (Apache-2.0), unchanged. A later release comes in as a new file.
+// document is https://www.openresponses.org/openapi/2026-04-24/openapi.json (Apache-2.0), unchanged.
 //
 //go:embed openapi-2026-04-24.json
 var document []byte
 
-// refPrefix is how a fragment names a component schema once [local]
-// has pointed it at $defs.
+// refPrefix prefixes a component schema's reference under $defs.
 const refPrefix = "#/$defs/"
 
-// Spec is the document, read once: its component schemas and what the
-// POST /responses operation takes and streams back.
+// Spec holds the document's schemas and POST /responses operation.
 type Spec struct {
 	defs    map[string]json.RawMessage
 	request string            // the request body's component schema
 	events  map[string]string // event type to its component schema
 }
 
-// operation is the part of the document a client's traffic is held to.
+// operation holds an operation's request body and response schemas.
 type operation struct {
 	RequestBody struct {
 		Content map[string]media `json:"content"`
@@ -68,8 +63,7 @@ func Load() (*Spec, error) {
 			Schemas map[string]json.RawMessage `json:"schemas"`
 		} `json:"components"`
 	}
-	// References point under components in the document, and under
-	// $defs where a schema is resolved.
+	// References are rewritten from components to $defs.
 	if err := json.Unmarshal(bytes.ReplaceAll(document, []byte(`"#/components/schemas/`), []byte(`"`+refPrefix)), &doc); err != nil {
 		return nil, fmt.Errorf("read the OpenAPI document: %w", err)
 	}
@@ -111,7 +105,7 @@ func Load() (*Spec, error) {
 // Request is the schema of a POST /responses body.
 func (s *Spec) Request() (*jsonschema.Resolved, error) { return s.resolve(s.request) }
 
-// Event is the schema of the stream event of the given type.
+// Event returns the schema of the stream event eventType.
 func (s *Spec) Event(eventType string) (*jsonschema.Resolved, error) {
 	name, ok := s.events[eventType]
 	if !ok {
@@ -123,8 +117,7 @@ func (s *Spec) Event(eventType string) (*jsonschema.Resolved, error) {
 // EventTypes are the stream events the specification defines, sorted.
 func (s *Spec) EventTypes() []string { return slices.Sorted(maps.Keys(s.events)) }
 
-// resolve readies a component schema for validation, with the others
-// beside it for its references.
+// resolve readies a component schema for validation, references included.
 func (s *Spec) resolve(name string) (*jsonschema.Resolved, error) {
 	schema := jsonschema.Schema{Ref: refPrefix + name, Defs: map[string]*jsonschema.Schema{}}
 	for def, raw := range s.defs {
@@ -136,9 +129,7 @@ func (s *Spec) resolve(name string) (*jsonschema.Resolved, error) {
 	return schema.Resolve(nil)
 }
 
-// RequestFields are the fields the specification gives a request body,
-// sorted. The schema allows others, so a field it does not know passes
-// validation: a caller holds what it sends to this list as well.
+// RequestFields returns the specification's request body fields, sorted.
 func (s *Spec) RequestFields() ([]string, error) {
 	var body struct {
 		Properties map[string]json.RawMessage `json:"properties"`

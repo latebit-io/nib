@@ -15,8 +15,7 @@ import (
 	"strings"
 )
 
-// Struct tags [SchemaFor] reads besides `json`. On a slice field enum,
-// min and max constrain the elements.
+// Struct tags [SchemaFor] reads besides `json`.
 const (
 	tagDescription = "desc" // the parameter's description
 	tagEnum        = "enum" // comma-separated allowed values
@@ -24,9 +23,7 @@ const (
 	tagMaximum     = "max"  // inclusive upper bound
 )
 
-// SchemaFor derives a tool's parameter schema from the struct T, naming
-// fields as encoding/json does. A field is required unless omitempty or
-// omitzero; a required pointer may be null. Undescribable types fail.
+// SchemaFor derives a tool's parameter schema from struct T.
 func SchemaFor[T any]() (FunctionParams, error) {
 	t := reflect.TypeFor[T]()
 	if t.Kind() != reflect.Struct {
@@ -42,8 +39,7 @@ func SchemaFor[T any]() (FunctionParams, error) {
 var textUnmarshaler = reflect.TypeFor[encoding.TextUnmarshaler]()
 var jsonUnmarshaler = reflect.TypeFor[json.Unmarshaler]()
 
-// descend adds t to path, the types being described, or reports that t
-// contains itself. Each branch gets its own path, so siblings may share a type.
+// descend adds t to path or reports a cycle.
 func descend(path []reflect.Type, t reflect.Type) ([]reflect.Type, error) {
 	if slices.Contains(path, t) {
 		return nil, fmt.Errorf("%s contains itself", t)
@@ -51,8 +47,7 @@ func descend(path []reflect.Type, t reflect.Type) ([]reflect.Type, error) {
 	return append(slices.Clip(path), t), nil
 }
 
-// selfDecoding reports whether t's own method reads its JSON, so that
-// nothing derived from its fields would describe what it accepts.
+// selfDecoding reports whether t's own method reads its JSON.
 func selfDecoding(t reflect.Type) bool {
 	pointer := reflect.PointerTo(t)
 	return pointer.Implements(jsonUnmarshaler) || pointer.Implements(textUnmarshaler)
@@ -62,7 +57,7 @@ func errSelfDecoding(t reflect.Type) error {
 	return fmt.Errorf("%s decodes itself, so its schema is unknown", t)
 }
 
-// paramOf maps a Go type to its schema; path is the types it is inside.
+// paramOf maps a Go type to its schema.
 func paramOf(t reflect.Type, path []reflect.Type) (FunctionParam, error) {
 	switch {
 	case reflect.PointerTo(t).Implements(textUnmarshaler):
@@ -98,18 +93,14 @@ func paramOf(t reflect.Type, path []reflect.Type) (FunctionParam, error) {
 		items, err := paramOf(t.Elem(), path)
 		return FunctionParam{Type: "array", Items: &items}, err
 	case reflect.Map:
-		// The schema type cannot describe a map's values, so their
-		// constraints would go unchecked; refuse rather than accept anything.
 		return FunctionParam{}, fmt.Errorf("%s: maps are not supported", t)
 	}
 	return FunctionParam{}, fmt.Errorf("%s has no JSON schema", t)
 }
 
-// objectOf describes a struct: one property per exported field, embedded
-// structs flattened as encoding/json flattens them. Two fields with one
-// name are an error rather than a guess at which one json would pick.
+// objectOf describes a struct: one property per exported field.
 func objectOf(t reflect.Type, path []reflect.Type) (FunctionParam, error) {
-	// Checked here too: the root and embedded structs do not pass paramOf.
+	// Root and embedded structs come here without passing paramOf.
 	if selfDecoding(t) {
 		return FunctionParam{}, errSelfDecoding(t)
 	}
@@ -161,12 +152,11 @@ func objectOf(t reflect.Type, path []reflect.Type) (FunctionParam, error) {
 		}
 		p.Description = field.Tag.Get(tagDescription)
 		optional := strings.Split(options, ",")
-		// With it json reads the value from a string the schema would refuse.
 		if slices.Contains(optional, "string") {
 			return FunctionParam{}, fmt.Errorf("%s.%s: the json string option is not supported", t.Name(), field.Name)
 		}
 		required := !slices.Contains(optional, "omitempty") && !slices.Contains(optional, "omitzero")
-		// An optional field is left out, not sent as null: no union needed.
+		// Only a required field stays nullable.
 		p.Nullable = p.Nullable && required
 		if err := add(name, p, required); err != nil {
 			return FunctionParam{}, err
@@ -177,8 +167,7 @@ func objectOf(t reflect.Type, path []reflect.Type) (FunctionParam, error) {
 	return object, nil
 }
 
-// embeddedStruct returns the struct type an untagged embedded field
-// promotes its fields from, through a pointer if need be.
+// embeddedStruct returns an untagged embedded field's struct type.
 func embeddedStruct(field reflect.StructField, jsonName string) (reflect.Type, bool) {
 	t := field.Type
 	if t.Kind() == reflect.Pointer {
@@ -187,8 +176,7 @@ func embeddedStruct(field reflect.StructField, jsonName string) (reflect.Type, b
 	return t, field.Anonymous && jsonName == "" && t.Kind() == reflect.Struct
 }
 
-// constrain applies a field's enum, min and max tags to p, or to its
-// elements when p is an array.
+// constrain applies a field's enum, min and max tags.
 func constrain(p *FunctionParam, tag reflect.StructTag) (err error) {
 	target := p
 	for target.Type == "array" {
@@ -210,7 +198,7 @@ func constrain(p *FunctionParam, tag reflect.StructTag) (err error) {
 	return err
 }
 
-// boundTag parses a field's min or max tag; nil when it has none.
+// boundTag parses a field's min/max tag; nil if none.
 func boundTag(tag reflect.StructTag, name, schemaType string) (*float64, error) {
 	text, ok := tag.Lookup(name)
 	if !ok {
@@ -223,7 +211,7 @@ func boundTag(tag reflect.StructTag, name, schemaType string) (*float64, error) 
 	return &value, nil
 }
 
-// enumValue parses one enum tag entry as the schema type it belongs to.
+// enumValue parses an enum entry as its schema type.
 func enumValue(schemaType, text string) (any, error) {
 	switch schemaType {
 	case "string":
@@ -236,16 +224,14 @@ func enumValue(schemaType, text string) (any, error) {
 	return nil, fmt.Errorf("a %s field cannot have an enum", schemaType)
 }
 
-// DecodeArguments checks a tool call's raw JSON arguments against params
-// (see [FunctionParams.Validate]) and decodes them into A.
+// DecodeArguments validates arguments against params and decodes into A.
 func DecodeArguments[A any](params FunctionParams, arguments string) (A, error) {
 	var args A
 	value, err := params.parse(arguments)
 	if err != nil {
 		return args, err
 	}
-	// Decode the value that was checked, not the raw text: where a member
-	// is repeated, json would build the struct from more than the last one.
+	// Decode the checked value, not the raw text.
 	checked, err := json.Marshal(value)
 	if err != nil {
 		return args, err
@@ -254,16 +240,13 @@ func DecodeArguments[A any](params FunctionParams, arguments string) (A, error) 
 	return args, err
 }
 
-// Validate checks a tool call's raw JSON arguments against the schema and
-// reports every violation, joined. Empty arguments count as {}, and null
-// for an optional field counts as leaving it out, as it does to encoding/json.
+// Validate checks raw JSON arguments against the schema.
 func (p FunctionParams) Validate(arguments string) error {
 	_, err := p.parse(arguments)
 	return err
 }
 
-// parse decodes arguments and checks them against the schema. Of a
-// repeated member it sees the last; [DecodeArguments] decodes the same.
+// parse decodes arguments and checks them against the schema.
 func (p FunctionParams) parse(arguments string) (any, error) {
 	// Some models send "" for a call with no arguments.
 	if strings.TrimSpace(arguments) == "" {
@@ -281,9 +264,7 @@ func (p FunctionParams) parse(arguments string) (any, error) {
 	return value, errors.Join(p.object().check("", value)...)
 }
 
-// check returns what is wrong with value under this schema; at names the
-// value for the model, empty for the arguments as a whole. A schema with
-// no Type accepts anything.
+// check returns the violations of value under this schema.
 func (p FunctionParam) check(at string, value any) []error {
 	if value == nil {
 		if p.Nullable || p.Type == "" {
@@ -319,7 +300,7 @@ func (p FunctionParam) check(at string, value any) []error {
 	return nil
 }
 
-// jsonType names the JSON Schema type of a decoded, non-null value.
+// jsonType names a decoded non-null value's JSON Schema type.
 func jsonType(value any) string {
 	switch value.(type) {
 	case string:
@@ -334,7 +315,7 @@ func jsonType(value any) string {
 	return "object"
 }
 
-// checkNumber checks a JSON number against an integer or number schema.
+// checkNumber checks n against an integer or number schema.
 func (p FunctionParam) checkNumber(at string, n json.Number) []error {
 	float, err := n.Float64()
 	// Any whole number passes; decoding enforces the Go field's range.
@@ -342,8 +323,7 @@ func (p FunctionParam) checkNumber(at string, n json.Number) []error {
 	if err != nil || p.Type == "integer" && !isWhole {
 		return failAt(at, "%s is not a valid %s", n, p.Type)
 	}
-	// compare is the sign of n minus bound. A number is the float64 the
-	// field will hold; an integer that large would round onto its bound.
+	// compare is the sign of n minus bound.
 	compare := func(bound float64) int { return cmp.Compare(float, bound) }
 	if p.Type == "integer" {
 		compare = func(bound float64) int { return compareExactly(whole, bound) }
@@ -357,8 +337,7 @@ func (p FunctionParam) checkNumber(at string, n json.Number) []error {
 	return nil
 }
 
-// compareExactly is the sign of n minus bound, with no rounding of n. A
-// non-finite bound limits nothing.
+// compareExactly is the sign of n minus bound, unrounded.
 func compareExactly(n *big.Int, bound float64) int {
 	limit := new(big.Rat).SetFloat64(bound)
 	if limit == nil {
@@ -367,8 +346,7 @@ func compareExactly(n *big.Int, bound float64) int {
 	return new(big.Rat).SetInt(n).Cmp(limit)
 }
 
-// checkObject checks an object's fields in name order, so the report is
-// stable. A schema without Properties accepts any fields.
+// checkObject checks an object's fields in name order.
 func (p FunctionParam) checkObject(at string, object map[string]any) []error {
 	var errs []error
 	for _, name := range p.Required {
@@ -380,8 +358,7 @@ func (p FunctionParam) checkObject(at string, object map[string]any) []error {
 	for _, name := range slices.Sorted(maps.Keys(object)) {
 		property, known := p.Properties[name]
 		if !known {
-			// json matches names without regard to case, so this one would
-			// reach the field unchecked.
+			// A name differing only in case is rejected.
 			if alias := p.aliasOf(name); alias != "" {
 				errs = append(errs, failAt(fieldAt(at, name), "unknown field; did you mean %q?", alias)...)
 			} else if closed {
@@ -389,7 +366,7 @@ func (p FunctionParam) checkObject(at string, object map[string]any) []error {
 			}
 			continue
 		}
-		// A null optional field counts as left out, as encoding/json reads it.
+		// A null optional field counts as left out.
 		if object[name] == nil && !slices.Contains(p.Required, name) {
 			continue
 		}
@@ -398,7 +375,7 @@ func (p FunctionParam) checkObject(at string, object map[string]any) []error {
 	return errs
 }
 
-// aliasOf returns the property that name spells in another case, if any.
+// aliasOf returns the property name spells in another case.
 func (p FunctionParam) aliasOf(name string) string {
 	for property := range p.Properties {
 		if strings.EqualFold(property, name) {
@@ -408,7 +385,7 @@ func (p FunctionParam) aliasOf(name string) string {
 	return ""
 }
 
-// failAt is one violation at the named value, worded for the model.
+// failAt is one violation at the named value.
 func failAt(at, format string, args ...any) []error {
 	return []error{fmt.Errorf("%s: %s", cmp.Or(at, "arguments"), fmt.Sprintf(format, args...))}
 }
@@ -421,11 +398,10 @@ func fieldAt(parent, name string) string {
 	return parent + "." + name
 }
 
-// sameJSON reports whether an enum entry and a decoded value are the same
-// JSON value. Numbers compare exactly and by value, so 1 matches 1.0.
+// sameJSON reports whether allowed and value are equal JSON.
 func sameJSON(allowed, value any) bool {
 	if number, ok := value.(json.Number); ok {
-		// Past float64's range it is no valid argument, and costly to parse.
+		// A number past float64's range never matches.
 		if _, err := number.Float64(); err != nil {
 			return false
 		}
@@ -436,7 +412,7 @@ func sameJSON(allowed, value any) bool {
 	return inJSON(allowed) == inJSON(value)
 }
 
-// inJSON renders v as JSON for comparison and for messages to the model.
+// inJSON renders v as JSON.
 func inJSON(v any) string {
 	data, err := json.Marshal(v)
 	if err != nil {

@@ -2,8 +2,7 @@
 
 package filelock
 
-// Lock is a no-op where flock is unavailable. nib's process tooling is
-// unix-only, so concurrent writers on other platforms are unsupported.
+// Lock is a no-op where flock is unavailable.
 func Lock(string) (unlock func(), err error) {
 	return func() {}, nil
 }

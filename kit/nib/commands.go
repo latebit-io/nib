@@ -9,9 +9,7 @@ import (
 	"github.com/latebit-io/nib/kit/internal/userconfig"
 )
 
-// loadCommands reads the markdown slash commands: the project's, the
-// person's own and each enabled plugin's. They are prompt templates and
-// cannot change the session, so an untrusted plugin's load too.
+// loadCommands reads the project's, person's and plugins' markdown commands.
 func loadCommands(root string, plugins installed) ([]command.Command, []error) {
 	var cmds []command.Command
 	var errs []error

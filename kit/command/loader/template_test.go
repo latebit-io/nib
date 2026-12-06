@@ -3,9 +3,7 @@ package loader
 import "testing"
 
 func TestSubstitute_ArgumentsRaw(t *testing.T) {
-	// $ARGUMENTS is the verbatim string — internal whitespace
-	// must survive. This is the form templates use when they want
-	// to forward user input untouched.
+	// $ARGUMENTS is the verbatim string, internal whitespace kept.
 	got := Substitute("review this: $ARGUMENTS", "  hello  world  ")
 	want := "review this:   hello  world  "
 	if got != want {
@@ -14,8 +12,7 @@ func TestSubstitute_ArgumentsRaw(t *testing.T) {
 }
 
 func TestSubstitute_AtSignNormalizes(t *testing.T) {
-	// $@ joins tokens with single spaces — runs of whitespace
-	// collapse, leading/trailing whitespace is stripped.
+	// $@ joins tokens with single spaces, outer whitespace stripped.
 	got := Substitute("focus: $@", "  hello  world  ")
 	want := "focus: hello world"
 	if got != want {
@@ -32,9 +29,7 @@ func TestSubstitute_PositionalArgs(t *testing.T) {
 }
 
 func TestSubstitute_PositionalBeyondRangeIsEmpty(t *testing.T) {
-	// Templates referencing a missing arg get empty string, not an
-	// error and not the literal "$N" — silent fallback keeps the
-	// frontend's render path simple.
+	// A missing positional argument renders as an empty string.
 	got := Substitute("a=$1 b=$2 c=$3", "one two")
 	want := "a=one b=two c="
 	if got != want {
@@ -52,9 +47,7 @@ func TestSubstitute_MultiDigitPositional(t *testing.T) {
 }
 
 func TestSubstitute_NoSubstitutionsLeftUntouched(t *testing.T) {
-	// A template with no $-tokens passes through verbatim. Tests
-	// the fast path and pins behavior so a future "always rewrite"
-	// optimization doesn't accidentally normalize whitespace.
+	// A template with no $-tokens passes through verbatim.
 	got := Substitute("plain text  with   spaces", "ignored")
 	want := "plain text  with   spaces"
 	if got != want {
@@ -63,8 +56,7 @@ func TestSubstitute_NoSubstitutionsLeftUntouched(t *testing.T) {
 }
 
 func TestSubstitute_EmptyArgs(t *testing.T) {
-	// Empty args: $ARGUMENTS and $@ both render empty; $N renders
-	// empty for any N. The template's surrounding text survives.
+	// Empty args: $ARGUMENTS, $@ and $N all render empty.
 	got := Substitute("[$1][$@][$ARGUMENTS]", "")
 	want := "[][][]"
 	if got != want {
@@ -73,12 +65,7 @@ func TestSubstitute_EmptyArgs(t *testing.T) {
 }
 
 func TestSubstitute_NonDigitDollarsPassThrough(t *testing.T) {
-	// `$foo`, `$bar`, `$_x` — a `$` followed by anything that is not
-	// a digit, `@`, or `ARGUMENTS` is a literal. The template can
-	// embed env-style references the LLM is meant to interpret.
-	// Note: `$5` would still be a positional ref. Templates that
-	// need a literal `$5` (e.g. a price) cannot have one — accepted
-	// limitation, documented in template.go.
+	// Any `$` except `$N`, `$@` and `$ARGUMENTS` is literal.
 	got := Substitute("env=$HOME path=$XDG_CONFIG_HOME literal=$_", "ignored")
 	want := "env=$HOME path=$XDG_CONFIG_HOME literal=$_"
 	if got != want {
@@ -87,10 +74,7 @@ func TestSubstitute_NonDigitDollarsPassThrough(t *testing.T) {
 }
 
 func TestSubstitute_DigitDollarIsAlwaysPositional(t *testing.T) {
-	// Documented gotcha: `$N` is unambiguously a positional ref.
-	// "$5.99" with fewer than 5 args resolves $5 to empty and
-	// leaves ".99" alone. Pinning this so a future "literal $N"
-	// escape proposal has to consciously change the test.
+	// With under five args, "$5.99" renders as ".99".
 	got := Substitute("price is $5.99", "a b")
 	want := "price is .99"
 	if got != want {
@@ -99,9 +83,7 @@ func TestSubstitute_DigitDollarIsAlwaysPositional(t *testing.T) {
 }
 
 func TestSubstitute_ArgumentsBoundary(t *testing.T) {
-	// $ARGUMENTSish must NOT match $ARGUMENTS — the \b in the
-	// regex blocks the partial. Locks the boundary so a future
-	// alternation reorder can't silently break it.
+	// $ARGUMENTSish is not expanded as $ARGUMENTS.
 	got := Substitute("$ARGUMENTSish vs $ARGUMENTS done", "hi")
 	want := "$ARGUMENTSish vs hi done"
 	if got != want {
@@ -110,8 +92,7 @@ func TestSubstitute_ArgumentsBoundary(t *testing.T) {
 }
 
 func TestSubstitute_NoRecursiveExpansion(t *testing.T) {
-	// If a positional value contains "$ARGUMENTS", that literal
-	// passes through unchanged — single-pass substitution only.
+	// A positional value containing "$ARGUMENTS" is not expanded again.
 	got := Substitute("first=$1 then=$2", "$ARGUMENTS something")
 	want := "first=$ARGUMENTS then=something"
 	if got != want {

@@ -1,8 +1,4 @@
-// Package frontmatter splits a leading YAML frontmatter block from a
-// markdown document body. It is the one place nib parses the
-// `---` … `---` header convention, shared by the slash-command loader
-// (kit/command/loader) and the skill loader (kit/skill) so the two
-// agree on exactly what counts as frontmatter.
+// Package frontmatter splits YAML frontmatter from a markdown body.
 package frontmatter
 
 import (
@@ -14,35 +10,17 @@ import (
 
 const fence = "---"
 
-// utf8BOM is stripped before fence detection so a Windows-injected BOM
-// does not hide the leading `---`.
+// utf8BOM is stripped before fence detection.
 const utf8BOM = "\xef\xbb\xbf"
 
-// Split extracts a YAML frontmatter block (if present) from a markdown
-// document's bytes, unmarshals it into out, and returns the remaining
-// body. out must be a non-nil pointer to a struct with yaml tags;
-// callers that want only the body may pass a pointer to an empty
-// struct.
-//
-// Documents without a frontmatter block are valid: the whole content
-// becomes the body, out is left untouched (its zero value), and err is
-// nil. Frontmatter is detected by a leading `---` line; the closing
-// `---` must appear on its own line. An in-body `---` horizontal rule
-// on a document with no opening fence is left in the body. A file that
-// opens a fence but never closes it is treated leniently as
-// all-body — matching the "missing close means no frontmatter" policy
-// the command loader established.
-//
-// Returns an error only when the frontmatter block is present but is
-// malformed YAML.
+// Split decodes data's frontmatter into out, returning the body.
 func Split(data []byte, out any) (body string, err error) {
 	text := strings.TrimPrefix(string(data), utf8BOM)
 
 	if !strings.HasPrefix(text, fence) {
 		return text, nil
 	}
-	// First line must be exactly "---" (trailing whitespace allowed,
-	// no other content). A `---` with content on the same line is body.
+	// The first line must be "---", trailing whitespace allowed.
 	rest := text[len(fence):]
 	nl := strings.IndexByte(rest, '\n')
 	if nl < 0 || strings.TrimSpace(rest[:nl]) != "" {
@@ -50,9 +28,7 @@ func Split(data []byte, out any) (body string, err error) {
 	}
 	rest = rest[nl+1:]
 
-	// Scan line by line for the closing fence, tracking only an offset
-	// into rest so the frontmatter is sliced once rather than rebuilt
-	// per line (O(n^2) on a huge unterminated block).
+	// Scans line by line for the closing fence.
 	pos := 0
 	for {
 		eol := strings.IndexByte(rest[pos:], '\n')
@@ -74,8 +50,7 @@ func Split(data []byte, out any) (body string, err error) {
 			return b, nil
 		}
 		if eol < 0 {
-			// EOF without a closing fence — treat the whole document as
-			// body, matching the lenient policy.
+			// Without a closing fence, the whole document is body.
 			return text, nil
 		}
 		pos = lineEnd + 1

@@ -17,19 +17,14 @@ import (
 const (
 	// maxLoggedValue bounds one argument kept in the transcript.
 	maxLoggedValue = 4 << 10
-	// staleAfter is how long an unwritten transcript is kept: one left by
-	// a session that was killed is removed by a later one.
+	// staleAfter is how long an unwritten transcript is kept.
 	staleAfter = 7 * 24 * time.Hour
 )
 
-// loggedKeys are the arguments a transcript keeps: what a call ran on.
-// Other arguments and every result are left out, so a file's content is
-// in the log only where a shell command itself spells it out.
+// loggedKeys are the arguments a transcript keeps.
 var loggedKeys = []string{"file_path", "path", "notebook_path", "command", "url", "route", "subagent_type"}
 
-// SetTranscript keeps a log of the tool calls that ran at path, in the
-// shape of Claude Code's transcript, and names it to every hook. The file
-// is made now, for a hook to find; logs long left behind are swept.
+// SetTranscript logs the tool calls that ran to path.
 func (d *Dispatcher) SetTranscript(path string) {
 	if d == nil {
 		return
@@ -37,7 +32,7 @@ func (d *Dispatcher) SetTranscript(path string) {
 	d.mu.Lock()
 	d.wanted = path
 	d.mu.Unlock()
-	// No log without a plugin's hooks: nothing would read it.
+	// No log is kept without a plugin's hooks.
 	if len(d.hooked()) == 0 || d.transcript() != "" {
 		return
 	}
@@ -55,7 +50,7 @@ func (d *Dispatcher) SetTranscript(path string) {
 	d.mu.Unlock()
 }
 
-// transcript returns the log's path, or "" when none is kept.
+// transcript returns the log's path, or "" without one.
 func (d *Dispatcher) transcript() string {
 	if d == nil {
 		return ""
@@ -65,7 +60,7 @@ func (d *Dispatcher) transcript() string {
 	return d.log
 }
 
-// entry is one transcript line: a message holding one content block.
+// entry is one transcript line, a one-block message.
 type entry struct {
 	Type    string `json:"type"`
 	Message struct {
@@ -73,7 +68,7 @@ type entry struct {
 	} `json:"message"`
 }
 
-// block is a tool call (tool_use) or whether it failed (tool_result).
+// block is a tool_use call or its tool_result outcome.
 type block struct {
 	Type      string          `json:"type"`
 	ID        string          `json:"id,omitempty"`
@@ -83,8 +78,7 @@ type block struct {
 	IsError   bool            `json:"is_error,omitempty"`
 }
 
-// record appends a call that ran and its outcome, named as a hook knows
-// the tool. A failure costs the hooks their history, not the session.
+// record appends a call that ran and its outcome.
 func (d *Dispatcher) record(c kit.AfterToolCallInput) {
 	path := d.transcript()
 	if path == "" {
@@ -101,14 +95,13 @@ func (d *Dispatcher) record(c kit.AfterToolCallInput) {
 			return
 		}
 	}
-	// One write of both lines: appends from calls side by side stay whole.
+	// Both lines go in one write.
 	if err := appendFile(path, lines.Bytes()); err != nil {
 		slog.Warn("pluginhooks: write transcript", "path", path, "err", err)
 	}
 }
 
-// sweep removes the transcripts in dir that nothing has written to for
-// [staleAfter]. A failure leaves them for the next session.
+// sweep removes dir's transcripts unwritten for [staleAfter].
 func sweep(dir string) {
 	logs, err := filepath.Glob(filepath.Join(dir, "*.jsonl"))
 	if err != nil {
@@ -126,8 +119,7 @@ func sweep(dir string) {
 	}
 }
 
-// Close releases what the dispatcher holds: its transcript. Safe on a
-// nil dispatcher and more than once.
+// Close releases the dispatcher's transcript.
 func (d *Dispatcher) Close() { d.dropTranscript() }
 
 // dropTranscript removes the log once the session's hooks have ended.
@@ -139,7 +131,7 @@ func (d *Dispatcher) dropTranscript() {
 	}
 }
 
-// appendFile adds data to a file only its owner can read, making it.
+// appendFile appends data to an owner-only file, creating it.
 func appendFile(path string, data []byte) error {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
@@ -149,8 +141,7 @@ func appendFile(path string, data []byte) error {
 	return errors.Join(err, f.Close())
 }
 
-// bounded keeps the [loggedKeys] of a call's arguments, each cut to
-// [maxLoggedValue]. Arguments that are no object become null.
+// bounded keeps arguments' [loggedKeys], each cut to [maxLoggedValue].
 func bounded(args json.RawMessage) json.RawMessage {
 	var obj map[string]json.RawMessage
 	if json.Unmarshal(args, &obj) != nil {
@@ -175,7 +166,7 @@ func bounded(args json.RawMessage) json.RawMessage {
 	return data
 }
 
-// head is the first max bytes of text, cut at a whole character.
+// head returns the first limit bytes of text, rune-aligned.
 func head(text string, limit int) string {
 	if len(text) <= limit {
 		return text

@@ -66,8 +66,7 @@ func TestNibName(t *testing.T) {
 	}
 }
 
-// roundTrip guards the two directions against drifting apart: every
-// nib name is among those its alias stands for.
+// TestNameRoundTrip checks NibName inverts CCName for every nib name.
 func TestNameRoundTrip(t *testing.T) {
 	for nib, cc := range nibToCC {
 		if got, _ := NibName(cc); got != nib {
@@ -76,10 +75,7 @@ func TestNameRoundTrip(t *testing.T) {
 	}
 }
 
-// groupWithMatcher parses a single PreToolUse group so its matcher is
-// compiled. Constructing hookspec.Group directly leaves the compiled
-// regex nil (match-all), so tests must go through Parse to exercise a
-// real matcher.
+// groupWithMatcher parses a PreToolUse group with a compiled matcher.
 func groupWithMatcher(t *testing.T, matcher string) hookspec.Group {
 	t.Helper()
 	body := fmt.Sprintf(`{"hooks":{"PreToolUse":[{"matcher":%q,"hooks":[{"type":"command","command":"true"}]}]}}`, matcher)
@@ -123,8 +119,7 @@ func TestMatches(t *testing.T) {
 		{"a patch as several edits", "Edit|MultiEdit", "apply_patch", true},
 		{"unmapped no false alias", "Edit", "replace_file", false},
 
-		// As in Claude Code, a plain name matches exactly; anything else
-		// is an unanchored regex.
+		// Plain names match exactly; other matchers are unanchored regexes.
 		{"plain name is exact", "ash", "bash", false},
 		{"regex is unanchored", "as.", "bash", true},
 		{"star matches any", "*", "bash", true},

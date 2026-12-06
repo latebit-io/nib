@@ -8,19 +8,17 @@ import (
 	"github.com/latebit-io/nib/kit/permission"
 )
 
-// interaction is a question the session puts to the person for a caller
-// that waits: shown once, answered line by line.
+// interaction is a question shown once, answered in lines.
 type interaction interface {
 	// show puts the question on screen.
 	show(r *REPL)
-	// take handles one line and reports whether the question is answered.
+	// take handles a line and reports whether it answered.
 	take(r *REPL, line string) bool
 	// dismiss answers for a person who can no longer answer.
 	dismiss(r *REPL)
 }
 
-// put hands in to the loop. It reports false when ctx ended first or
-// the session is over.
+// put hands in to the loop, reporting whether it could.
 func (r *REPL) put(ctx context.Context, in interaction) bool {
 	select {
 	case r.asks <- in:
@@ -31,8 +29,7 @@ func (r *REPL) put(ctx context.Context, in interaction) bool {
 	return false
 }
 
-// refuse dismisses the waiting question: the input has ended and
-// nobody is left to answer.
+// refuse dismisses the waiting question.
 func (r *REPL) refuse() {
 	if r.asking == nil {
 		return
@@ -47,9 +44,7 @@ type question struct {
 	answer chan permission.Decision // room for one: the loop never waits on it
 }
 
-// Ask puts an approval request to the person and waits for the answer.
-// It is the session's [permission.Asker]; unlike every other method it
-// is called from the agent's goroutine, and hands over to the loop.
+// Ask asks the person to approve req and waits.
 func (r *REPL) Ask(ctx context.Context, req permission.Request) (permission.Decision, error) {
 	q := &question{req: req, answer: make(chan permission.Decision, 1)}
 	if !r.put(ctx, q) {
@@ -69,7 +64,7 @@ func (q *question) show(r *REPL) {
 		line += "  (" + q.req.Reason + ")"
 	}
 	r.println(line)
-	// A file's text could move the cursor or recolour the screen.
+	// The preview is printed with control characters made safe.
 	for l := range strings.Lines(q.req.Preview) {
 		r.println("  " + termsafe.Text(strings.TrimRight(l, "\n")))
 	}

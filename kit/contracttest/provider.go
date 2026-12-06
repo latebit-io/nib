@@ -9,32 +9,7 @@ import (
 	"github.com/latebit-io/nib/ai/llm"
 )
 
-// Provider runs the [llm.Provider] contract suite against providers
-// returned by ctor.
-//
-// Contract preconditions on the ctor'd provider:
-//
-//   - Stream(ctx, nil, nil) must succeed on a fresh provider and emit
-//     a stream that terminates in a [llm.StreamEvent] with Done=true.
-//   - The stream may contain any number of intermediate events, but at
-//     least one terminal Done=true event must be present.
-//   - Repeated Stream calls on the same provider (and on fresh providers
-//     from successive ctor calls) must behave identically — the fixture
-//     constructs a new provider per subtest and expects the same shape.
-//
-// The subtests verify invariants documented on [llm.Provider] and
-// [llm.StreamEvent]: channel closure on completion, channel closure on
-// ctx cancel, no events emitted after Done=true, concurrent-safe Stream
-// calls. Providers that violate any invariant fail with a message
-// identifying the contract claim.
-//
-// Apply to a new provider implementation by adding a single test:
-//
-//	func TestMyProviderContract(t *testing.T) {
-//	    contracttest.Provider(t, func() llm.Provider {
-//	        return myprovider.New(...)
-//	    })
-//	}
+// Provider runs the [llm.Provider] contract suite against ctor's providers.
 func Provider(t *testing.T, ctor func() llm.Provider) {
 	t.Helper()
 	if ctor == nil {
@@ -84,11 +59,7 @@ func Provider(t *testing.T, ctor func() llm.Provider) {
 			t.Fatalf("contract: Stream returned unexpected error: %v", err)
 		}
 		cancel()
-		// Drain until close. Implementations that buffer the entire
-		// stream into the channel before returning close synchronously
-		// regardless of cancel — that is also conforming. The
-		// invariant is "channel closes in finite time after either
-		// completion or cancel."
+		// Drains until the channel closes, within two seconds.
 		deadline := time.After(2 * time.Second)
 		for {
 			select {
@@ -117,7 +88,7 @@ func Provider(t *testing.T, ctor func() llm.Provider) {
 					errs <- err
 					return
 				}
-				// Drain so the provider can clean up.
+				// Drains the stream to its close.
 				for range ch {
 				}
 			}()
@@ -133,22 +104,7 @@ func Provider(t *testing.T, ctor func() llm.Provider) {
 
 	t.Run("TruncatedImpliesDone", func(t *testing.T) {
 		t.Parallel()
-		// Per [llm.StreamEvent.Truncated]'s contract, Truncated=true
-		// is a terminal condition: the provider stopped mid-generation
-		// because the output token limit was reached, so no further
-		// events can follow. The fixture cannot force a truncation on
-		// an arbitrary provider, so this subtest only verifies that
-		// IF a Truncated=true event appears on the happy-path stream,
-		// the surrounding invariant holds: Truncated implies Done.
-		// Providers that never emit Truncated=true (the common case)
-		// pass trivially.
-		//
-		// The companion claim — "ToolCalls on a Truncated event may
-		// have incomplete arguments and must not be executed" — is a
-		// caller-side discipline (the agent loop must not dispatch
-		// truncated tool calls), not a provider-side invariant the
-		// fixture can verify. The provider is allowed to surface the
-		// partial calls; refusing to execute them is the agent's job.
+		// Checks that any Truncated=true event is also Done.
 		p := ctor()
 		ch, err := p.Stream(context.Background(), nil, nil)
 		if err != nil {
@@ -163,9 +119,7 @@ func Provider(t *testing.T, ctor func() llm.Provider) {
 	})
 }
 
-// drain reads all events from ch until it closes or the deadline
-// elapses. Failing on timeout signals the provider never closed its
-// channel, which violates the [llm.Provider.Stream] contract.
+// drain reads ch until close, failing t on timeout.
 func drain(t *testing.T, ch <-chan llm.StreamEvent, timeout time.Duration) []llm.StreamEvent {
 	t.Helper()
 	out := make([]llm.StreamEvent, 0, 8)

@@ -11,8 +11,7 @@ import (
 	"github.com/latebit-io/nib/kit/command"
 )
 
-// promptInfo is a prompt template a server offers, for the person to use
-// as a slash command.
+// promptInfo is a prompt template a server offers.
 type promptInfo struct {
 	name, description string
 	arguments         []promptArgument
@@ -37,8 +36,7 @@ func (c *Client) prompts(ctx context.Context) ([]promptInfo, error) {
 	})
 }
 
-// getPrompt fills a prompt with args and returns it as one message's
-// text. A turn the prompt gives the assistant is marked as such.
+// getPrompt returns the prompt filled with args as text.
 func (c *Client) getPrompt(ctx context.Context, name string, args map[string]string) (string, error) {
 	session, err := c.active()
 	if err != nil {
@@ -65,8 +63,7 @@ func (c *Client) getPrompt(ctx context.Context, name string, args map[string]str
 	return strings.Join(parts, "\n\n"), nil
 }
 
-// promptCommand is a server's prompt as a slash command: the filled
-// prompt is sent as the person's message.
+// promptCommand is a server's prompt as a slash command.
 type promptCommand struct {
 	client *Client
 	server string
@@ -98,9 +95,7 @@ func (p *promptCommand) usage() string {
 	return strings.Join(names, " ")
 }
 
-// Handle implements [command.HandlerCommand]. The server may ask the
-// person something before it answers, so where the frontend can take
-// the result later, the prompt is fetched off its loop.
+// Handle implements [command.HandlerCommand], submitting the filled prompt.
 func (p *promptCommand) Handle(ctx context.Context, sess command.Session, args string) error {
 	values, err := p.values(args)
 	if err != nil {
@@ -141,8 +136,7 @@ func (p *promptCommand) fetch(ctx context.Context, values map[string]string) (st
 	return text, nil
 }
 
-// values assigns the typed words to the arguments in order; the last
-// argument takes the rest of the line, spaces and all.
+// values assigns words to arguments; last takes the rest.
 func (p *promptCommand) values(line string) (map[string]string, error) {
 	values := map[string]string{}
 	rest := strings.TrimSpace(line)

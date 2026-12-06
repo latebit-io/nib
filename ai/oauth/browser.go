@@ -36,12 +36,9 @@ type browserFlowConfig struct {
 	Scopes []string
 	// ExtraParams are additional query parameters for the authorization URL.
 	ExtraParams map[string]string
-	// CallbackPath is the HTTP path for the local callback server.
-	// Defaults to "/auth/callback" if empty.
+	// CallbackPath is the callback's HTTP path; "/auth/callback" if empty.
 	CallbackPath string
-	// RedirectHost is the hostname used in the redirect_uri and for binding
-	// the local callback server. Defaults to "127.0.0.1" if empty.
-	// Must match the host registered with the OAuth provider.
+	// RedirectHost is the redirect_uri and listener host, default "127.0.0.1".
 	RedirectHost string
 }
 
@@ -72,29 +69,23 @@ func newPKCE() (*pkce, error) {
 	return &pkce{verifier: verifier, challenge: challenge}, nil
 }
 
-// callbackShutdownTimeout bounds how long close waits for the callback
-// handler to finish rendering the exchange result to the browser.
+// callbackShutdownTimeout bounds close's wait for the callback handler.
 const callbackShutdownTimeout = 5 * time.Second
 
-// errSignInEnded is shown to a callback still waiting when the flow ends
-// without exchanging its code.
+// errSignInEnded answers a callback whose code was never exchanged.
 var errSignInEnded = errors.New("sign-in ended before the code was exchanged")
 
-// callbackServer manages a local HTTP server that receives the OAuth callback.
+// callbackServer is a local server receiving the OAuth callback.
 type callbackServer struct {
 	srv         *http.Server
 	redirectURI string
 	codeCh      chan string
 	errCh       chan error
-	// resultCh carries the token-exchange outcome back to the handler that
-	// delivered the code, so the browser page reports what actually happened.
+	// resultCh carries the token-exchange outcome to the callback handler.
 	resultCh chan error
 }
 
-// startCallbackServer binds a local listener and starts serving the callback handler.
-// Returns the server (for shutdown) and the redirect URI with the actual bound port.
-// A non-zero port is never swapped for another: providers match redirect_uri
-// exactly, so a fallback port only fails later at the provider.
+// startCallbackServer binds a listener and serves the callback handler.
 func startCallbackServer(host string, port int, state, callbackPath string) (*callbackServer, error) {
 	listener, err := net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(port)))
 	if err != nil {
@@ -106,11 +97,9 @@ func startCallbackServer(host string, port int, state, callbackPath string) (*ca
 	errCh := make(chan error, 1)
 	resultCh := make(chan error, 1)
 
-	// claimed admits exactly one code per flow: the channel alone would take
-	// a retried callback again once the flow drained it for the exchange.
+	// claimed admits exactly one code per flow.
 	var claimed atomic.Bool
-	// trySendErr is a non-blocking send that drops duplicates: a server
-	// error racing a successful callback must not block.
+	// trySendErr is a non-blocking send that drops duplicates.
 	trySendErr := func(err error) {
 		select {
 		case errCh <- err:
@@ -121,8 +110,7 @@ func startCallbackServer(host string, port int, state, callbackPath string) (*ca
 	mux := http.NewServeMux()
 	mux.HandleFunc(callbackPath, func(w http.ResponseWriter, r *http.Request) {
 		slog.Debug("oauth: callback received", "has_code", r.URL.Query().Has("code"), "error", r.URL.Query().Get("error"))
-		// A wrong state is a stale tab (or forgery): reject this request but
-		// keep waiting for the real callback rather than ending the flow.
+		// A wrong state is rejected; the flow keeps waiting.
 		if r.URL.Query().Get("state") != state {
 			slog.Warn("oauth: callback state mismatch; ignored")
 			writePage(w, "Sign-in link out of date", "Finish sign-in in the newest tab, or reconnect from "+brand.Name+".")
@@ -142,9 +130,8 @@ func startCallbackServer(host string, port int, state, callbackPath string) (*ca
 			writePage(w, "Already received", "You can close this tab.")
 			return
 		}
-		codeCh <- code // buffered 1 and claimed once, so this never blocks
-		// Hold the response until the code exchange finishes so the page
-		// never claims success for a sign-in that failed.
+		codeCh <- code // buffered 1 and claimed once; never blocks
+		// Hold the response until the code exchange finishes.
 		var exchangeErr error
 		select {
 		case exchangeErr = <-resultCh:
@@ -178,14 +165,12 @@ func startCallbackServer(host string, port int, state, callbackPath string) (*ca
 
 // writePage renders a minimal result page; both strings are escaped.
 func writePage(w http.ResponseWriter, title, msg string) {
-	_, _ = fmt.Fprintf(w, "<html><body><h1>%s</h1><p>%s</p></body></html>", html.EscapeString(title), html.EscapeString(msg)) // client may have disconnected; not actionable
+	_, _ = fmt.Fprintf(w, "<html><body><h1>%s</h1><p>%s</p></body></html>", html.EscapeString(title), html.EscapeString(msg)) // write result dropped
 }
 
-// close shuts the server down gracefully so a handler still writing the
-// result page finishes, then force-closes anything left.
+// close shuts down gracefully, then force-closes anything left.
 func (s *callbackServer) close() {
-	// A handler can be waiting for an exchange that never ran (flow ended
-	// on error or cancel); feed it so Shutdown does not wait out the timeout.
+	// Release a handler still waiting for the exchange result.
 	select {
 	case s.resultCh <- errSignInEnded:
 	default:
@@ -194,11 +179,11 @@ func (s *callbackServer) close() {
 	defer cancel()
 	if err := s.srv.Shutdown(ctx); err != nil {
 		slog.Debug("oauth: callback server shutdown", "err", err)
-		_ = s.srv.Close() // already logged above; nothing further to do
+		_ = s.srv.Close() // close error dropped
 	}
 }
 
-// resolvedCallback returns the callback path and redirect host with defaults applied.
+// resolvedCallback returns callback path and redirect host, defaults applied.
 func (cfg *browserFlowConfig) resolvedCallback() (path, host string, err error) {
 	path = cfg.CallbackPath
 	if path == "" {
@@ -215,10 +200,8 @@ func (cfg *browserFlowConfig) resolvedCallback() (path, host string, err error) 
 }
 
 // browserFlow runs the Authorization Code + PKCE flow.
-// It starts a local HTTP server, opens the browser, waits for the callback,
-// and exchanges the auth code for tokens.
 func browserFlow(ctx context.Context, cfg browserFlowConfig, callbacks *FlowCallbacks) (*tokenResponse, error) {
-	// A flow cancelled before it starts must not bind the port or open a tab.
+	// A cancelled flow returns before binding the port.
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -265,8 +248,7 @@ func browserFlow(ctx context.Context, cfg browserFlowConfig, callbacks *FlowCall
 		callbacks.OnBrowserOpen(authURL)
 	}
 	if err := openBrowser(authURL); err != nil {
-		// A caller that was handed the URL can show it, so the person
-		// can still open it by hand (over SSH, with no browser).
+		// Fail only when no caller was handed the URL.
 		if !told {
 			return nil, fmt.Errorf("open browser: %w (URL: %s)", err, authURL)
 		}
@@ -283,8 +265,7 @@ func browserFlow(ctx context.Context, cfg browserFlowConfig, callbacks *FlowCall
 		return nil, ctx.Err()
 	}
 
-	// Exchange auth code for tokens; the waiting callback handler renders
-	// the outcome (resultCh is buffered, so this never blocks).
+	// Exchange the code; the callback handler renders the outcome.
 	tr, err := exchangeCode(ctx, cfg.TokenURL, cfg.ClientID, code, cb.redirectURI, p.verifier)
 	cb.resultCh <- err
 	if err != nil {
@@ -306,8 +287,7 @@ func exchangeCode(ctx context.Context, tokenURL, clientID, code, redirectURI, co
 	})
 }
 
-// openBrowser is the flow's browser opener; a var so tests can assert a
-// flow never reaches it.
+// openBrowser is the flow's browser opener, replaceable in tests.
 var openBrowser = OpenBrowser
 
 // OpenBrowser opens u in the user's default browser.

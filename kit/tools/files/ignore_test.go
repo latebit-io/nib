@@ -11,9 +11,7 @@ import (
 	"github.com/latebit-io/nib/kit/tools/search"
 )
 
-// TestGitignore: glob and search leave out what the repository's
-// .gitignore files do, a nearer file and a later line deciding; a
-// directory asked for by name is still searched.
+// TestGitignore checks glob and search honour .gitignore files.
 func TestGitignore(t *testing.T) {
 	root, tools := workspace(t)
 	for name, body := range map[string]string{
@@ -56,7 +54,7 @@ func TestGitignore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = ft.Close() }() // read-only handle; nothing to flush
+	defer func() { _ = ft.Close() }() // close error dropped
 	results, err := ft.Search(context.Background(), "", "needle", search.Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -84,9 +82,7 @@ func TestGlob_SaysWhenThereAreMore(t *testing.T) {
 	}
 }
 
-// TestGitignore_GitRules: as git, a linked .gitignore is not read, an
-// escaped trailing space is the name's, and "dir/**" leaves dir for a
-// negation inside it; a default skip is searched when named.
+// TestGitignore_GitRules checks linked files, escaped spaces, "dir/**", named skips.
 func TestGitignore_GitRules(t *testing.T) {
 	root, tools := workspace(t)
 	for name, body := range map[string]string{
@@ -118,8 +114,7 @@ func TestGitignore_GitRules(t *testing.T) {
 	}
 }
 
-// TestListing: past the cap it says more exist; a walk cut short says
-// only that it stopped.
+// TestListing checks the notes on capped and cut-short listings.
 func TestListing(t *testing.T) {
 	if got := listing(nil, true); got != "[the search stopped before the end; narrow the pattern or path]" {
 		t.Errorf("cut, nothing found: %q", got)

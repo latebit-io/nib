@@ -5,8 +5,7 @@ import (
 	"testing"
 )
 
-// TestConfigDir: the directory is .nib in the home, unless the variable
-// names another.
+// TestConfigDir checks the .nib default and the variable's override.
 func TestConfigDir(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

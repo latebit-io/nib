@@ -27,7 +27,7 @@ func (t funcTool) Execute(ctx context.Context, call llm.ToolCall) ToolResult { r
 // boom is a tool body that panics.
 func boom(context.Context, llm.ToolCall) ToolResult { panic("tool bug") }
 
-// callsOf returns n calls to tool, with ids c0, c1, …
+// callsOf returns n calls to tool, ids c0 onwards.
 func callsOf(tool string, n int) []llm.ToolCall {
 	calls := make([]llm.ToolCall, n)
 	for i := range calls {
@@ -41,7 +41,7 @@ func admit(names ...string) func(string) bool {
 	return func(name string) bool { return slices.Contains(names, name) }
 }
 
-// toolTrace returns the run's ToolStart/ToolEnd events as "start c0", "end c0", …
+// toolTrace renders ToolStart/ToolEnd events as "start c0", "end c0".
 func toolTrace(events []event.Event) []string {
 	var trace []string
 	for _, ev := range events {
@@ -55,8 +55,7 @@ func toolTrace(events []event.Event) []string {
 	return trace
 }
 
-// endsSorted sorts each run of consecutive "end" entries: calls that ran
-// together end in whatever order they finished.
+// endsSorted sorts each run of consecutive "end" entries.
 func endsSorted(trace []string) []string {
 	sorted := slices.Clone(trace)
 	for from := 0; from < len(sorted); {
@@ -70,9 +69,7 @@ func endsSorted(trace []string) []string {
 	return sorted
 }
 
-// TestParallelTools_RunTogetherResultsInOrder: no call returns until all
-// are running, so the batch finishes only if it is concurrent. The last
-// call returns first: hooks and ToolEnd follow, the transcript does not.
+// TestParallelTools_RunTogetherResultsInOrder checks calls run concurrently, results in call order.
 func TestParallelTools_RunTogetherResultsInOrder(t *testing.T) {
 	t.Parallel()
 
@@ -125,9 +122,7 @@ func TestParallelTools_RunTogetherResultsInOrder(t *testing.T) {
 	}
 }
 
-// TestParallelTools_EndsArriveAsCallsFinish: a slow call must not hold
-// back a finished sibling's ToolEnd. c0 returns only once c1's ToolEnd has
-// been seen, so reporting at the end of the batch would never get there.
+// TestParallelTools_EndsArriveAsCallsFinish checks ToolEnd arrives while a sibling still runs.
 func TestParallelTools_EndsArriveAsCallsFinish(t *testing.T) {
 	t.Parallel()
 
@@ -170,8 +165,7 @@ func TestParallelTools_EndsArriveAsCallsFinish(t *testing.T) {
 	}
 }
 
-// TestParallelTools_Batches covers which calls of a batch run together
-// and what hooks do to them. Whatever happens, every call is answered.
+// TestParallelTools_Batches checks which calls of a batch run together.
 func TestParallelTools_Batches(t *testing.T) {
 	t.Parallel()
 
@@ -200,7 +194,7 @@ func TestParallelTools_Batches(t *testing.T) {
 	terminate := func(context.Context, AfterToolCallInput) (AfterToolCallResult, error) {
 		return AfterToolCallResult{Terminate: true}, nil
 	}
-	// call builds one call; the driver registers tools "echo" and "other".
+	// call builds one call; registered tools are "echo", "other".
 	call := func(id, tool string) llm.ToolCall { return llmtest.Call(id, tool, "{}") }
 	oneByOne := []string{"start c0", "end c0", "start c1", "end c1"}
 	together := []string{"start c0", "start c1", "end c0", "end c1"}
@@ -263,7 +257,7 @@ func TestParallelTools_Batches(t *testing.T) {
 			wantResults: []string{"c0=ok", "c1=" + unfinishedToolResult},
 		},
 		{
-			// c1 ran as well: its result is kept, only c0's is withheld.
+			// c1's result is kept; only c0's is withheld.
 			name: "AfterToolCall fails: later results stand too", calls: callsOf("echo", 2), fn: ok, admitted: admit("echo"),
 			hooks: Hooks{AfterToolCall: failC0After},
 			want:  event.EndError, wantTrace: []string{"start c0", "start c1", "end c1"},
@@ -303,8 +297,7 @@ func TestParallelTools_Batches(t *testing.T) {
 	}
 }
 
-// TestParallelTools_Bounded: a large batch never has more than
-// maxParallelTools calls executing at once.
+// TestParallelTools_Bounded checks at most maxParallelTools calls execute at once.
 func TestParallelTools_Bounded(t *testing.T) {
 	t.Parallel()
 
@@ -339,9 +332,7 @@ func TestParallelTools_Bounded(t *testing.T) {
 	}
 }
 
-// TestParallelTools_CancelWhileSlotsAreFull: the run is cancelled once
-// every slot is taken. No waiting call may start, the calls that ran keep
-// their results, and the rest are answered as unfinished.
+// TestParallelTools_CancelWhileSlotsAreFull checks no waiting call starts after a cancel.
 func TestParallelTools_CancelWhileSlotsAreFull(t *testing.T) {
 	t.Parallel()
 
@@ -387,8 +378,7 @@ func TestParallelTools_CancelWhileSlotsAreFull(t *testing.T) {
 	}
 }
 
-// TestTools_NotStartedAfterCancel: a cancel that lands while BeforeToolCall
-// runs must keep the tool from starting, on the one-call path too.
+// TestTools_NotStartedAfterCancel checks a tool cancelled during BeforeToolCall never starts.
 func TestTools_NotStartedAfterCancel(t *testing.T) {
 	t.Parallel()
 

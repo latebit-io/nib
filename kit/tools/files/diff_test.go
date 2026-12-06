@@ -8,8 +8,7 @@ import (
 	"testing"
 )
 
-// TestDiff: changed lines come with a little context; a long unchanged
-// run between two changes is one line, and a long change is cut.
+// TestDiff checks context, collapsed unchanged runs and the cap.
 func TestDiff(t *testing.T) {
 	var before, after []string
 	for i := range 20 {
@@ -30,15 +29,14 @@ func TestDiff(t *testing.T) {
 	}
 }
 
-// TestPreview: an edit is previewed as the tool would make it, a write
-// against the file as it is, and a failing edit says why.
+// TestPreview checks edit, write and failing-edit previews.
 func TestPreview(t *testing.T) {
 	root, _ := workspace(t)
 	ft, err := New(root, filepath.Join(root, "pkg"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = ft.Close() }() // read-only handle; nothing to flush
+	defer func() { _ = ft.Close() }() // close error dropped
 	if got := ft.PreviewEdit(`{"path":"a.go","old_string":"     3\tfunc A() {}","new_string":"     3\tfunc A() int { return 1 }"}`); !strings.Contains(got, "-func A() {}\n+func A() int { return 1 }") {
 		t.Errorf("edit preview = %q", got)
 	}
@@ -50,7 +48,7 @@ func TestPreview(t *testing.T) {
 	}
 }
 
-// TestDiff_FinalNewline: a newline added or removed at the end shows.
+// TestDiff_FinalNewline checks a final newline added or removed shows.
 func TestDiff_FinalNewline(t *testing.T) {
 	if got, want := diff("a\n", "a"), "@@ line 1 @@\n-a\n+a\n\\ No newline at end of file"; got != want {
 		t.Errorf("diff = %q; want %q", got, want)
@@ -60,8 +58,7 @@ func TestDiff_FinalNewline(t *testing.T) {
 	}
 }
 
-// TestPreviewWrite_UnreadableFile: a file the preview cannot show is not
-// presented as new: the write would replace it.
+// TestPreviewWrite_UnreadableFile checks an unreadable file is reported as replaced.
 func TestPreviewWrite_UnreadableFile(t *testing.T) {
 	root, _ := workspace(t)
 	if err := os.WriteFile(filepath.Join(root, "pkg", "blob.bin"), []byte("a\x00b"), 0o644); err != nil {
@@ -71,7 +68,7 @@ func TestPreviewWrite_UnreadableFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = ft.Close() }() // read-only handle; nothing to flush
+	defer func() { _ = ft.Close() }() // close error dropped
 	if got := ft.PreviewWrite(`{"path":"blob.bin","content":"x\n"}`); !strings.HasPrefix(got, "(replaces a file that cannot be shown: ") {
 		t.Errorf("preview = %q", got)
 	}

@@ -7,9 +7,7 @@ import (
 	"github.com/latebit-io/nib/ai/llm"
 )
 
-// NewTool returns a [Tool] whose schema comes from the struct A (see
-// [llm.SchemaFor]) and whose arguments are validated and decoded before
-// run. An error from either reaches the model. Panics if A has no schema.
+// NewTool returns a [Tool] whose schema comes from A.
 func NewTool[A any](name, description string, run func(ctx context.Context, args A) (string, error)) Tool {
 	return NewResultTool(name, description, func(ctx context.Context, args A) (ToolResult, error) {
 		content, err := run(ctx, args)
@@ -17,8 +15,7 @@ func NewTool[A any](name, description string, run func(ctx context.Context, args
 	})
 }
 
-// NewResultTool is [NewTool] for a tool that returns a whole [ToolResult],
-// such as one with [Media]. An error from run is the result instead.
+// NewResultTool is [NewTool] for tools returning a whole [ToolResult].
 func NewResultTool[A any](name, description string, run func(ctx context.Context, args A) (ToolResult, error)) Tool {
 	params, err := llm.SchemaFor[A]()
 	if err != nil {
@@ -32,7 +29,7 @@ func NewResultTool[A any](name, description string, run func(ctx context.Context
 	}
 }
 
-// typedTool is the [Tool] built by [NewResultTool]. It holds no mutable state.
+// typedTool is the immutable [Tool] built by [NewResultTool].
 type typedTool[A any] struct {
 	def llm.ToolDef
 	run func(ctx context.Context, args A) (ToolResult, error)

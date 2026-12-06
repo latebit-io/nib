@@ -10,8 +10,7 @@ import (
 	"github.com/latebit-io/nib/ai/llmtest"
 )
 
-// TestAgentEnd_AbortCause: an aborted run says who ended it. Each row
-// stops a run that is under way and checks AgentEnd.Err.
+// TestAgentEnd_AbortCause checks AgentEnd.Err says who aborted the run.
 func TestAgentEnd_AbortCause(t *testing.T) {
 	t.Parallel()
 
@@ -19,7 +18,7 @@ func TestAgentEnd_AbortCause(t *testing.T) {
 	tests := []struct {
 		name string
 		stop func(a *Agent, cancel context.CancelCauseFunc)
-		// want are all matched with errors.Is; not is what Err must not be.
+		// Err must match every want and never match not.
 		want []error
 		not  error
 	}{

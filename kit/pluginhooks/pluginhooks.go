@@ -1,6 +1,4 @@
-// Package pluginhooks runs installed plugins' hooks as Claude Code does:
-// around tool calls (as [kit.Hooks]), on a submitted prompt, when the
-// agent or a subagent stops, and when a session starts and ends.
+// Package pluginhooks runs installed plugins' hooks.
 package pluginhooks
 
 import (
@@ -28,8 +26,7 @@ import (
 	"github.com/latebit-io/nib/kit/tools/todo"
 )
 
-// promptTimeout bounds a UserPromptSubmit hook that sets no timeout, as
-// Claude Code does: the person waits on it.
+// promptTimeout bounds a UserPromptSubmit hook that sets no timeout.
 const promptTimeout = 30 * time.Second
 
 // maxHooksFile caps one plugin's hooks file.
@@ -41,14 +38,11 @@ type Source struct {
 	Plugin string
 	// Config is the parsed hooks file.
 	Config hookspec.Config
-	// Env is what the plugin's hooks also see: its root and data
-	// directories, under nib's names and Claude Code's.
+	// Env holds extra variables the plugin's hooks see.
 	Env map[string]string
 }
 
-// FromPlugins loads the hooks of the trusted plugins among active; one
-// that is not trusted runs none, since hooks are shell commands, and the
-// caller says so. A file that cannot be used is reported; the rest load.
+// FromPlugins loads hooks of the trusted plugins among active.
 func FromPlugins(store *pluginstore.Store, active []pluginstore.ActivePlugin) ([]Source, []error) {
 	var sources []Source
 	var errs []error
@@ -80,7 +74,7 @@ func FromPlugins(store *pluginstore.Store, active []pluginstore.ActivePlugin) ([
 	return sources, errs
 }
 
-// Dispatcher runs the hooks of every source. A nil *Dispatcher runs nothing.
+// Dispatcher runs the hooks of every source.
 type Dispatcher struct {
 	dir     string // the project root: hooks run here
 	session string
@@ -95,15 +89,13 @@ type Dispatcher struct {
 	say    func(plugin, text string) // where a hook's note for the person goes
 }
 
-// Asker puts a hook's question about a call to the person. asked is
-// false when the session has nobody to ask.
+// Asker asks the person a hook's question about a call.
 type Asker func(ctx context.Context, c kit.BeforeToolCallInput, reason string) (allowed, asked bool, err error)
 
-// logged is where a hook's note goes when no frontend takes it.
+// logged writes a hook's note to the log.
 func logged(plugin, text string) { slog.Info("a hook's note", "plugin", plugin, "note", text) }
 
-// SetMessenger sets where a hook's note for the person (systemMessage)
-// is shown, with the plugin it came from. Without one it is logged.
+// SetMessenger sets where a hook's systemMessage note is shown.
 func (d *Dispatcher) SetMessenger(say func(plugin, text string)) {
 	if d == nil || say == nil {
 		return
@@ -113,13 +105,12 @@ func (d *Dispatcher) SetMessenger(say func(plugin, text string)) {
 	d.mu.Unlock()
 }
 
-// nobody is the [Asker] of a session with nobody to ask.
+// nobody is the [Asker] when a session cannot ask.
 func nobody(context.Context, kit.BeforeToolCallInput, string) (allowed, asked bool, err error) {
 	return false, false, nil
 }
 
-// SetJudge sets what decides on a call whose arguments a hook wrote: the
-// host's own check let through the ones the model gave, not these.
+// SetJudge sets who decides on calls with hook-written arguments.
 func (d *Dispatcher) SetJudge(judge func(context.Context, kit.BeforeToolCallInput) (kit.BeforeToolCallResult, error)) {
 	if d == nil {
 		return
@@ -129,8 +120,7 @@ func (d *Dispatcher) SetJudge(judge func(context.Context, kit.BeforeToolCallInpu
 	d.mu.Unlock()
 }
 
-// SetAsker sets who answers a hook that asks about a call. Without one
-// such a call is refused.
+// SetAsker sets who answers hooks that ask about calls.
 func (d *Dispatcher) SetAsker(ask Asker) {
 	if d == nil || ask == nil {
 		return
@@ -140,24 +130,20 @@ func (d *Dispatcher) SetAsker(ask Asker) {
 	d.mu.Unlock()
 }
 
-// setBoth sets a variable under nib's name, which an installed plugin
-// reads, and Claude Code's, which a program the plugin runs may read.
+// setBoth sets value under nib's name and Claude Code's.
 func setBoth(env map[string]string, name, value string) {
 	env[brand.EnvPrefix+name] = value
 	env["CLAUDE_"+name] = value
 }
 
-// New returns a dispatcher for sources, run in dir (CLAUDE_PROJECT_DIR)
-// for the session named sessionID.
+// New returns a dispatcher for sources, run in dir.
 func New(dir, sessionID string, sources []Source) *Dispatcher {
 	d := &Dispatcher{dir: dir, session: sessionID, passed: map[string]string{}, ask: nobody, say: logged}
 	d.SetSources(sources)
 	return d
 }
 
-// SetSources replaces the hooks the dispatcher runs, as when a plugin is
-// switched during a session. A transcript asked for while there were
-// none starts now.
+// SetSources replaces the hooks the dispatcher runs.
 func (d *Dispatcher) SetSources(sources []Source) {
 	if d == nil {
 		return
@@ -199,9 +185,7 @@ func (d *Dispatcher) has(ev hookspec.Event) bool {
 	return false
 }
 
-// Hooks returns the tool-call hooks: PreToolUse before each call, and
-// PostToolUse after one that ran. None when no hook is about tools
-// and no transcript is kept.
+// Hooks returns the tool-call hooks: PreToolUse and PostToolUse.
 func (d *Dispatcher) Hooks() kit.Hooks {
 	if !d.has(hookspec.PreToolUse) && !d.has(hookspec.PostToolUse) && d.transcript() == "" {
 		return kit.Hooks{}
@@ -216,10 +200,7 @@ type job struct {
 	env    map[string]string
 }
 
-// jobs are the runnable hooks of ev whose matcher fits subject: a tool
-// name (matched by Claude Code's names too), why a session starts or
-// ends, a subagent's type, or a notification's type. Events without one
-// ignore the matcher.
+// jobs returns ev's runnable hooks whose matcher fits subject.
 func (d *Dispatcher) jobs(ev hookspec.Event, subject string) []job {
 	if d == nil {
 		return nil
@@ -247,14 +228,12 @@ func (d *Dispatcher) jobs(ev hookspec.Event, subject string) []job {
 	return out
 }
 
-// run runs every hook of ev that fits subject (see jobs), all at once as
-// Claude Code does. fill completes the input, built only when a hook
-// runs. Failures are logged and do not block.
+// run runs ev's hooks that fit subject concurrently.
 func (d *Dispatcher) run(ctx context.Context, ev hookspec.Event, subject string, timeout time.Duration, fill func(*hookrun.Input)) []hookrun.Result {
 	return d.runJobs(ctx, ev, d.jobs(ev, subject), timeout, fill)
 }
 
-// runJobs runs jobs for ev at once and returns their results in order.
+// runJobs runs jobs concurrently and returns results in order.
 func (d *Dispatcher) runJobs(ctx context.Context, ev hookspec.Event, jobs []job, timeout time.Duration, fill func(*hookrun.Input)) []hookrun.Result {
 	if len(jobs) == 0 {
 		return nil
@@ -284,8 +263,7 @@ func (d *Dispatcher) runJobs(ctx context.Context, ev hookspec.Event, jobs []job,
 	return results
 }
 
-// strongest combines the decisions of hooks that ran together: a deny
-// wins over an ask, an ask over an allow, as in Claude Code.
+// strongest combines decisions: deny beats ask, ask beats allow.
 func strongest(results []hookrun.Result) (decision hookrun.Decision, reason string) {
 	rank := map[hookrun.Decision]int{hookrun.Proceed: 0, hookrun.Allow: 1, hookrun.Ask: 2, hookrun.Deny: 3}
 	decision = hookrun.Proceed
@@ -297,8 +275,7 @@ func strongest(results []hookrun.Result) (decision hookrun.Decision, reason stri
 	return decision, reason
 }
 
-// stopped returns the reason of the first hook that asked to end the
-// work ("continue": false).
+// stopped returns the first hook's reason to end work.
 func stopped(results []hookrun.Result) (reason string, ok bool) {
 	for _, r := range results {
 		if r.Stop {
@@ -333,7 +310,7 @@ func (d *Dispatcher) before(ctx context.Context, c kit.BeforeToolCallInput) (kit
 	if decision == hookrun.Deny {
 		return kit.BeforeToolCallResult{Block: true, Reason: "A hook blocked this call: " + cmp.Or(reason, "no reason given")}, nil
 	}
-	// Arguments a hook gives are what the person is asked about and what runs.
+	// Arguments a hook gives replace the call's.
 	args := updated(c.Name, results)
 	if args != nil {
 		c.Args = *args
@@ -358,8 +335,7 @@ func (d *Dispatcher) before(ctx context.Context, c kit.BeforeToolCallInput) (kit
 	d.mu.Lock()
 	judge := d.judge
 	d.mu.Unlock()
-	// A person who was just asked saw these arguments; otherwise the host
-	// decides on them before the call counts as let through.
+	// Unasked hook-written arguments go before the host's judge.
 	if args != nil && decision != hookrun.Ask && judge != nil {
 		if res, err := judge(ctx, c); err != nil || res.Block {
 			return res, err
@@ -371,9 +347,7 @@ func (d *Dispatcher) before(ctx context.Context, c kit.BeforeToolCallInput) (kit
 	return kit.BeforeToolCallResult{Args: args}, nil
 }
 
-// updated returns the arguments a hook gave the call in place of its
-// own (updatedInput, the whole input), in nib's names; nil when none
-// did. Among several the last one given stands.
+// updated returns the last hook-given arguments in nib's names.
 func updated(tool string, results []hookrun.Result) *string {
 	var args *string
 	for _, r := range results {
@@ -390,8 +364,7 @@ func updated(tool string, results []hookrun.Result) *string {
 			obj["path"] = path
 			delete(obj, "file_path")
 		}
-		// A patch is its text: what its hooks were shown beside it is not sent
-		// back, and a rewrite of only that leaves the patch as it was.
+		// A patch's file_path and edits are not sent back.
 		if tool == files.PatchName {
 			delete(obj, "file_path")
 			delete(obj, "edits")
@@ -411,8 +384,7 @@ func updated(tool string, results []hookrun.Result) *string {
 	return args
 }
 
-// fileTool reports whether tool is one whose path Claude Code names
-// file_path.
+// fileTool reports whether hooks see tool's path as file_path.
 func fileTool(tool string) bool {
 	switch ccName(tool) {
 	case "Read", "Write", "Edit":
@@ -426,7 +398,7 @@ func (d *Dispatcher) after(ctx context.Context, c kit.AfterToolCallInput) (kit.A
 	notes, ran := d.passed[c.CallID]
 	delete(d.passed, c.CallID)
 	d.mu.Unlock()
-	// A call that was blocked did not run: Claude Code fires no PostToolUse for it.
+	// A blocked call gets no PostToolUse.
 	if !ran {
 		return kit.AfterToolCallResult{}, nil
 	}
@@ -442,15 +414,14 @@ func (d *Dispatcher) after(ctx context.Context, c kit.AfterToolCallInput) (kit.A
 	if notes != "" {
 		added = append(added, notes)
 	}
-	// The call already ran: a block can only tell the model why.
+	// A deny adds its reason for the model.
 	if decision, reason := strongest(results); decision == hookrun.Deny {
 		added = append(added, "A hook objected to this call: "+cmp.Or(reason, "no reason given"))
 	}
 	if text := contexts(results); text != "" {
 		added = append(added, text)
 	}
-	// What a hook gives in place of the output is what the model reads; the
-	// tool has run all the same.
+	// A hook's replacement output is what the model reads.
 	output, replaced := replacement(results)
 	if len(added) == 0 && !replaced {
 		return kit.AfterToolCallResult{}, nil
@@ -462,16 +433,14 @@ func (d *Dispatcher) after(ctx context.Context, c kit.AfterToolCallInput) (kit.A
 		output += "\n\n" + strings.Join(added, "\n")
 	}
 	res := kit.AfterToolCallResult{Content: &output}
-	// A hook's output replaces the tool's whole: its pictures go with its text.
+	// A replaced output drops the tool's media too.
 	if replaced {
 		res.Media = &kit.Media{}
 	}
 	return res, nil
 }
 
-// replacement returns the output a hook gave for the tool's own, as text;
-// the last one given stands. A string is taken as it is, a shell result
-// by its stdout and stderr, and any other shape as its JSON.
+// replacement returns the last hook-given output, as text.
 func replacement(results []hookrun.Result) (text string, ok bool) {
 	for _, r := range results {
 		if len(r.UpdatedOutput) == 0 || string(r.UpdatedOutput) == "null" {
@@ -501,9 +470,7 @@ func (e *BlockedError) Error() string {
 	return "a hook blocked the prompt: " + cmp.Or(e.Reason, "no reason given")
 }
 
-// Prompt runs the UserPromptSubmit hooks on what the person typed and
-// returns the prompt to send, with any context the hooks added. A hook
-// that blocks, or ends the work, returns a [*BlockedError].
+// Prompt runs the UserPromptSubmit hooks on the person's prompt.
 func (d *Dispatcher) Prompt(ctx context.Context, prompt string) (string, error) {
 	results := d.run(ctx, hookspec.UserPromptSubmit, "", promptTimeout, func(in *hookrun.Input) { in.Prompt = prompt })
 	if reason, ok := stopped(results); ok {
@@ -518,14 +485,12 @@ func (d *Dispatcher) Prompt(ctx context.Context, prompt string) (string, error) 
 	return prompt, nil
 }
 
-// SessionStart runs the SessionStart hooks; source is why the session
-// starts, such as "startup". It returns the context they add.
+// SessionStart runs the SessionStart hooks and returns their context.
 func (d *Dispatcher) SessionStart(ctx context.Context, source string) string {
 	return contexts(d.run(ctx, hookspec.SessionStart, source, 0, func(in *hookrun.Input) { in.Source = source }))
 }
 
-// SessionStartOf runs the session-start hooks of one plugin, for one
-// switched on while the session runs, and returns their context.
+// SessionStartOf runs one plugin's session-start hooks, returning their context.
 func (d *Dispatcher) SessionStartOf(ctx context.Context, plugin, source string) string {
 	jobs := slices.DeleteFunc(d.jobs(hookspec.SessionStart, source), func(j job) bool { return j.plugin != plugin })
 	return contexts(d.runJobs(ctx, hookspec.SessionStart, jobs, 0, func(in *hookrun.Input) { in.Source = source }))
@@ -537,9 +502,7 @@ func (d *Dispatcher) SessionEnd(ctx context.Context, reason string) {
 	d.dropTranscript()
 }
 
-// Stop runs the Stop hooks when the agent has finished answering. A block
-// returns its reason, to send next; ending the work ("continue": false)
-// wins over that. active says the agent is going on because of one.
+// Stop runs the Stop hooks after the agent answers.
 func (d *Dispatcher) Stop(ctx context.Context, last string, active bool) string {
 	results := d.run(ctx, hookspec.Stop, "", 0, func(in *hookrun.Input) {
 		in.LastAssistantMessage, in.StopHookActive = last, &active
@@ -553,25 +516,21 @@ func (d *Dispatcher) Stop(ctx context.Context, last string, active bool) string 
 	return ""
 }
 
-// SubagentStop runs the SubagentStop hooks after a subagent of type
-// agentType finished, for their side effects.
+// SubagentStop runs the SubagentStop hooks after a subagent finishes.
 func (d *Dispatcher) SubagentStop(ctx context.Context, agentType, last string) {
 	d.run(ctx, hookspec.SubagentStop, agentType, 0, func(in *hookrun.Input) {
 		in.AgentType, in.LastAssistantMessage = agentType, last
 	})
 }
 
-// Notification runs the Notification hooks of kind, such as
-// permission_prompt, for their side effects: they cannot block anything.
+// Notification runs the Notification hooks of kind.
 func (d *Dispatcher) Notification(ctx context.Context, kind, message string) {
 	d.run(ctx, hookspec.Notification, kind, 0, func(in *hookrun.Input) {
 		in.NotificationType, in.Message = kind, message
 	})
 }
 
-// ccResponse shapes a tool's result as a hook expects it: a shell result
-// as an object with its stdout (nib's shell has one stream), a to-do list
-// that was set as that list; other results, and failures, stay text.
+// ccResponse shapes a tool's result as hooks expect it.
 func ccResponse(tool, args string, result kit.ToolResult) any {
 	content := result.Content
 	switch ccName(tool) {
@@ -581,7 +540,7 @@ func ccResponse(tool, args string, result kit.ToolResult) any {
 		if result.IsError {
 			return content
 		}
-		// The list as set; the one before is not kept, so it is not given.
+		// Gives the list as set, without the one before.
 		if items, err := todo.Parse(args); err == nil {
 			return map[string]any{"newTodos": items}
 		}
@@ -589,8 +548,7 @@ func ccResponse(tool, args string, result kit.ToolResult) any {
 	return content
 }
 
-// ccName is the name a hook knows a tool by: Claude Code's, where nib's
-// tool has one.
+// ccName returns the name hooks know a tool by.
 func ccName(tool string) string {
 	if cc, ok := hookmap.CCName(tool); ok {
 		return cc
@@ -598,14 +556,10 @@ func ccName(tool string) string {
 	return tool
 }
 
-// ccInput passes a call's arguments as Claude Code names them: nib's file
-// tools say path for file_path. file_path is always the path the tool
-// uses, never one the call sets beside it: a hook judges the file read.
+// ccInput returns a call's arguments under Claude Code's names.
 func ccInput(tool, args string) json.RawMessage { return ccInputs(tool, args)[0] }
 
-// ccInputs is the input of each run of a tool's hooks. A patch has one
-// for each file it changes, shaped as Claude Code's MultiEdit: a hook
-// that guards a path or reads the edits sees every file.
+// ccInputs returns one input per run of tool's hooks.
 func ccInputs(tool, args string) []json.RawMessage {
 	var obj map[string]json.RawMessage
 	if json.Unmarshal([]byte(args), &obj) != nil {

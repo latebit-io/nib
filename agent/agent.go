@@ -1,6 +1,4 @@
-// Package agent implements a generic, embeddable LLM agent loop: it owns
-// the conversation, dispatches tool calls and emits lifecycle events.
-// Applications add their tools via [Tool] and their behavior via [Hooks].
+// Package agent implements a generic, embeddable LLM agent loop.
 package agent
 
 import (
@@ -15,77 +13,54 @@ import (
 	"github.com/latebit-io/nib/ai/llm"
 )
 
-// Options bundles the construction-time inputs for [New]. Every field
-// other than Provider is optional.
+// Options holds the construction-time inputs for [New].
 type Options struct {
 	// Provider is the LLM provider used for every turn. Required.
 	Provider llm.Provider
 
-	// Events receives lifecycle events; nil discards them (enough for a
-	// host that only uses [Agent.Run]). A non-nil channel must be drained
-	// until AgentEnd: control events wait for the reader, streaming ones drop.
+	// Events receives lifecycle events; nil discards them.
 	Events chan<- event.Event
 
-	// SystemPrompt is the system message prepended to every run's
-	// transcript. Empty means "no system message." Application layers
-	// compose their prompt and pass the result here.
+	// SystemPrompt is the system message prepended to run transcripts.
 	SystemPrompt string
 
-	// Tools are the tool implementations registered against this agent.
-	// The agent advertises Definition() of each to the LLM and routes
-	// tool calls to Execute(). Tools share the agent's lifetime.
+	// Tools are the tool implementations registered with this agent.
 	Tools []Tool
 
-	// MaxTurns caps LLM turns taken without an intervening reply; zero means
-	// unlimited. At the cap the run emits [event.MaxTurnsReached] and ends
-	// with a well-formed transcript, after [Hooks.OnMaxTurns] had its say.
+	// MaxTurns caps LLM turns taken without an intervening reply.
 	MaxTurns int
 
-	// OneShot ends the run once a turn has no tool calls and no steering
-	// or follow-up is queued, instead of parking. [Hooks.BeforePark] and
-	// [event.AgentParked] are skipped and [Agent.Reply] returns false.
+	// OneShot ends the run once no work is queued.
 	OneShot bool
 
-	// ParallelTools admits tools, by name, to run together when the model
-	// calls several in a row. Hooks stay serial: BeforeToolCall for the whole
-	// batch first, AfterToolCall as each call finishes. Results keep call order.
+	// ParallelTools reports, by name, which tools may run together.
 	ParallelTools func(name string) bool
 
-	// Hooks are the application-layer extension points. Nil disables a
-	// given hook; the agent skips it without ceremony.
+	// Hooks are the application-layer extension points.
 	Hooks Hooks
 }
 
-// Agent runs the multi-turn LLM loop on one goroutine. Drive it with
-// [Agent.Prompt] / [Agent.Reply] and the events channel, or call
-// [Agent.Run]. Methods are goroutine-safe; hooks must not block forever.
+// Agent runs the multi-turn LLM loop on one goroutine.
 type Agent struct {
 	provider     llm.Provider
 	events       chan<- event.Event
 	systemPrompt string
 	tools        map[string]Tool
 	toolDefs     []llm.ToolDef
-	// parallel holds the tools [Options.ParallelTools] admitted, asked once
-	// at construction so no host code runs while a batch is being decided.
+	// parallel holds the tools [Options.ParallelTools] admitted at construction.
 	parallel map[string]bool
 	hooks    Hooks
 	maxTurns int
 	oneShot  bool
-	// closing is closed by [Agent.Close]; it releases a run waiting to
-	// deliver its AgentEnd to a consumer that is gone.
+	// closing, closed by [Agent.Close], releases a run delivering AgentEnd.
 	closing chan struct{}
 
-	// mu guards the run-state fields below. It is NOT held while
-	// invoking the provider, hooks, or tool Execute calls — those
-	// would deadlock the public surface (Reply, State, Abort) the loop
-	// must remain responsive to.
+	// mu guards the fields below, never across provider/hook/tool calls.
 	mu        sync.Mutex
 	running   bool
 	streaming bool
 	cancel    context.CancelCauseFunc
-	// doneCh closes when the latest run has fully unwound, its AgentEnd
-	// delivered. That is after the agent reads as idle (see cleanupRun), so
-	// the next run holds its first event until then. Closed before any run.
+	// doneCh closes after the latest run's AgentEnd; initially closed.
 	doneCh           chan struct{}
 	inputCh          chan llm.Message
 	messages         []llm.Message
@@ -100,40 +75,22 @@ type runResult struct {
 	err error
 }
 
-// ErrInvalidOptions is returned by [New] when Options is missing a required
-// field or contains an inconsistency that would produce an unusable agent
-// (nil tool, empty tool name, duplicate tool name).
+// ErrInvalidOptions is what [New] returns for unusable Options.
 var ErrInvalidOptions = errors.New("agent: invalid options")
 
-// ErrRunInProgress is returned by [Agent.Prompt] when called while a run
-// is already active. Callers must Abort the existing run (and optionally
-// WaitForIdle) before starting a new one.
+// ErrRunInProgress is returned by [Agent.Prompt] during an active run.
 var ErrRunInProgress = errors.New("agent: a run is already in progress")
 
-// ErrClosed is returned by [Agent.Prompt], [Agent.PromptWithMessages] and
-// [Agent.Run] once [Agent.Close] has been called.
+// ErrClosed refuses a run started after [Agent.Close].
 var ErrClosed = errors.New("agent: agent is closed")
 
-// ErrAborted is why a run stopped by [Agent.Abort] ended: the
-// [event.AgentEnd.Err] that tells it from a deadline or a caller that
-// went away. It matches context.Canceled, as the bare ctx error did.
+// ErrAborted is the error of a run [Agent.Abort] stopped.
 var ErrAborted = fmt.Errorf("agent: run aborted: %w", context.Canceled)
 
-// errClosedMidRun is the cause [Agent.Close] aborts a run with. It
-// matches both ErrClosed and, as before causes existed, context.Canceled.
+// errClosedMidRun is the cause [Agent.Close] aborts a run with.
 var errClosedMidRun = fmt.Errorf("%w: %w", ErrClosed, context.Canceled)
 
-// New constructs an Agent from Options. Returns ErrInvalidOptions wrapped
-// with a specific reason when validation fails.
-//
-// Validation rules:
-//   - Provider must be non-nil.
-//   - Each entry in Tools must be non-nil.
-//   - Each tool's Definition().Function.Name must be non-empty.
-//   - Tool names must be unique. A duplicate is a configuration error;
-//     silently overwriting would desync the tools map and toolDefs slice
-//     (the LLM would see the duplicate while only one route exists).
-//   - MaxTurns must not be negative (zero means unlimited).
+// New validates opts and constructs an Agent.
 func New(opts Options) (*Agent, error) {
 	if opts.Provider == nil {
 		return nil, fmt.Errorf("%w: Provider is required", ErrInvalidOptions)
@@ -181,16 +138,7 @@ func New(opts Options) (*Agent, error) {
 	}, nil
 }
 
-// Prompt starts a new run with the given user message. Returns
-// [ErrRunInProgress] when a run is already active; callers must
-// [Agent.Abort] the previous run (and optionally [Agent.WaitForIdle])
-// before starting a new one. Lifecycle progress flows through the events
-// channel; [Agent.WaitForIdle] blocks for run completion.
-//
-// The provided context governs the run's lifetime. Cancelling it is
-// equivalent to [Agent.Abort]: the loop unwinds and emits
-// [event.AgentEnd]. Hooks and tool Execute calls receive a child context
-// derived from this ctx so they unblock alongside the run.
+// Prompt starts a new run from a user message.
 func (a *Agent) Prompt(ctx context.Context, content string) error {
 	msgs := make([]llm.Message, 0, 2)
 	if a.systemPrompt != "" {
@@ -200,25 +148,7 @@ func (a *Agent) Prompt(ctx context.Context, content string) error {
 	return a.startRun(ctx, msgs, a.oneShot, nil)
 }
 
-// PromptWithMessages starts a new run with a caller-supplied initial
-// transcript instead of the [system?, user] slice [Agent.Prompt] builds
-// from [Options.SystemPrompt] + content.
-//
-// Useful for applications that compose dynamic per-run transcripts —
-// e.g. a coding agent that injects file content, context files, and a
-// memory summary alongside the user's goal, with system text that
-// depends on runtime mode and configuration. Such applications should
-// leave [Options.SystemPrompt] empty and drive every run through this
-// method.
-//
-// The agent takes a defensive copy of messages; the caller may mutate
-// its slice after the call returns. An empty slice is rejected with
-// [ErrInvalidOptions] — a run with no initial messages would have
-// nothing to send to the provider on the first turn.
-//
-// Same lifecycle semantics as [Agent.Prompt]: [ErrRunInProgress] when a
-// run is active, ctx cancellation unwinds the loop, [event.AgentEnd]
-// signals completion.
+// PromptWithMessages starts a new run from a caller-supplied transcript.
 func (a *Agent) PromptWithMessages(ctx context.Context, messages []llm.Message) error {
 	if len(messages) == 0 {
 		return fmt.Errorf("%w: messages is empty", ErrInvalidOptions)
@@ -226,9 +156,7 @@ func (a *Agent) PromptWithMessages(ctx context.Context, messages []llm.Message) 
 	return a.startRun(ctx, slices.Clone(messages), a.oneShot, nil)
 }
 
-// Run starts a one-shot run from messages and blocks until it ends. The
-// [event.AgentEnd] is filled in even when err is non-nil: err is its Err
-// (the failure, or the cause of an abort), or why the run never started.
+// Run starts a one-shot run, blocking until it ends.
 func (a *Agent) Run(ctx context.Context, messages []llm.Message) (event.AgentEnd, error) {
 	if len(messages) == 0 {
 		return event.AgentEnd{}, fmt.Errorf("%w: messages is empty", ErrInvalidOptions)
@@ -241,9 +169,7 @@ func (a *Agent) Run(ctx context.Context, messages []llm.Message) (event.AgentEnd
 	return res.end, res.err
 }
 
-// startRun launches a run for [Agent.Prompt], [Agent.PromptWithMessages]
-// and [Agent.Run]. It keeps msgs as passed (callers clone); a non-nil
-// result receives the run's outcome when it ends.
+// startRun launches a run; non-nil result receives its outcome.
 func (a *Agent) startRun(ctx context.Context, msgs []llm.Message, oneShot bool, result chan<- runResult) error {
 	a.mu.Lock()
 	if a.closed {
@@ -255,11 +181,10 @@ func (a *Agent) startRun(ctx context.Context, msgs []llm.Message, oneShot bool, 
 		return ErrRunInProgress
 	}
 
-	// With a cause, so AgentEnd can say who ended an aborted run.
+	// AgentEnd reports the cancel cause of an aborted run.
 	runCtx, cancel := context.WithCancelCause(ctx)
 	previous, doneCh := a.doneCh, make(chan struct{})
-	// A one-shot run never reads a reply; a nil channel makes Reply
-	// refuse instead of queueing input the loop would drop.
+	// A one-shot run has a nil inputCh; Reply refuses.
 	var inputCh chan llm.Message
 	if !oneShot {
 		inputCh = make(chan llm.Message, 1)
@@ -279,18 +204,15 @@ func (a *Agent) startRun(ctx context.Context, msgs []llm.Message, oneShot bool, 
 	return nil
 }
 
-// Reply queues a follow-up for the active run and reports whether it was
-// accepted. It is refused when no run is active, the run is one-shot, or
-// an earlier reply is still queued (the queue holds one).
+// Reply queues a follow-up for the active run.
 func (a *Agent) Reply(ctx context.Context, content string) bool {
 	return a.ReplyMessage(ctx, llm.Message{Content: content})
 }
 
-// ReplyMessage is [Agent.Reply] with a whole message, such as one with
-// images the person attached. It is taken as the person's: role "user".
+// ReplyMessage is [Agent.Reply] with a whole message.
 func (a *Agent) ReplyMessage(_ context.Context, msg llm.Message) bool {
 	msg.Role = "user"
-	// The caller's slice is theirs to change; the images it holds are not.
+	// The agent keeps its own copy of Images.
 	msg.Images = slices.Clone(msg.Images)
 	a.mu.Lock()
 	ch := a.inputCh
@@ -307,9 +229,7 @@ func (a *Agent) ReplyMessage(_ context.Context, msg llm.Message) bool {
 	}
 }
 
-// Abort cancels the current run; a no-op when none is active. The run
-// ends with [event.EndAborted] and [ErrAborted] once the loop unwinds;
-// [Agent.WaitForIdle] blocks until then.
+// Abort cancels the current run, if any.
 func (a *Agent) Abort() {
 	a.mu.Lock()
 	cancel := a.cancel
@@ -319,9 +239,7 @@ func (a *Agent) Abort() {
 	}
 }
 
-// Close aborts the active run, if any, and makes the agent refuse new
-// ones for good. Both happen under the lock that admits runs, so none can
-// start behind it. It does not wait: follow with [Agent.WaitForIdle].
+// Close aborts the active run and refuses new ones.
 func (a *Agent) Close() {
 	a.mu.Lock()
 	if !a.closed {
@@ -335,16 +253,7 @@ func (a *Agent) Close() {
 	}
 }
 
-// ReplaceMessages overwrites the saved transcript with msgs. Returns
-// [ErrRunInProgress] if a run is active — callers must [Agent.Abort]
-// and [Agent.WaitForIdle] before replacing. msgs is cloned; the caller
-// retains ownership of the input slice.
-//
-// Use cases: out-of-band compaction (replace with a smaller slice
-// before the next run resumes) and history reset (pass nil to start
-// the next run from a clean slate). The next [Agent.PromptWithMessages]
-// call will overwrite again — this method only matters when the
-// consumer drives a resume-from-saved-state path.
+// ReplaceMessages overwrites the saved transcript with msgs.
 func (a *Agent) ReplaceMessages(msgs []llm.Message) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -359,9 +268,7 @@ func (a *Agent) ReplaceMessages(msgs []llm.Message) error {
 	return nil
 }
 
-// State returns a read-only snapshot of the agent's current state, safe
-// to read without further synchronization. Its slices and maps are copies;
-// what the messages hold (tool calls, images) is shared: not to be changed.
+// State returns a snapshot of the agent's current state.
 func (a *Agent) State() State {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -378,9 +285,7 @@ func (a *Agent) State() State {
 	}
 }
 
-// WaitForIdle blocks until the latest run, if any, has fully unwound: its
-// [event.AgentEnd] delivered and the loop goroutine gone. A new run can be
-// started sooner than that, as soon as AgentEnd is on its way.
+// WaitForIdle blocks until the latest run has fully unwound.
 func (a *Agent) WaitForIdle() {
 	a.mu.Lock()
 	ch := a.doneCh

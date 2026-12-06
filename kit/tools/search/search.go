@@ -1,6 +1,4 @@
-// Package search provides a project search tool around a caller-supplied
-// [SearchFunc]: kit carries no search engine of its own, so an agent
-// registers whatever backend fits (ripgrep, LSP workspace symbols).
+// Package search wraps a caller's [SearchFunc] as a tool.
 package search
 
 import (
@@ -35,22 +33,19 @@ type Options struct {
 	FileGlob      string // filter files by glob (e.g. "*.go"); empty matches all
 }
 
-// ErrIncomplete is in the chain of the error a [SearchFunc] returns
-// beside valid results when it could not cover the whole tree.
+// ErrIncomplete marks a search that could not cover everything.
 var ErrIncomplete = errors.New("the search is incomplete")
 
-// SearchFunc performs a text search under root for the given pattern.
-// Results returned with an [ErrIncomplete] error are still shown.
+// SearchFunc searches text under root for pattern.
 type SearchFunc func(ctx context.Context, root, pattern string, opts Options) ([]Result, error)
 
-// Tool lets the LLM search for text patterns across the project.
+// Tool searches the project for the LLM's text patterns.
 type Tool struct {
 	projectRoot string
 	search      SearchFunc
 }
 
-// New creates a search tool rooted at projectRoot using the given
-// search backend.
+// New returns a search tool for projectRoot using fn.
 func New(projectRoot string, fn SearchFunc) *Tool {
 	if fn == nil {
 		panic("search.New: nil SearchFunc")
@@ -143,9 +138,7 @@ func (t *Tool) Execute(ctx context.Context, call llm.ToolCall) agent.ToolResult 
 	return agent.ToolResult{Content: sb.String() + incomplete}
 }
 
-// PromptGuidelines returns the usage bullets this tool contributes to a
-// consumer's system prompt (kit.PromptContributor, satisfied
-// structurally — this package cannot import kit).
+// PromptGuidelines returns the tool's usage bullets for system prompts.
 func (t *Tool) PromptGuidelines() []string {
 	return []string{
 		"For code search use `search_project` (not bash with `grep`/`find`/`rg`).",

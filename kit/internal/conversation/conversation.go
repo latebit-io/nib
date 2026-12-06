@@ -1,6 +1,4 @@
-// Package conversation carries one conversation across an agent's runs:
-// what a frontend that talks to a person turn by turn needs under it.
-// A run ends, or is stopped, and the next message goes on from there.
+// Package conversation carries one conversation across an agent's runs.
 package conversation
 
 import (
@@ -16,12 +14,10 @@ import (
 	"github.com/latebit-io/nib/kit/event"
 )
 
-// eventBuffer is the subscription inbox. Tokens arrive in bursts while
-// the frontend is busy showing them.
+// eventBuffer is the subscription inbox's size, in events.
 const eventBuffer = 256
 
-// MaxStopContinuations bounds how often a frontend's stop hook may send
-// the agent back to work before the person speaks again.
+// MaxStopContinuations caps stop-hook continuations between the person's messages.
 const MaxStopContinuations = 3
 
 // Phase is where the conversation is.
@@ -36,21 +32,18 @@ const (
 	Waiting
 )
 
-// Conversation is one agent and what was said so far. It is not safe
-// for concurrent use: one goroutine drives it, reading [Conversation.Events]
-// and handing each to [Conversation.Observe].
+// Conversation is one agent and its transcript; not concurrency-safe.
 type Conversation struct {
 	agent   *kit.Agent
 	system  string // the agent's system prompt, resent with each run
 	sub     *kit.Subscription
 	history []llm.Message // the conversation so far, without the system message
 	phase   Phase
-	// continued counts the messages a stop hook sent since the person spoke.
+	// continued counts stop-hook messages since the person spoke.
 	continued int
 }
 
-// New returns a conversation with agent, subscribed to its events.
-// system is the agent's system prompt: a new run needs it again.
+// New returns a conversation subscribed to agent's events.
 func New(agent *kit.Agent, system string) (*Conversation, error) {
 	c := &Conversation{system: system}
 	if err := c.attach(agent); err != nil {
@@ -61,8 +54,7 @@ func New(agent *kit.Agent, system string) (*Conversation, error) {
 
 // attach subscribes to agent and makes it the conversation's agent.
 func (c *Conversation) attach(agent *kit.Agent) error {
-	// A frontend that falls behind holds the agent up: a dropped token
-	// would be a hole in the answer the person reads.
+	// A frontend that falls behind holds the agent up.
 	sub, err := agent.Subscribe(kit.SubscribeOptions{BufferSize: eventBuffer, OnStreamingFull: kit.Block})
 	if err != nil {
 		return fmt.Errorf("subscribe: %w", err)
@@ -71,7 +63,7 @@ func (c *Conversation) attach(agent *kit.Agent) error {
 	return nil
 }
 
-// Events delivers the agent's events. Read it again after a Swap.
+// Events is the agent's event channel, replaced by Swap.
 func (c *Conversation) Events() <-chan event.Event { return c.sub.Events() }
 
 // Phase returns where the conversation is.
@@ -80,9 +72,7 @@ func (c *Conversation) Phase() Phase { return c.phase }
 // Agent returns the agent the conversation is with now.
 func (c *Conversation) Agent() *kit.Agent { return c.agent }
 
-// Send gives text to the agent as the person's message, with any images
-// they attached: a new run when none is active, a reply to a parked one.
-// During a run, use Reply.
+// Send starts a run or answers a parked one.
 func (c *Conversation) Send(ctx context.Context, text string, images ...llm.Image) error {
 	if c.phase == Idle {
 		return c.start(ctx, text, images)
@@ -93,9 +83,7 @@ func (c *Conversation) Send(ctx context.Context, text string, images ...llm.Imag
 	return nil
 }
 
-// Reply offers text, with any images, to a run that is parked or working,
-// and reports whether the agent took it: a full queue or a run just ended
-// does not.
+// Reply offers text to a run and reports acceptance.
 func (c *Conversation) Reply(ctx context.Context, text string, images ...llm.Image) bool {
 	if !c.agent.ReplyMessage(ctx, llm.Message{Content: text, Images: images}) {
 		return false
@@ -104,8 +92,7 @@ func (c *Conversation) Reply(ctx context.Context, text string, images ...llm.Ima
 	return true
 }
 
-// start begins a run with the conversation so far, text and images. A new
-// run starts with no transcript, so the earlier exchange is sent again.
+// start begins a run with history, text and images.
 func (c *Conversation) start(ctx context.Context, text string, images []llm.Image) error {
 	msgs := make([]llm.Message, 0, len(c.history)+2)
 	if c.system != "" {
@@ -120,9 +107,7 @@ func (c *Conversation) start(ctx context.Context, text string, images []llm.Imag
 	return nil
 }
 
-// Observe follows the run through one of its events: a parked run
-// waits, and a finished one leaves its transcript for the next message.
-// The frontend hands it every event before acting on it.
+// Observe updates phase and transcript from one run event.
 func (c *Conversation) Observe(ev event.Event) {
 	switch done := ev.(type) {
 	case event.AgentWaiting:
@@ -132,8 +117,7 @@ func (c *Conversation) Observe(ev event.Event) {
 	}
 }
 
-// CatchUp follows the events nobody has read, for a frontend that reads
-// only while it has a turn: a parked run can end in between.
+// CatchUp observes the events nobody has read yet.
 func (c *Conversation) CatchUp() {
 	for {
 		select {
@@ -148,9 +132,7 @@ func (c *Conversation) CatchUp() {
 // PersonSpoke starts the count of stop-hook messages again.
 func (c *Conversation) PersonSpoke() { c.continued = 0 }
 
-// Continue asks stop, once the agent has finished answering with
-// answer, whether to send it back to work, and sends what it returns.
-// sent is that message, or empty: nothing to send, or the cap was reached.
+// Continue sends what stop returns, up to MaxStopContinuations times.
 func (c *Conversation) Continue(ctx context.Context, stop func(ctx context.Context, answer string, active bool) string, answer string) (sent string, err error) {
 	if stop == nil || c.phase == Running || c.continued >= MaxStopContinuations {
 		return "", nil
@@ -163,14 +145,12 @@ func (c *Conversation) Continue(ctx context.Context, stop func(ctx context.Conte
 	return next, c.Send(ctx, next)
 }
 
-// ContinueNote tells the person a hook sent the agent back to work.
+// ContinueNote returns the person's note about a hook's message.
 func ContinueNote(sent string) string {
 	return "(a hook asks the agent to go on: " + strings.Join(strings.Fields(sent), " ") + ")"
 }
 
-// ended records the end of a run. After a request the provider refused as
-// it was, the images the transcript keeps are taken out: whatever turn
-// brought them, they would be sent, and refused, at every later turn.
+// ended records a run's end; a refusal drops images.
 func (c *Conversation) ended(done event.AgentDone) {
 	c.finish()
 	if refusedRequest(done) {
@@ -178,12 +158,10 @@ func (c *Conversation) ended(done event.AgentDone) {
 	}
 }
 
-// refusals are how a provider says the request itself was wrong: the
-// HTTP status, as some relays stream it, or the error's type.
+// refusals are statuses and error types of refused requests.
 var refusals = []string{"400", "413", "invalid_request_error", "request_too_large"}
 
-// refusedRequest reports whether a run ended on a provider refusing the
-// request as it was. A rate limit, a lost connection or a quota is not.
+// refusedRequest reports whether the provider refused the run's request.
 func refusedRequest(done event.AgentDone) bool {
 	if done.Reason != event.EndError {
 		return false
@@ -195,7 +173,7 @@ func refusedRequest(done event.AgentDone) bool {
 	return ok && slices.Contains(refusals, stream.Code)
 }
 
-// dropImages takes the images out of the transcript, saying where they were.
+// dropImages removes the transcript's images, leaving a note.
 func (c *Conversation) dropImages() {
 	for i := range c.history {
 		if n := len(c.history[i].Images); n > 0 {
@@ -205,7 +183,7 @@ func (c *Conversation) dropImages() {
 	}
 }
 
-// finish records the end of a run and keeps its transcript.
+// finish records a run's end and keeps its transcript.
 func (c *Conversation) finish() {
 	c.settle()
 	c.phase = Idle
@@ -217,8 +195,7 @@ func (c *Conversation) finish() {
 	}
 }
 
-// settle waits until the agent accepts a new run. Events are drained
-// meanwhile: an agent can block on a subscriber that stopped reading.
+// settle waits for the agent to idle, draining events.
 func (c *Conversation) settle() {
 	idle := make(chan struct{})
 	go func() {
@@ -234,12 +211,10 @@ func (c *Conversation) settle() {
 	}
 }
 
-// Cancel asks an active or parked run to stop. Its end still arrives
-// as an event.
+// Cancel asks an active or parked run to stop.
 func (c *Conversation) Cancel() { c.agent.Cancel() }
 
-// Stop cancels an active or parked run and waits for it to end. It
-// returns the run's end, and false when there was no run.
+// Stop cancels the run, waits, and returns its end.
 func (c *Conversation) Stop() (event.AgentDone, bool) {
 	if c.phase == Idle {
 		return event.AgentDone{}, false
@@ -253,15 +228,13 @@ func (c *Conversation) Stop() (event.AgentDone, bool) {
 	}
 }
 
-// Close ends any run and releases the subscription. The caller closes
-// the agent.
+// Close ends the run and subscription, not the agent.
 func (c *Conversation) Close() {
 	c.Stop()
 	c.sub.Close()
 }
 
-// Swap makes next the conversation's agent and keeps what was said,
-// ending any run first. The caller closes the previous agent after.
+// Swap makes next the agent, keeping the transcript.
 func (c *Conversation) Swap(next *kit.Agent, system string) error {
 	c.Close()
 	c.system = system
@@ -274,8 +247,7 @@ func (c *Conversation) Clear() {
 	c.history = nil
 }
 
-// LastAnswer is the agent's latest message to the person, for a run
-// that has parked: only a finished run's event carries its answer.
+// LastAnswer is the agent's latest message to the person.
 func (c *Conversation) LastAnswer() string {
 	msgs := c.agent.State().Messages
 	for i := len(msgs) - 1; i >= 0; i-- {

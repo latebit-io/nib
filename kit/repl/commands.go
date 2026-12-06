@@ -6,7 +6,7 @@ import (
 	"github.com/latebit-io/nib/kit/command"
 )
 
-// builtin is a command whose handler is a function on the session.
+// builtin is a command handled by a session function.
 type builtin struct {
 	def command.Definition
 	run func()
@@ -21,8 +21,7 @@ func (b builtin) Handle(context.Context, command.Session, string) error {
 	return nil
 }
 
-// Commands returns the session's own commands, /clear and /quit, for
-// the host to register beside [command.NewHelp] and its own.
+// Commands returns the session's own commands, /clear and /quit.
 func Commands(r *REPL) []command.Command {
 	source := command.Source{Kind: command.SourceBuiltin, Path: "kit/repl"}
 	return []command.Command{

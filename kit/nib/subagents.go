@@ -21,19 +21,16 @@ import (
 	"github.com/latebit-io/nib/kit/tools/files"
 )
 
-// child is what a subagent is built from, as compose last left it: the
-// session's toolsets (without the run machinery and the delegation
-// tools), merged, and its project text.
+// child is what a subagent is built from.
 type child struct {
 	sets   []kit.Toolset
 	merged kit.Toolset
-	// extensions are the ones that are on: sets[e.set] is each one's, and
-	// its prompt comes before rest, the project text after them.
+	// extensions lists those on; sets[e.set] is each one's toolset.
 	extensions []childExtension
 	rest       []string
 }
 
-// childExtension is an extension that is on, as a child would rebuild it.
+// childExtension is an enabled extension a child can rebuild.
 type childExtension struct {
 	spec   extension.Spec
 	prompt string
@@ -45,7 +42,7 @@ func newChild(sets []kit.Toolset, extensions []childExtension, rest []string) *c
 	return &child{sets: sets, merged: kit.Merge(sets...), extensions: extensions, rest: rest}
 }
 
-// prompt is the child's project text, with the extensions' prompts first.
+// prompt returns extensions' prompts, then the child's project text.
 func (c *child) prompt() string {
 	parts := make([]string, 0, len(c.extensions)+len(c.rest))
 	for _, e := range c.extensions {
@@ -54,8 +51,7 @@ func (c *child) prompt() string {
 	return joinParts(append(parts, c.rest...))
 }
 
-// childHooks returns a child's hooks, built fresh for its provider: the
-// run machinery over gate, then hooks.
+// childHooks returns a child's hooks, built fresh per provider.
 func (a *Assembly) childHooks(gate *permission.Gate, hooks func() kit.Hooks) func(llm.Provider) kit.Hooks {
 	return func(p llm.Provider) kit.Hooks {
 		limit, _ := p.(llm.OutputCapEscalator) // nil: truncation retries without raising a limit
@@ -68,15 +64,12 @@ func withPersona(text func() string) func(string) string {
 	return func(persona string) string { return strings.TrimSpace(strings.TrimSpace(persona) + "\n\n" + text()) }
 }
 
-// worktreeNote opens the prompt of a child in a worktree: %s is the
-// worktree's directory, then its branch.
+// worktreeNote opens a worktree child's prompt: directory, then branch.
 const worktreeNote = `## Worktree
 
 You work in a git worktree of the project at %s, on branch %s: the project as of its last commit, without uncommitted changes. What you change stays there for the person to review. Say in your answer what you changed and whether you committed it.`
 
-// worktree is the host for a child in a git worktree of its own: base,
-// with the extensions that are on built again there in place of the
-// session's, their policies on an overlay of the session's gate.
+// worktree returns a host for a child's own worktree.
 func (a *Assembly) worktree(ctx context.Context, base subagent.Host, name string) (subagent.Host, func() string, error) {
 	tree, err := worktree.Add(ctx, a.Root, name)
 	if err != nil {
@@ -85,17 +78,16 @@ func (a *Assembly) worktree(ctx context.Context, base subagent.Host, name string
 	c := a.child.Load()
 	env := a.env
 	env.Root, env.Dir, env.Permission = tree.Dir, tree.Dir, a.Permission.Overlay()
-	// The editor has the project open, not this copy of it.
+	// The worktree's extensions get no editor.
 	env.Editor = nil
-	// The same directory inside the worktree, unless git does not track it.
+	// Uses the same subdirectory inside the worktree, if present.
 	if rel, err := filepath.Rel(a.Root, a.env.Dir); err == nil {
 		if info, err := os.Stat(filepath.Join(tree.Dir, rel)); err == nil && info.IsDir() {
 			env.Dir = filepath.Join(tree.Dir, rel)
 		}
 	}
 	var built []extension.Extension
-	// Each extension's toolset, hooks included, takes its place: a host
-	// tool of the same name stays first, as in the session.
+	// Each rebuilt extension's toolset takes its place in sets.
 	sets, extensions := slices.Clone(c.sets), slices.Clone(c.extensions)
 	for i, e := range extensions {
 		ext, err := e.spec.New(ctx, env)
@@ -137,9 +129,7 @@ func closeExtensions(exts []extension.Extension) error {
 	return errors.Join(errs...)
 }
 
-// delegation builds the tools that hand a task to a subagent: one per
-// agent definition and one per forked skill. They need no approval of
-// their own: each call the child makes goes through the gate.
+// delegation builds the tools that hand tasks to subagents.
 func (a *Assembly) delegation(defs []agentdef.Definition, providerFor func(model, effort string) (llm.Provider, error)) {
 	host := subagent.Host{
 		Provider: func(model, effort string) (llm.Provider, error) {
@@ -176,7 +166,7 @@ func (a *Assembly) delegation(defs []agentdef.Definition, providerFor func(model
 	for _, t := range a.delegates {
 		a.Permission.Register(t.Definition().Function.Name, permission.Unasked)
 	}
-	// The manifest lists the agents that start, with where each came from.
+	// The manifest lists each starting agent and its source.
 	for _, t := range agents {
 		name := t.Definition().Function.Name
 		i := slices.IndexFunc(defs, func(d agentdef.Definition) bool { return subagent.ToolNamePrefix+d.Name == name })
@@ -188,8 +178,7 @@ func (a *Assembly) delegation(defs []agentdef.Definition, providerFor func(model
 	}
 }
 
-// skillText returns the instructions of the named skills, each under its
-// name, and the names the session has no skill for.
+// skillText returns named skills' instructions and the missing names.
 func (a *Assembly) skillText(names []string) (text string, missing []string) {
 	var parts []string
 	for _, name := range names {

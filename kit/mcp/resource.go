@@ -14,8 +14,7 @@ import (
 	"github.com/latebit-io/nib/ai/llm"
 )
 
-// The tools that reach every server's resources. Two tools for all
-// servers, not two per server: resources are many and change often.
+// The two tools that reach every server's resources.
 const (
 	ListResourcesTool = "list_mcp_resources"
 	ReadResourceTool  = "read_mcp_resource"
@@ -24,7 +23,7 @@ const (
 // maxListed caps the resources one listing names per server.
 const maxListed = 200
 
-// listing is one resource or resource template, as a listing shows it.
+// listing is one resource or resource template.
 type listing struct {
 	address, label, description, mime string
 }
@@ -59,8 +58,7 @@ func (c *Client) templates(ctx context.Context) ([]listing, error) {
 	})
 }
 
-// readResource reads a resource and returns its contents as text;
-// binary contents are named, not included.
+// readResource returns a resource's text and names binary contents.
 func (c *Client) readResource(ctx context.Context, uri string) (string, error) {
 	session, err := c.active()
 	if err != nil {
@@ -85,8 +83,7 @@ type resourceArgs struct {
 	URI    string `json:"uri"`
 }
 
-// resourceTools returns the two resource tools for the servers that
-// offer resources, or none.
+// resourceTools returns the two resource tools; none without servers.
 func resourceTools(s *Session, servers []string) []agent.Tool {
 	if len(servers) == 0 {
 		return nil
@@ -135,8 +132,7 @@ func (t *resourceTool) Execute(ctx context.Context, call llm.ToolCall) agent.Too
 	return agent.ToolResult{Content: capText(text)}
 }
 
-// listResources renders the resources of one server, or of every
-// server that has them, all servers at once.
+// listResources renders one server's resources, or every server's.
 func (s *Session) listResources(ctx context.Context, args resourceArgs) (string, error) {
 	targets := slices.DeleteFunc(s.Servers(), func(c Connected) bool {
 		return !c.resources || (args.Server != "" && c.Server.Name != args.Server)
@@ -159,7 +155,7 @@ func renderListing(ctx context.Context, c Connected) string {
 	var err error
 	var wg sync.WaitGroup
 	wg.Go(func() { resources, err = c.client.resources(ctx, maxListed+1) })
-	// Templates are optional; a server without them answers with an error.
+	// Templates are optional; a failed template listing is ignored.
 	wg.Go(func() { templates, _ = c.client.templates(ctx) })
 	wg.Wait()
 	var b strings.Builder

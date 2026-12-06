@@ -11,8 +11,7 @@ import (
 	"github.com/latebit-io/nib/ai/llmtest"
 )
 
-// TestOnMaxTurns: at the turn cap the hook can ask for one closing turn.
-// That turn offers no tools and its text is the run's final text.
+// TestOnMaxTurns checks the tool-less closing turn at the cap.
 func TestOnMaxTurns(t *testing.T) {
 	t.Parallel()
 
@@ -50,8 +49,7 @@ func TestOnMaxTurns(t *testing.T) {
 			wantUsage:   event.RunUsage{Turns: 1, ToolCalls: 1},
 		},
 		{
-			// The model calls a tool it was not offered: the call counts as
-			// requested and is answered, not run.
+			// An unoffered tool call is answered, not run.
 			name:        "closing turn invents a tool call",
 			turns:       [][]llm.StreamEvent{toolTurn, {{Token: "partly"}, {Done: true, ToolCalls: []llm.ToolCall{echoCall}}}},
 			hook:        nudge,
@@ -61,7 +59,7 @@ func TestOnMaxTurns(t *testing.T) {
 			wantUsage:   event.RunUsage{Turns: 2, ToolCalls: 2},
 		},
 		{
-			// No OnTruncated hook: the default error, and no retry at the cap.
+			// Without OnTruncated: the default error, no retry.
 			name:        "closing turn is truncated",
 			turns:       [][]llm.StreamEvent{toolTurn, {{Token: "cut"}, {Done: true, Truncated: true}}},
 			hook:        nudge,
@@ -134,9 +132,7 @@ func TestOnMaxTurns(t *testing.T) {
 	}
 }
 
-// TestOnTruncated_Consecutive: the hook is told how many responses in a
-// row were cut off. A complete response starts the count over, and the
-// closing turn at the cap continues the streak the last turns left.
+// TestOnTruncated_Consecutive checks the truncation streak reported to the hook.
 func TestOnTruncated_Consecutive(t *testing.T) {
 	t.Parallel()
 

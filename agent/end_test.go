@@ -14,7 +14,7 @@ import (
 
 var echoCall = llmtest.Call("c1", "echo", "{}")
 
-// slowEcho is an echo tool that returns only once the run ctx is done.
+// slowEcho echoes only once the run ctx is done.
 type slowEcho struct{ namedTool }
 
 func (slowEcho) Execute(ctx context.Context, _ llm.ToolCall) ToolResult {
@@ -22,10 +22,10 @@ func (slowEcho) Execute(ctx context.Context, _ llm.ToolCall) ToolResult {
 	return ToolResult{Content: "late"}
 }
 
-// reaction lets a test act on a run from its event stream.
+// reaction lets a test act on a run's events.
 type reaction func(ev event.Event, a *Agent, cancel context.CancelFunc)
 
-// on returns a reaction that runs do when an event of type T arrives.
+// on returns a reaction running do on T events.
 func on[T event.Event](do func(a *Agent, cancel context.CancelFunc)) reaction {
 	return func(ev event.Event, a *Agent, cancel context.CancelFunc) {
 		if _, ok := ev.(T); ok {
@@ -34,9 +34,7 @@ func on[T event.Event](do func(a *Agent, cancel context.CancelFunc)) reaction {
 	}
 }
 
-// runToEnd starts a run from seed on an agent built from opts (with an
-// echo tool unless opts has tools), feeds every event to react and
-// returns the AgentEnd together with everything that preceded it.
+// runToEnd runs seed and returns AgentEnd and earlier events.
 func runToEnd(t *testing.T, opts Options, seed []llm.Message, react reaction) (event.AgentEnd, []event.Event) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -86,8 +84,7 @@ func toolResults(msgs []llm.Message) []string {
 	return out
 }
 
-// TestAgentEnd_Reason drives one run down each exit path of the loop and
-// checks the reason AgentEnd reports, and whether an Error event came with it.
+// TestAgentEnd_Reason checks AgentEnd's reason on every exit path.
 func TestAgentEnd_Reason(t *testing.T) {
 	t.Parallel()
 
@@ -97,7 +94,7 @@ func TestAgentEnd_Reason(t *testing.T) {
 	tests := []struct {
 		name string
 		opts Options
-		// react ends a run that would not end on its own.
+		// react ends a run that would not end itself.
 		react     reaction
 		want      event.EndReason
 		wantError bool
@@ -108,7 +105,7 @@ func TestAgentEnd_Reason(t *testing.T) {
 			want: event.EndCompleted,
 		},
 		{
-			// The work is done but the run was cancelled: as when parked.
+			// The run is cancelled after its work is done.
 			name: "one-shot run aborted at its last step",
 			opts: Options{
 				Provider: llmtest.NewScripted(llmtest.Done()),
@@ -122,7 +119,7 @@ func TestAgentEnd_Reason(t *testing.T) {
 			want:  event.EndAborted,
 		},
 		{
-			// The batch asks to stop, but the run was cancelled first.
+			// The run is cancelled before the batch's stop request.
 			name: "Abort during a terminating tool batch",
 			opts: Options{
 				Provider: llmtest.NewScripted(llmtest.ToolCalls(echoCall)),
@@ -178,8 +175,7 @@ func TestAgentEnd_Reason(t *testing.T) {
 			wantError: true,
 		},
 		{
-			// A timeout of the provider's own is a failure, not an abort:
-			// the run ctx is still live.
+			// A provider's own timeout ends the run as failed.
 			name:      "provider times out on its own",
 			opts:      Options{Provider: llmtest.Failing(context.DeadlineExceeded)},
 			want:      event.EndError,
@@ -197,7 +193,7 @@ func TestAgentEnd_Reason(t *testing.T) {
 			wantError: true,
 		},
 		{
-			// The loop never returns, yet AgentEnd must carry a reason.
+			// AgentEnd carries a reason though the loop never returns.
 			name: "hook exits the goroutine",
 			opts: Options{
 				Provider: llmtest.NewScripted(llmtest.Done()),
@@ -256,7 +252,7 @@ func TestAgentEnd_Reason(t *testing.T) {
 	}
 }
 
-// TestAgentEnd_Usage: the run total sums every turn's provider usage.
+// TestAgentEnd_Usage checks run usage sums every turn's usage.
 func TestAgentEnd_Usage(t *testing.T) {
 	t.Parallel()
 
@@ -288,8 +284,7 @@ func TestAgentEnd_Usage(t *testing.T) {
 	}
 }
 
-// TestAgentEnd_FinalText: the final text is what the model wrote in this
-// run since the last reply, never text that was already in the transcript.
+// TestAgentEnd_FinalText checks FinalText holds text since the last reply.
 func TestAgentEnd_FinalText(t *testing.T) {
 	t.Parallel()
 
@@ -340,8 +335,7 @@ func TestAgentEnd_FinalText(t *testing.T) {
 			want: "",
 		},
 		{
-			// The scripted provider has no second turn: the run fails
-			// right after the reply, before any new text.
+			// The run fails after the reply, before new text.
 			name: "a reply starts a new exchange",
 			opts: Options{Provider: llmtest.NewScripted(llmtest.Text("first"))},
 			seed: question,

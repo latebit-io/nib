@@ -7,17 +7,14 @@ import (
 	"golang.org/x/mod/semver"
 )
 
-// EnsureBundled installs the host's own plugin ([SourceBundled]) named
-// name, trusted, when none of that name is installed, and replaces its
-// earlier copy when version is newer. A copy from elsewhere is left alone.
+// EnsureBundled installs or upgrades the host's own plugin ([SourceBundled]).
 func (s *Store) EnsureBundled(ctx context.Context, name, version string) error {
 	first := true
 	for _, p := range s.List() {
 		if p.Name != name {
 			continue
 		}
-		// A copy from elsewhere is the person's; and an older binary must
-		// not take a newer one's plugin back.
+		// Keeps a copy from elsewhere, or one not older.
 		if p.Source.Type != SourceBundled || semver.Compare("v"+version, "v"+p.Version) <= 0 {
 			return nil
 		}

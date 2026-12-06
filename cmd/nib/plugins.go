@@ -23,26 +23,22 @@ import (
 	"github.com/latebit-io/nib/kit/nib"
 )
 
-// choices is what the person chose for a session, from configuration
-// and flags.
+// choices holds a session's settings from configuration and flags.
 type choices struct {
 	switches extension.Switches
 	approve  bool
 	limits   nib.Limits
 	session  string // the session's id, for hooks
-	// transcript keeps the hooks a log of the session's tool calls.
+	// transcript keeps a log of tool calls for hooks.
 	transcript bool
 	// providerFor builds a subagent's model on the profile in use.
 	providerFor func(model, effort string) (llm.Provider, error)
-	// editor and servers come from an editor hosting the session: its
-	// open files, and the MCP servers it asks the session to use.
+	// editor and servers come from the session's hosting editor.
 	editor  editor.Files
 	servers []mcp.Server
 }
 
-// providerFor builds providers on the profile current returns, with a
-// subagent's model and effort in place of the session's. Each is built
-// once and kept: a provider holds its connections and its output limit.
+// providerFor builds one cached provider per model and effort.
 func providerFor(current func() *llmconfig.Resolved) func(model, effort string) (llm.Provider, error) {
 	var mu sync.Mutex
 	built := map[string]llm.Provider{}
@@ -65,26 +61,24 @@ func providerFor(current func() *llmconfig.Resolved) func(model, effort string) 
 	}
 }
 
-// assemble builds the session's blocks for root: the one assembly a
-// run, a session and `--plugins` all use, so the manifest cannot drift
-// from the run. Warnings go to stderr. The caller closes the result.
+// assemble builds root's session blocks; the caller closes them.
 func assemble(ctx context.Context, root, prompt string, chosen choices) (*nib.Assembly, error) {
 	registry, err := extension.NewRegistry(workspace.Spec(), code.Spec(), patch.Spec(), todo.Spec(), herdr.Spec())
 	if err != nil {
 		return nil, err
 	}
-	// Without the store, servers that need a sign-in fail with a reason.
+	// Without the store, servers needing a sign-in fail.
 	tokens, err := tokenStore()
 	if err != nil {
 		warn("MCP sign-in store", err)
 	}
-	// Without the store, no plugin loads: the session still works.
+	// Without the store, no plugin loads.
 	plugins, err := pluginStore()
 	if err != nil {
 		warn("plugin store", err)
 	}
 	discovery := mcpDiscovery(root)
-	// After the person's own list: a name of theirs is not taken over.
+	// The editor's servers go after the person's own list.
 	discovery.User = append(discovery.User, chosen.servers...)
 	a, err := nib.Assemble(ctx, nib.Options{
 		Dir:          root,
@@ -104,22 +98,20 @@ func assemble(ctx context.Context, root, prompt string, chosen choices) (*nib.As
 	if err != nil {
 		return nil, err
 	}
-	// A hook's note for the person: on stderr, where the warnings go.
+	// A hook's note for the person goes to stderr.
 	a.Hooks.SetMessenger(func(plugin, text string) { fmt.Fprintf(os.Stderr, "%s: %s\n", plugin, text) })
 	printWarnings(a.Warnings, root)
 	return a, nil
 }
 
-// printWarnings reports what an assembly survived. Servers waiting
-// for approval get the command that gives it.
+// printWarnings prints the warnings an assembly survived.
 func printWarnings(warnings []error, root string) {
 	for _, w := range warnings {
 		fmt.Fprintln(os.Stderr, warningLine(w, root))
 	}
 }
 
-// warningLine is one warning as the person reads it, with the command
-// that settles it when there is one.
+// warningLine formats one warning and any command settling it.
 func warningLine(w error, root string) string {
 	if errors.Is(w, mcp.ErrUntrusted) {
 		return fmt.Sprintf("note: %v; run %s to allow them", w, trustCommand(root))
@@ -131,9 +123,7 @@ func warningLine(w error, root string) string {
 	return fmt.Sprintf("warning: %v", w)
 }
 
-// configuredSwitches reads the person's extension choices. A file that
-// cannot be used is reported and ignored: the defaults still give a
-// working session.
+// configuredSwitches reads the person's extension choices; unusable files warn.
 func configuredSwitches() extension.Switches {
 	path, err := extension.DefaultSwitchesPath()
 	if err != nil {
@@ -154,9 +144,7 @@ func closeAssembly(a *nib.Assembly) {
 	}
 }
 
-// printPlugins prints the manifest: the provider and every
-// block the session would run with. A broken sign-in store degrades to
-// "(none)": the manifest is a diagnostic and must still print.
+// printPlugins prints the manifest: the provider and every block.
 func printPlugins(ctx context.Context, root string, chosen choices) error {
 	resolved, err := nib.ResolveProvider(root)
 	if err != nil {

@@ -35,8 +35,7 @@ func TestWithinDir(t *testing.T) {
 		}
 	}
 
-	// Security case the lexical check missed: a symlink that sits under
-	// base textually but dereferences outside it must be rejected.
+	// A symlink under base pointing outside it is rejected.
 	escape := filepath.Join(base, "escape")
 	if err := os.Symlink(outside, escape); err != nil {
 		t.Skipf("symlink unsupported: %v", err)
@@ -48,8 +47,7 @@ func TestWithinDir(t *testing.T) {
 		t.Errorf("withinDir must reject a path under an escaping symlink")
 	}
 
-	// A dangling symlink under base exists but cannot be resolved; it must
-	// fail closed rather than fall back to lexical reconstruction.
+	// A dangling symlink under base is not contained.
 	dangling := filepath.Join(base, "dangling")
 	if err := os.Symlink(filepath.Join(tmp, "nonexistent-target"), dangling); err != nil {
 		t.Skipf("symlink unsupported: %v", err)

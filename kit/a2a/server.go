@@ -21,14 +21,13 @@ import (
 	"github.com/latebit-io/nib/kit/internal/httporigin"
 )
 
-// The server keeps this many conversations, each up to maxTurns messages.
+// The server keeps maxContexts conversations, maxTurns messages each.
 const (
 	maxContexts = 64
 	maxTurns    = 200
 )
 
-// maxRequestBytes caps a request body: a message is text a person or
-// an agent wrote.
+// maxRequestBytes caps a request body.
 const maxRequestBytes = 1 << 20
 
 // cardCacheControl lets clients keep the card a few minutes.
@@ -39,36 +38,33 @@ const bearerScheme a2a.SecuritySchemeName = "bearer"
 
 // ServerConfig describes the agent [NewServer] serves.
 type ServerConfig struct {
-	// Name, Description and Version go on the card. Name is required.
+	// Name, Description and Version go on the card.
 	Name, Description, Version string
-	// URL is where clients reach the handler, as the card states it.
+	// URL is the handler's address, stated on the card.
 	URL string
 	// Skills are listed on the card.
 	Skills []Skill
-	// Token is the bearer token every request but the card's must carry.
-	// Required: the card is public, the agent is not.
+	// Token is the bearer token for every non-card request.
 	Token string
-	// Run answers one message. history is the conversation so far, user
-	// and assistant turns, ending with the new message. Calls never overlap.
+	// Run answers one message given the conversation so far.
 	Run func(ctx context.Context, history []llm.Message) (string, error)
 }
 
 // Skill is one capability listed on the card.
 type Skill struct {
-	// ID identifies the skill to clients; Name and Description are read by people.
+	// ID identifies the skill; Name and Description describe it.
 	ID, Name, Description string
 	// Tags are keywords clients may search the card by.
 	Tags []string
 }
 
-// ServeURL is the address clients reach a server listening on addr at.
-// Only an address on this machine will do: the server speaks plain http.
+// ServeURL returns the client URL for listen address addr.
 func ServeURL(addr string) (string, error) {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
 		return "", fmt.Errorf("a2a: listen address %s: %w", addr, err)
 	}
-	// The card states the address, so the port must be the one listened on.
+	// The port must be numeric, from 1 to 65535.
 	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
 		return "", fmt.Errorf("a2a: listen address %s needs a port from 1 to 65535", addr)
 	}
@@ -78,8 +74,7 @@ func ServeURL(addr string) (string, error) {
 	return "http://" + addr + "/", nil
 }
 
-// NewServer returns the handler for cfg: the card at the well-known
-// path, the agent over JSON-RPC at every other path.
+// NewServer returns the handler serving cfg's card and agent.
 func NewServer(cfg ServerConfig) (http.Handler, error) {
 	switch {
 	case cfg.Token == "":
@@ -89,7 +84,7 @@ func NewServer(cfg ServerConfig) (http.Handler, error) {
 	case cfg.Name == "":
 		return nil, errors.New("a2a: a server needs a name")
 	}
-	// Where it is served is the host's choice; [ServeURL] keeps nib's local.
+	// Any web address is accepted; [ServeURL] keeps nib's local.
 	if _, err := httporigin.Page(cfg.URL); err != nil {
 		return nil, fmt.Errorf("a2a: server URL: %w", err)
 	}
@@ -126,8 +121,7 @@ func NewServer(cfg ServerConfig) (http.Handler, error) {
 	return mux, nil
 }
 
-// tokenHolder names the caller of every call that reaches the handler:
-// [bearer] let it through. The SDK's task store keeps tasks per caller.
+// tokenHolder names the caller of every call past [bearer].
 type tokenHolder struct {
 	a2asrv.PassthroughCallInterceptor
 }
@@ -152,12 +146,11 @@ func bearer(token string, next http.Handler) http.Handler {
 	})
 }
 
-// executor runs the agent for each message, one at a time, and keeps
-// each context's conversation.
+// executor runs messages one at a time, keeping conversations.
 type executor struct {
 	run func(ctx context.Context, history []llm.Message) (string, error)
 
-	mu       sync.Mutex // held for a whole run: one workspace, one run
+	mu       sync.Mutex // held for a whole run
 	contexts map[string][]llm.Message
 	order    []string // context IDs, oldest first
 }
@@ -192,16 +185,14 @@ func (e *executor) Execute(ctx context.Context, ec *a2asrv.ExecutorContext) iter
 	}
 }
 
-// Cancel implements [a2asrv.AgentExecutor]. The server stack cancels
-// the run's context once the canceled state is stored.
+// Cancel implements [a2asrv.AgentExecutor]: it reports the task canceled.
 func (e *executor) Cancel(_ context.Context, ec *a2asrv.ExecutorContext) iter.Seq2[a2a.Event, error] {
 	return func(yield func(a2a.Event, error) bool) {
 		yield(a2a.NewStatusUpdateEvent(ec, a2a.TaskStateCanceled, nil), nil)
 	}
 }
 
-// keep stores the conversation for id, dropping its oldest turns past
-// maxTurns and the oldest conversation past maxContexts.
+// keep stores id's conversation within maxTurns and maxContexts.
 func (e *executor) keep(id string, history []llm.Message) {
 	if len(history) > maxTurns {
 		history = history[len(history)-maxTurns:]
@@ -216,7 +207,7 @@ func (e *executor) keep(id string, history []llm.Message) {
 	e.contexts[id] = history
 }
 
-// userText is the text of a message, which must be text only.
+// userText returns m's text; non-text parts are an error.
 func userText(m *a2a.Message) (string, error) {
 	if m == nil {
 		return "", errors.New("no message")

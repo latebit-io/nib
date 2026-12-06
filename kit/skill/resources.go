@@ -16,20 +16,16 @@ import (
 	"github.com/latebit-io/nib/kit/internal/filecap"
 )
 
-// maxListedResources caps the bundled-file listing; past it the note
-// says the listing is incomplete.
+// maxListedResources caps the bundled files a note lists.
 const maxListedResources = 50
 
-// maxWalkedEntries bounds the directory entries the listing reads, so a
-// project skill with a huge tree cannot stall an activation.
+// maxWalkedEntries bounds the directory entries the listing reads.
 const maxWalkedEntries = 1000
 
-// maxResourceBytes caps one bundled file read through a skill tool.
-// Larger files are for the skill's scripts, not the context window.
+// maxResourceBytes caps one bundled file a skill tool reads.
 const maxResourceBytes = 256 << 10
 
-// ResourceToolName is the tool [ResourceTool] returns. It lacks
-// [ToolNamePrefix] on purpose: it reads files and is not a skill.
+// ResourceToolName names the tool [ResourceTool] returns.
 const ResourceToolName = "read_skill_file"
 
 // realDir returns path made absolute with its symlinks resolved.
@@ -41,9 +37,7 @@ func realDir(path string) (string, error) {
 	return filepath.EvalSymlinks(abs)
 }
 
-// ResourceNote returns the text to append to the skill's instructions
-// on activation: its directory and its bundled files, listed but not
-// read. readTool names the tool that reads one. Empty without files.
+// ResourceNote returns a note of the skill's bundled files.
 func (s Skill) ResourceNote(readTool string) string {
 	if s.Dir == "" {
 		return ""
@@ -71,9 +65,7 @@ func (s Skill) ResourceNote(readTool string) string {
 	return b.String()
 }
 
-// bundled lists the files under dir other than SKILL.md, slash-separated
-// and relative to dir, in lexical order. more reports that a cap cut the
-// listing short. A directory that cannot be read does not stop the rest.
+// bundled lists dir's files besides SKILL.md; more reports truncation.
 func bundled(dir string) (files []string, more bool, err error) {
 	budget := maxWalkedEntries
 	var errs []error
@@ -81,7 +73,7 @@ func bundled(dir string) (files []string, more bool, err error) {
 	for len(pending) > 0 && budget > 0 {
 		rel := pending[len(pending)-1]
 		pending = pending[:len(pending)-1]
-		// One past the budget tells a full directory from a cut one.
+		// One entry past the budget marks the listing cut.
 		entries, readErr := readEntries(filepath.Join(dir, rel), budget+1)
 		if readErr != nil {
 			errs = append(errs, readErr)
@@ -115,14 +107,13 @@ func bundled(dir string) (files []string, more bool, err error) {
 	return files, more, errors.Join(errs...)
 }
 
-// readEntries returns at most n entries of dir, in directory order.
-// WalkDir would read and sort the whole directory before any cap applies.
+// readEntries returns at most n entries, in directory order.
 func readEntries(dir string, n int) ([]fs.DirEntry, error) {
 	f, err := os.Open(dir)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = f.Close() }() // read-only handle; nothing to flush
+	defer func() { _ = f.Close() }() // close error dropped
 	entries, err := f.ReadDir(n)
 	if errors.Is(err, io.EOF) {
 		err = nil
@@ -130,9 +121,7 @@ func readEntries(dir string, n int) ([]fs.DirEntry, error) {
 	return entries, err
 }
 
-// ReadResource returns a file bundled with the skill. name is relative
-// to the skill directory; a path that leaves it, through ".." or a
-// symlink, is refused.
+// ReadResource returns a file bundled with the skill.
 func (s Skill) ReadResource(name string) (string, error) {
 	if s.Dir == "" {
 		return "", fmt.Errorf("skill %q has no directory", s.Name)
@@ -141,7 +130,7 @@ func (s Skill) ReadResource(name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer func() { _ = root.Close() }() // read-only handle; nothing to flush
+	defer func() { _ = root.Close() }() // close error dropped
 	data, err := filecap.ReadRoot(root, filepath.FromSlash(name), maxResourceBytes)
 	if errors.Is(err, filecap.ErrTooLarge) {
 		return "", fmt.Errorf("%w; process it with a script instead", err)
@@ -157,9 +146,7 @@ type resourceArgs struct {
 	File string `json:"file" desc:"Bundled file to read, relative to the skill directory."`
 }
 
-// ResourceTool returns a tool named [ResourceToolName] that only reads
-// the skill's bundled files. A fork skill's child agent gets it: the
-// child cannot call the tool that spawned it.
+// ResourceTool returns a tool that reads s's bundled files.
 func ResourceTool(s Skill) upagent.Tool {
 	return upagent.NewTool(ResourceToolName, "Read a file bundled with the "+s.Name+" skill.",
 		func(_ context.Context, args resourceArgs) (string, error) {

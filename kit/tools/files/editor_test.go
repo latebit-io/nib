@@ -12,8 +12,7 @@ import (
 	"github.com/latebit-io/nib/agent"
 )
 
-// buffers is an editor's open files: text by absolute path, which may
-// differ from the disk's.
+// buffers holds an editor's open text by absolute path.
 type buffers map[string]string
 
 func (b buffers) ReadText(_ context.Context, path string) (string, error) {
@@ -29,9 +28,7 @@ func (b buffers) WriteText(_ context.Context, path, text string) error {
 	return nil
 }
 
-// TestThrough_Editor: with an editor, text is read and written through
-// it, so a change not yet saved is seen and the disk is left alone; what
-// the tools refuse, the editor is never asked for.
+// TestThrough_Editor checks reads and writes go through the editor.
 func TestThrough_Editor(t *testing.T) {
 	root := t.TempDir()
 	outside := filepath.Join(t.TempDir(), "secret.txt")

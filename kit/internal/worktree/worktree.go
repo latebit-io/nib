@@ -1,6 +1,4 @@
-// Package worktree gives a subagent a git worktree of its own: the
-// project at its last commit, on a new branch, removed afterwards unless
-// the agent left changes there.
+// Package worktree gives a subagent its own git worktree.
 package worktree
 
 import (
@@ -24,14 +22,12 @@ const timeout = time.Minute
 
 // Tree is one worktree, made by [Add].
 type Tree struct {
-	// Dir is the worktree's directory; Branch is the branch it is on.
+	// Dir is the worktree's directory; Branch its branch.
 	Dir, Branch string
 	repo, base  string // base: the commit it started from
 }
 
-// Add creates a worktree of the repository at repo, at its HEAD, on a
-// new branch named after name. It lives in the user cache directory, so
-// the project's own searches never walk into it.
+// Add creates a HEAD worktree on a new branch.
 func Add(ctx context.Context, repo, name string) (*Tree, error) {
 	base, err := git(ctx, repo, "rev-parse", "HEAD")
 	if err != nil {
@@ -52,14 +48,13 @@ func Add(ctx context.Context, repo, name string) (*Tree, error) {
 		base:   base,
 	}
 	if _, err := git(ctx, repo, "worktree", "add", "-b", t.Branch, t.Dir, base); err != nil {
-		// A failing checkout hook leaves both behind, holding nobody's work yet.
+		// Removes what a failing checkout hook leaves behind.
 		return nil, errors.Join(err, t.discard())
 	}
 	return t, nil
 }
 
-// discard removes the worktree and its branch, whichever exist, for a
-// worktree no agent has used.
+// discard removes the worktree and its branch, whichever exist.
 func (t *Tree) discard() error {
 	ctx := context.Background()
 	var errs []error
@@ -76,16 +71,14 @@ func (t *Tree) discard() error {
 	return errors.Join(errs...)
 }
 
-// Finish removes the worktree and its branch when nothing in it changed,
-// and keeps both otherwise. It returns where the changes are, or "".
+// Finish removes an unchanged worktree, else returns its location.
 func (t *Tree) Finish() string {
-	// The run may be over or cancelled; the worktree still has to be dealt with.
 	ctx := context.Background()
 	// Untracked files count whatever the repository's status settings say.
 	status, statusErr := git(ctx, t.Dir, "status", "--porcelain", "--untracked-files=all")
 	head, headErr := git(ctx, t.Dir, "rev-parse", "HEAD")
 	err := errors.Join(statusErr, headErr)
-	// Detached, or on another branch, its branch may hold commits HEAD does not.
+	// A detached HEAD or another branch keeps the worktree.
 	ref, refErr := git(ctx, t.Dir, "symbolic-ref", "-q", "HEAD")
 	onBranch := refErr == nil && ref == "refs/heads/"+t.Branch
 	if err == nil && status == "" && head == t.base && onBranch {
@@ -104,8 +97,7 @@ func (t *Tree) Finish() string {
 		t.Dir, t.Branch, t.Dir, t.Branch)
 }
 
-// clean makes name fit a branch and a directory: lowercase letters,
-// digits and dashes.
+// clean reduces name to lowercase letters, digits and dashes.
 func clean(name string) string {
 	out := strings.Map(func(r rune) rune {
 		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
@@ -116,8 +108,7 @@ func clean(name string) string {
 	return cmp.Or(strings.Trim(out, "-"), "agent")
 }
 
-// git runs one git command in dir, without a shell, and returns its
-// output trimmed; an error carries what git said.
+// git runs git in dir, returning its trimmed output.
 func git(ctx context.Context, dir string, args ...string) (string, error) {
 	res := proc.Exec(ctx, proc.Command{Name: "git", Args: append([]string{"-C", dir}, args...), Timeout: timeout})
 	out := strings.TrimSpace(res.Output)

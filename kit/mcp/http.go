@@ -12,15 +12,13 @@ import (
 
 // HTTPOptions configure a Streamable HTTP server connection.
 type HTTPOptions struct {
-	// Headers are sent with every request, such as a static token.
+	// Headers are sent with every request.
 	Headers map[string]string
-	// Auth signs requests in, for a server that asks for OAuth.
+	// Auth signs requests for a server requiring OAuth.
 	Auth sdkauth.OAuthHandler
 }
 
-// NewHTTPClient prepares a connection to a Streamable HTTP server at
-// endpoint, made by [Client.Initialize]. Plain http is allowed; [Connect]
-// warns when credentials would go over it to another network.
+// NewHTTPClient prepares a Streamable HTTP connection to endpoint.
 func NewHTTPClient(endpoint string, opts HTTPOptions) (*Client, error) {
 	if _, err := httporigin.Page(endpoint); err != nil {
 		return nil, fmt.Errorf("mcp: %w", err)
@@ -31,9 +29,7 @@ func NewHTTPClient(endpoint string, opts HTTPOptions) (*Client, error) {
 	}}, nil
 }
 
-// signInClient is the client for sign-in, which talks to the server and
-// its authorization server. Every hop must be https (or this machine),
-// and a request with a body (the code and PKCE verifier) keeps its origin.
+// signInClient is the sign-in client: https or local only.
 func signInClient() *http.Client {
 	return &http.Client{Timeout: refreshTimeout, CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		if len(via) >= httporigin.MaxRedirects {

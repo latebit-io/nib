@@ -27,13 +27,10 @@ const (
 // openAIScopes are the OAuth scopes requested for ChatGPT access.
 var openAIScopes = []string{"openid", "profile", "email", "offline_access"}
 
-// refreshDefaultTTL is the conservative access-token lifetime assumed when a
-// refresh response omits expires_in. Short enough to force a prompt
-// re-refresh rather than treating the token as eternal.
+// refreshDefaultTTL is the token lifetime assumed without expires_in.
 const refreshDefaultTTL = 5 * time.Minute
 
 // OpenAITokenSource provides tokens for the ChatGPT/Codex API.
-// It handles automatic refresh of expired tokens.
 type OpenAITokenSource struct {
 	store    *Store
 	tokenURL string // overridable in tests
@@ -54,8 +51,7 @@ func (s *OpenAITokenSource) Token(ctx context.Context) (*Token, error) {
 	if tok.Valid() {
 		return tok, nil
 	}
-	// Another process may already have refreshed (and rotated) the token;
-	// reusing our stale refresh token would get it rejected.
+	// Pick up a token another process already refreshed.
 	if err := s.store.Reload(); err != nil {
 		slog.Warn("oauth: reload token store", "err", err)
 	} else if tok = s.store.Get(ProviderOpenAI); tok.Valid() {
@@ -67,10 +63,7 @@ func (s *OpenAITokenSource) Token(ctx context.Context) (*Token, error) {
 		refreshed, err := refreshAccessToken(ctx, s.tokenURL, openAIClientID, tok.RefreshToken)
 		if err != nil {
 			slog.Warn("oauth: OpenAI token refresh failed", "err", err)
-			// A rejected refresh token is dead; drop it (only it, never a token
-			// a concurrent refresh stored) so the UI offers a fresh sign-in.
-			// DeleteIf reloads under the file lock, so Get below sees any
-			// token another source or process stored meanwhile.
+			// Drop a rejected refresh token, never one stored concurrently.
 			if te, ok := errors.AsType[*tokenEndpointError](err); ok && te.grantRejected() {
 				rejected := tok.RefreshToken
 				if delErr := s.store.DeleteIf(ProviderOpenAI, func(cur Token) bool {
@@ -79,8 +72,7 @@ func (s *OpenAITokenSource) Token(ctx context.Context) (*Token, error) {
 					slog.Warn("oauth: failed to drop rejected OpenAI token", "err", delErr)
 				}
 			}
-			// Each WireOAuth builds its own source, so another one may have
-			// rotated the refresh token first; its fresh token is good.
+			// Use a fresh token another source stored meanwhile.
 			if cur := s.store.Get(ProviderOpenAI); cur.Valid() {
 				return cur, nil
 			}
@@ -97,10 +89,7 @@ func (s *OpenAITokenSource) Token(ctx context.Context) (*Token, error) {
 		if refreshed.ExpiresIn > 0 {
 			newTok.ExpiresAt = time.Now().Add(time.Duration(refreshed.ExpiresIn) * time.Second)
 		} else {
-			// A refresh response that omits expires_in would leave
-			// ExpiresAt zero, which Token.Valid() treats as never
-			// expiring — the token would never re-refresh. Apply a
-			// conservative default TTL so the next call refreshes.
+			// Without expires_in the token gets the default TTL.
 			newTok.ExpiresAt = time.Now().Add(refreshDefaultTTL)
 		}
 		// Re-extract account ID from new token if available.
@@ -116,12 +105,7 @@ func (s *OpenAITokenSource) Token(ctx context.Context) (*Token, error) {
 	return nil, fmt.Errorf("no valid OpenAI token (authenticate with 'connect to chatgpt')")
 }
 
-// Invalidate deletes the stored OpenAI token. Called after the Codex
-// endpoint rejects the token with a 401 (revoked or otherwise dead):
-// refresh has already been attempted in [OpenAITokenSource.Token], so a
-// 401 means even the refreshed token is unusable and the refresh token is
-// gone too. Removing it makes [Store.HasToken] report false, so the next
-// launch re-offers the connect flow instead of replaying a dead token.
+// Invalidate deletes the stored OpenAI token.
 func (s *OpenAITokenSource) Invalidate() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -168,8 +152,7 @@ func OpenAIBrowserFlow(ctx context.Context, store *Store, callbacks *FlowCallbac
 	return nil
 }
 
-// extractAccountID attempts to extract the ChatGPT account ID from JWT tokens.
-// Tries the access token first, then the ID token. Returns empty if not found.
+// extractAccountID reads the ChatGPT account ID from either token.
 func extractAccountID(accessToken, idToken string) string {
 	for _, tok := range []string{accessToken, idToken} {
 		if tok == "" {
@@ -182,8 +165,7 @@ func extractAccountID(accessToken, idToken string) string {
 	return ""
 }
 
-// extractAccountIDFromJWT parses a JWT (without validation — we trust the issuer)
-// and looks for the ChatGPT account ID in known claim locations.
+// extractAccountIDFromJWT reads the account ID from an unvalidated JWT.
 func extractAccountIDFromJWT(token string) string {
 	parts := strings.Split(token, ".")
 	if len(parts) < 2 {
@@ -204,7 +186,7 @@ func extractAccountIDFromJWT(token string) string {
 	if id, ok := claims["chatgpt_account_id"].(string); ok && id != "" {
 		return id
 	}
-	// OpenAI nests account claims under a namespaced object, not a dotted key.
+	// OpenAI nests account claims under a namespaced object.
 	if auth, ok := claims[openAIAuthClaim].(map[string]any); ok {
 		if id, ok := auth["chatgpt_account_id"].(string); ok && id != "" {
 			return id

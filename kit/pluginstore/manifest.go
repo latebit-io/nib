@@ -8,19 +8,16 @@ import (
 	"path/filepath"
 )
 
-// manifestName and marketplaceName are the files of a manifest directory.
-// Only they are kept there: the components sit at the plugin's root.
+// manifestName and marketplaceName are a manifest directory's files.
 const (
 	manifestName    = "plugin.json"
 	marketplaceName = "marketplace.json"
 )
 
-// manifestDirs are where a manifest is looked for: nib's own directory,
-// then Claude Code's, which a plugin has until it is installed.
+// manifestDirs lists manifest directories: nib's, then Claude Code's.
 var manifestDirs = []string{nibManifestDir, claudeManifestDir}
 
-// manifestFile returns the path of name in dir's manifest directory:
-// the first of [manifestDirs] that has it, or nib's own when none does.
+// manifestFile finds name in dir's [manifestDirs], defaulting to nib's.
 func manifestFile(dir, name string) string {
 	for _, sub := range manifestDirs {
 		path := filepath.Join(dir, sub, name)
@@ -31,15 +28,11 @@ func manifestFile(dir, name string) string {
 	return filepath.Join(dir, nibManifestDir, name)
 }
 
-// Manifest is the subset of a Claude Code plugin.json that nib needs to
-// import and track a plugin. Unknown fields are ignored, so forward-
-// compatible additions upstream do not break parsing; the converter
-// (M1+) reads the richer component frontmatter directly.
+// Manifest is the part of plugin.json nib reads.
 type Manifest struct {
 	// Name is the plugin's kebab-case identifier (required by CC).
 	Name string `json:"name"`
-	// Version is an optional semantic version. Absent when the plugin is
-	// pinned by commit SHA instead.
+	// Version is an optional semantic version.
 	Version string `json:"version,omitempty"`
 	// DisplayName is the human-readable name; falls back to Name.
 	DisplayName string `json:"displayName,omitempty"`
@@ -47,8 +40,7 @@ type Manifest struct {
 	Description string `json:"description,omitempty"`
 }
 
-// ParseManifest decodes a plugin.json body. A missing name is an error
-// because every CC plugin requires one and the store keys on it.
+// ParseManifest decodes a plugin.json body and requires a name.
 func ParseManifest(data []byte) (Manifest, error) {
 	var m Manifest
 	if err := json.Unmarshal(data, &m); err != nil {
@@ -63,9 +55,7 @@ func ParseManifest(data []byte) (Manifest, error) {
 	return m, nil
 }
 
-// ReadManifest reads and parses a plugin's plugin.json ([manifestDirs]). A
-// plugin without one is reported by a wrapped [os.ErrNotExist], which
-// tells "no manifest" from one that does not parse.
+// ReadManifest reads and parses pluginDir's plugin.json.
 func ReadManifest(pluginDir string) (Manifest, error) {
 	path := manifestFile(pluginDir, manifestName)
 	data, err := os.ReadFile(path)
@@ -78,8 +68,7 @@ func ReadManifest(pluginDir string) (Manifest, error) {
 	return ParseManifest(data)
 }
 
-// Marketplace is the subset of a Claude Code marketplace.json nib needs
-// to list and resolve member plugins.
+// Marketplace is the part of marketplace.json nib reads.
 type Marketplace struct {
 	// Name identifies the marketplace.
 	Name string `json:"name"`
@@ -97,16 +86,11 @@ type MarketplaceEntry struct {
 	Description string `json:"description,omitempty"`
 	// Version is an optional pin shown in listings.
 	Version string `json:"version,omitempty"`
-	// Source locates the plugin. CC encodes this as either a bare
-	// relative-path string or a typed object; both decode into the
-	// normalized [Source] via [MarketplaceEntry.UnmarshalJSON].
+	// Source locates the plugin.
 	Source Source `json:"source"`
 }
 
-// ccSourceObject mirrors the object form of a CC marketplace source.
-// CC nests the discriminator under the "source" key (e.g.
-// {"source":"github","repo":...}); this maps those shapes onto nib's
-// flat [Source].
+// ccSourceObject is the object form of a marketplace source.
 type ccSourceObject struct {
 	Source   string `json:"source"`
 	Repo     string `json:"repo"`
@@ -118,9 +102,7 @@ type ccSourceObject struct {
 	Registry string `json:"registry"`
 }
 
-// entryAlias avoids infinite recursion when custom-unmarshaling
-// MarketplaceEntry: the Source field is decoded separately from a raw
-// message, the rest via the struct's default decoding.
+// entryAlias decodes a MarketplaceEntry with Source left raw.
 type entryAlias struct {
 	Name        string          `json:"name"`
 	Description string          `json:"description"`
@@ -128,9 +110,7 @@ type entryAlias struct {
 	Source      json.RawMessage `json:"source"`
 }
 
-// UnmarshalJSON normalizes CC's polymorphic "source" (string or object)
-// into a [Source]. A bare string is a marketplace-relative path; an
-// object is mapped by its inner "source" discriminator.
+// UnmarshalJSON decodes an entry, normalizing "source" into a [Source].
 func (e *MarketplaceEntry) UnmarshalJSON(data []byte) error {
 	var a entryAlias
 	if err := json.Unmarshal(data, &a); err != nil {
@@ -161,8 +141,7 @@ func (e *MarketplaceEntry) UnmarshalJSON(data []byte) error {
 		}
 		e.Source = src
 	}
-	// Reject a structurally-broken source at parse time rather than
-	// letting bad catalog data persist and fail only at install.
+	// An invalid source fails the parse.
 	if err := e.Source.Validate(); err != nil {
 		return fmt.Errorf("pluginstore: entry %q: %w", a.Name, err)
 	}
@@ -181,7 +160,7 @@ func sourceFromCC(obj ccSourceObject) (Source, error) {
 	case "npm":
 		return Source{Type: SourceNPM, Package: obj.Package, Ref: obj.Version, Registry: obj.Registry}, nil
 	case "local", "":
-		// Bare object with only a path behaves like the string form.
+		// A path-only object is a local source.
 		if obj.Path == "" {
 			return Source{}, fmt.Errorf("local source missing path")
 		}

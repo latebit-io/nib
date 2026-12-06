@@ -14,15 +14,12 @@ import (
 	"strings"
 )
 
-// ResponsesAPI implements Provider for an Open Responses endpoint
-// (openresponses.org): the Responses API wire format, at the base URL's
-// /responses. [CodexAPI] speaks the same format to the ChatGPT backend.
+// ResponsesAPI implements Provider for an Open Responses endpoint.
 type ResponsesAPI struct{ *responses }
 
 var _ OutputCapEscalator = (*ResponsesAPI)(nil)
 
-// responses is one Responses endpoint, shared by the providers that
-// speak the format; they differ in endpoint, label and defaults.
+// responses is one Responses endpoint, shared by its providers.
 type responses struct {
 	auth     Auth
 	endpoint string
@@ -32,18 +29,14 @@ type responses struct {
 	client   *http.Client
 	// instructions is sent when a conversation has no system message.
 	instructions string
-	// summary asks for a summary of the reasoning ("auto"), streamed for
-	// display. Not for every account: OpenAI's API refuses an unverified one.
+	// summary requests a reasoning summary ("auto"), streamed for display.
 	summary string
 
-	// maxTokensState's zero value omits max_output_tokens so the
-	// provider default applies until the agent escalates.
+	// maxTokensState's zero value omits max_output_tokens.
 	maxTokensState
 }
 
-// NewResponsesAPI creates a provider for the Open Responses endpoint at
-// baseURL + "/responses" (baseURL like "https://api.example.com/v1").
-// effort sets the reasoning effort ("" for the provider default).
+// NewResponsesAPI creates a provider for baseURL + "/responses".
 func NewResponsesAPI(baseURL, model string, auth Auth, effort Effort) *ResponsesAPI {
 	return &ResponsesAPI{newResponses(strings.TrimRight(baseURL, "/")+"/responses", "responses", model, auth, effort)}
 }
@@ -53,8 +46,7 @@ func newResponses(endpoint, provider, model string, auth Auth, effort Effort) *r
 		client: apiClient()}
 }
 
-// reasoning is the request's reasoning control, or nil to leave the
-// provider's defaults.
+// reasoning is the request's reasoning control, or nil.
 func (r *responses) reasoning() *responsesReasoning {
 	rs := responsesReasoning{Effort: openAIEffort(r.effort), Summary: r.summary}
 	if rs == (responsesReasoning{}) {
@@ -63,9 +55,7 @@ func (r *responses) reasoning() *responsesReasoning {
 	return &rs
 }
 
-// Stream sends a request to the endpoint and returns a channel of
-// streaming events. Nothing is stored on the server: every request
-// carries the whole conversation.
+// Stream sends the whole conversation, returning an event channel.
 func (r *responses) Stream(ctx context.Context, messages []Message, tools []ToolDef) (<-chan StreamEvent, error) {
 	instructions, input := messagesToResponsesInput(messages)
 	request := responsesRequest{
@@ -111,14 +101,11 @@ type responsesRequest struct {
 	Stream       bool                `json:"stream"`
 	Store        bool                `json:"store"`
 	Reasoning    *responsesReasoning `json:"reasoning,omitempty"`
-	// MaxOutputTokens caps the response length. Omitted (0) means the
-	// provider's default applies; set after a truncated turn to give the
-	// retry more headroom.
+	// MaxOutputTokens caps the response length; 0 omits it.
 	MaxOutputTokens int `json:"max_output_tokens,omitempty"`
 }
 
-// responsesReasoning carries the Responses-API reasoning control. Effort is
-// one of low|medium|high; Summary asks for the reasoning's summary.
+// responsesReasoning carries the Responses-API reasoning effort and summary.
 type responsesReasoning struct {
 	Effort  string `json:"effort,omitempty"`
 	Summary string `json:"summary,omitempty"`
@@ -152,7 +139,7 @@ type responsesContentBlock struct {
 	Text string `json:"text"`
 }
 
-// responsesImageBlock is an image in a user message, as a data: URL.
+// responsesImageBlock is a user-message image as a data: URL.
 type responsesImageBlock struct {
 	Type     string `json:"type"` // "input_image"
 	ImageURL string `json:"image_url"`
@@ -174,8 +161,7 @@ type responsesSSEEvent struct {
 	Delta    string             `json:"delta,omitempty"`
 	// OutputIndex keys a tool call across its added/delta/done events.
 	OutputIndex int `json:"output_index"`
-	// Error is the nested payload of an "error" event as the ChatGPT
-	// backend sends it; see [responsesEventError] for the flat shape.
+	// Error is the nested payload of an "error" event.
 	Error *apiError `json:"error,omitempty"`
 }
 
@@ -187,8 +173,7 @@ type responsesResponse struct {
 	Error *apiError `json:"error,omitempty"`
 }
 
-// responsesIncompleteDetails is populated on a response.incomplete event when
-// the model stopped before finishing. Reason is e.g. "max_output_tokens".
+// responsesIncompleteDetails holds a response.incomplete event's reason.
 type responsesIncompleteDetails struct {
 	Reason string `json:"reason,omitempty"`
 }
@@ -199,9 +184,7 @@ type responsesUsage struct {
 	InputTokensDetails *responsesInputTokensDetails `json:"input_tokens_details,omitempty"`
 }
 
-// responsesInputTokensDetails is usage.input_tokens_details: cached_tokens
-// is the part of input_tokens served from the prompt cache, reported as
-// Usage.CachedTokens as the Anthropic adapter does.
+// responsesInputTokensDetails is usage.input_tokens_details, with the cached token count.
 type responsesInputTokensDetails struct {
 	CachedTokens int `json:"cached_tokens"`
 }
@@ -215,14 +198,12 @@ type responsesOutputItem struct {
 
 // --- Conversion: internal messages → Responses input ---
 
-// messagesToResponsesInput converts internal messages to input items.
-// Returns the system instruction (extracted from the first system message)
-// and the remaining input items as typed structs.
+// messagesToResponsesInput converts messages to instructions and input items.
 func messagesToResponsesInput(messages []Message) (string, []any) {
 	var instructions string
 	var items []any
 
-	// A function output is text: a tool result's images follow in a message.
+	// Tool results' images follow in a message.
 	for _, m := range hoistToolImages(messages) {
 		switch m.Role {
 		case "system":
@@ -295,16 +276,15 @@ type pendingCall struct {
 // responsesStreamState accumulates state across a Codex SSE stream.
 type responsesStreamState struct {
 	calls map[int]*pendingCall
-	// thought is set once a summary has streamed: later parts get a break.
+	// thought is set once a summary has streamed.
 	thought bool
 }
 
-// handleEvent processes a single Codex SSE event. Returns a StreamEvent to
-// emit (if any; Done marks the end of the stream) or a terminal error.
+// handleEvent returns one SSE event's StreamEvent, or an error.
 func (s *responsesStreamState) handleEvent(evt responsesSSEEvent, raw []byte) (*StreamEvent, error) {
 	switch evt.Type {
 	case "response.output_text.delta", "response.refusal.delta":
-		// A refusal is the model's answer too: dropping it would end the turn empty.
+		// A refusal delta is forwarded as text.
 		if evt.Delta != "" {
 			return &StreamEvent{Token: evt.Delta}, nil
 		}
@@ -342,25 +322,21 @@ func (s *responsesStreamState) handleEvent(evt responsesSSEEvent, raw []byte) (*
 	return nil, nil
 }
 
-// responsesEventError extracts the payload of an "error" event. The ChatGPT
-// backend nests it under "error"; the public Responses API flattens
-// code/message/param onto the event itself.
+// responsesEventError extracts an "error" event's payload, nested or flat.
 func responsesEventError(evt responsesSSEEvent, raw []byte) apiError {
 	if evt.Error != nil {
 		return *evt.Error
 	}
 	var flat apiError
 	if err := json.Unmarshal(raw, &flat); err != nil {
-		// A field of unexpected type; whatever decoded is kept and the
-		// event still ends the stream as an error.
+		// On a decode error, whatever decoded is kept.
 		slog.Warn("responses: decode flat error event", "err", err)
 	}
 	flat.Type = "" // the event's own type ("error"), not an error class
 	return flat
 }
 
-// incompleteReason reports whether a response.completed/incomplete event
-// marks the response incomplete, with the provider's reason ("" if absent).
+// incompleteReason reports an incomplete response and the provider's reason.
 func incompleteReason(evt responsesSSEEvent) (reason string, incomplete bool) {
 	incomplete = evt.Type == "response.incomplete" ||
 		(evt.Response != nil && evt.Response.Status == "incomplete")
@@ -370,8 +346,7 @@ func incompleteReason(evt responsesSSEEvent) (reason string, incomplete bool) {
 	return reason, incomplete
 }
 
-// handleItemAdded starts a tool call. Output indices are sparse, since
-// other items take them too, so the bound is on how many calls there are.
+// handleItemAdded starts a tool call and bounds their number.
 func (s *responsesStreamState) handleItemAdded(evt responsesSSEEvent) error {
 	var item responsesOutputItem
 	if err := json.Unmarshal(evt.Item, &item); err != nil {
@@ -421,9 +396,7 @@ func (s *responsesStreamState) handleItemDone(evt responsesSSEEvent) {
 }
 
 func (s *responsesStreamState) handleCompleted(evt responsesSSEEvent) (*StreamEvent, error) {
-	// Only max_output_tokens has a recovery path (cap escalation through
-	// Truncated). Any other stop, e.g. content_filter, is a failure: its
-	// partial text and tool calls must not read as a completed turn.
+	// Any incomplete reason but max_output_tokens is an error.
 	reason, incomplete := incompleteReason(evt)
 	if incomplete && reason != "max_output_tokens" {
 		return nil, fmt.Errorf("response incomplete: %s", cmp.Or(oneLine(reason), "no reason given"))
@@ -444,9 +417,7 @@ func responsesUsageOf(evt responsesSSEEvent) *Usage {
 	if evt.Response == nil || evt.Response.Usage == nil {
 		return nil
 	}
-	// input_tokens includes the cached ones; PromptTokens is fresh input
-	// only, as in the Anthropic adapter, so consumers add Prompt + Cached
-	// without asking which provider it was.
+	// input_tokens includes cached tokens; PromptTokens is fresh input only.
 	gross := evt.Response.Usage.InputTokens
 	cached := 0
 	if d := evt.Response.Usage.InputTokensDetails; d != nil {
@@ -454,7 +425,7 @@ func responsesUsageOf(evt responsesSSEEvent) *Usage {
 	}
 	fresh := gross - cached
 	if fresh < 0 || cached < 0 {
-		// A mis-report: keep the gross total and count none of it as cached.
+		// Keep the gross total and count none as cached.
 		slog.Warn("responses: cached_tokens outside 0..input_tokens, ignoring it",
 			"input_tokens", gross, "cached_tokens", cached)
 		fresh = gross
@@ -467,9 +438,7 @@ func responsesUsageOf(evt responsesSSEEvent) *Usage {
 	}
 }
 
-// readResponsesSSE dispatches Responses SSE events through [scanSSE]:
-// completed/incomplete end the stream, error/failed end it with an Err,
-// EOF or [DONE] before one of them is a failure, anything else is ignored.
+// readResponsesSSE dispatches Responses SSE events through [scanSSE].
 func readResponsesSSE(ctx context.Context, body io.ReadCloser, ch chan<- StreamEvent, provider string) {
 	state := &responsesStreamState{calls: map[int]*pendingCall{}}
 	scanSSE(ctx, body, ch, provider, func(_, data string) (bool, error) {
@@ -487,8 +456,7 @@ func readResponsesSSE(ctx context.Context, body io.ReadCloser, ch chan<- StreamE
 	}, nil)
 }
 
-// finalizeCalls converts accumulated pending calls to ToolCall slice.
-// Sorts by output_index for deterministic order — does not assume contiguous indices.
+// finalizeCalls returns the pending calls sorted by output_index.
 func finalizeCalls(calls map[int]*pendingCall) []ToolCall {
 	if len(calls) == 0 {
 		return nil

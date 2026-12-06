@@ -12,8 +12,7 @@ import (
 	"github.com/latebit-io/nib/kit/permission"
 )
 
-// TestPatch_AskedWithItsDiff: in approve mode an apply_patch call is
-// asked about with the files it changes and each one's diff.
+// TestPatch_AskedWithItsDiff checks apply_patch approval shows files and diffs.
 func TestPatch_AskedWithItsDiff(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("one\n"), 0o644); err != nil {
@@ -24,7 +23,7 @@ func TestPatch_AskedWithItsDiff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = ext.Close() }() // a directory handle only
+	defer func() { _ = ext.Close() }() // close error dropped
 	if name := ext.Toolset.Tools[0].Definition().Function.Name; name != "apply_patch" {
 		t.Fatalf("tool = %s", name)
 	}

@@ -38,7 +38,7 @@ func assertPenultimateCached(t *testing.T, cms []cachingMessage) {
 	}
 }
 
-// assertLastNotCached checks the last message is a plain string, not content blocks.
+// assertLastNotCached checks the last message is a plain string.
 func assertLastNotCached(t *testing.T, cms []cachingMessage) {
 	t.Helper()
 	last := cms[len(cms)-1]
@@ -285,7 +285,7 @@ func TestCachingChatRequestJSON_AssistantToolCall(t *testing.T) {
 		t.Fatalf("unmarshal assistant: %v", err)
 	}
 
-	// Content field should be omitted entirely (matching Message's omitempty behavior).
+	// The content field is omitted entirely.
 	if _, hasContent := assistantRaw["content"]; hasContent {
 		t.Errorf("assistant message should omit content field, got: %s", assistantRaw["content"])
 	}
@@ -306,13 +306,12 @@ func TestCachingChatRequestJSON_AssistantToolCall(t *testing.T) {
 		t.Errorf("tool_call id = %v, want tc_1", toolCalls[0]["id"])
 	}
 
-	// cache_control should NOT appear on the assistant message
-	// (empty content is not converted to content blocks).
+	// The assistant message has no top-level cache_control.
 	if _, hasCacheControl := assistantRaw["cache_control"]; hasCacheControl {
 		t.Error("assistant message should not have top-level cache_control")
 	}
 
-	// Tool result message (index 3) is penultimate — should be cached.
+	// The penultimate tool result message (index 3) is cached.
 	var toolRaw map[string]json.RawMessage
 	if err := json.Unmarshal(raw.Messages[3], &toolRaw); err != nil {
 		t.Fatalf("unmarshal tool msg: %v", err)
@@ -376,7 +375,7 @@ func TestParseUsage(t *testing.T) {
 			want: &Usage{CompletionTokens: 1, CachedTokens: 1000},
 		},
 		{
-			// A mis-report keeps the gross total instead of going negative.
+			// A mis-report keeps the gross total.
 			name: "cached above the prompt is dropped",
 			raw:  `{"prompt_tokens":100,"completion_tokens":1,"prompt_tokens_details":{"cached_tokens":800}}`,
 			want: &Usage{PromptTokens: 100, CompletionTokens: 1},
@@ -472,11 +471,7 @@ func TestSSEUsageParsing(t *testing.T) {
 	}
 }
 
-// collectFinalEvent feeds a list of JSON chunk strings through
-// s.handleChunk, then returns the terminal event the [DONE]/EOF path in
-// readSSE would emit. handleChunk no longer emits Done on the finish_reason
-// chunk (usage arrives in a separate trailing chunk), so the terminal event
-// is built from accumulated state — mirroring readSSE.
+// collectFinalEvent feeds chunks to handleChunk, returning the terminal event.
 func collectFinalEvent(t *testing.T, chunks []string) StreamEvent {
 	t.Helper()
 	ch := make(chan StreamEvent, len(chunks)+1)
@@ -540,8 +535,7 @@ func TestAgentAPI_SetMaxTokens(t *testing.T) {
 }
 
 func TestAnthropicAPI_SetMaxTokens(t *testing.T) {
-	// Anthropic requires max_tokens on every request, so the default is
-	// non-zero; SetMaxTokens overrides it for runtime escalation.
+	// The default is non-zero; SetMaxTokens overrides it.
 	a := NewAnthropicAPI("https://example", "m", AnthropicKeyAuth("k"), false, "")
 	if got := a.MaxTokens(); got != anthropicDefaultMaxTokens {
 		t.Errorf("default MaxTokens = %d, want %d", got, anthropicDefaultMaxTokens)
@@ -564,8 +558,7 @@ func TestCodexAPI_SetMaxTokens(t *testing.T) {
 }
 
 func TestCodexRequest_MaxOutputTokensSerialization(t *testing.T) {
-	// Omitted when zero so we preserve the provider default for callers
-	// that never escalate.
+	// max_output_tokens is omitted when zero.
 	data, err := json.Marshal(responsesRequest{Model: "m"})
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
@@ -589,14 +582,7 @@ func jsonInt(v int) string {
 }
 
 func TestCodexHandleCompleted_PopulatesCachedTokens(t *testing.T) {
-	// OpenAI's Responses API reports automatic prompt-cache hits via
-	// usage.input_tokens_details.cached_tokens. handleCompleted must
-	// surface that through Usage.CachedTokens so the TUI's cache-hit
-	// indicator lights up for Codex sessions the same way it does for
-	// Anthropic — AND must normalize Usage.PromptTokens to mean
-	// "fresh uncached input only" (matching the Anthropic adapter's
-	// semantics) so cross-provider downstream code (TUI total,
-	// kit/budget, billing logs) does not need to branch on provider.
+	// CachedTokens carries cached_tokens; PromptTokens is fresh uncached input only.
 	tests := []struct {
 		name        string
 		inputTokens int // gross, as the API reports it (uncached + cached)
@@ -667,10 +653,7 @@ func TestCodexHandleCompleted_PopulatesCachedTokens(t *testing.T) {
 	}
 }
 
-// TestCodexUsage_UnmarshalsInputTokensDetails verifies the wire-format
-// decode path: handleCompleted only sees the deserialized struct, so a
-// JSON-tag regression on InputTokensDetails would silently drop the
-// cache hit before handleCompleted ever ran.
+// TestCodexUsage_UnmarshalsInputTokensDetails checks the JSON decode of InputTokensDetails.
 func TestCodexUsage_UnmarshalsInputTokensDetails(t *testing.T) {
 	raw := []byte(`{"input_tokens":11500,"output_tokens":86,"input_tokens_details":{"cached_tokens":8192}}`)
 	var u responsesUsage
@@ -712,11 +695,7 @@ func TestSSEChunk_TruncatedFinishReason(t *testing.T) {
 	}
 }
 
-// TestSSE_UsageFromTrailingChunk verifies the real OpenAI
-// stream_options.include_usage wire behavior: the finish_reason chunk
-// carries NO usage (choices present, usage absent), and usage arrives in a
-// SEPARATE trailing chunk (choices:[]) emitted after it. The terminal event
-// must carry that trailing usage rather than nil.
+// TestSSE_UsageFromTrailingChunk checks the terminal event carries trailing-chunk usage.
 func TestSSE_UsageFromTrailingChunk(t *testing.T) {
 	chunks := []string{
 		// finish_reason chunk — no usage yet.
@@ -743,8 +722,7 @@ func TestSSE_UsageFromTrailingChunk(t *testing.T) {
 	}
 }
 
-// TestSSE_ToolArgOverflowEmitsError verifies a tool-argument payload-limit
-// breach returns a terminal error (scanSSE surfaces it, not a silent close).
+// TestSSE_ToolArgOverflowEmitsError checks oversized tool arguments return a terminal error.
 func TestSSE_ToolArgOverflowEmitsError(t *testing.T) {
 	ch := make(chan StreamEvent, 4)
 	state := &sseStreamState{}
@@ -755,8 +733,7 @@ func TestSSE_ToolArgOverflowEmitsError(t *testing.T) {
 	}
 }
 
-// TestAgentStream_Thinking: the reasoning relays stream, under either
-// name, is thinking, beside the answer's own text.
+// TestAgentStream_Thinking checks reasoning under either name streams as thinking.
 func TestAgentStream_Thinking(t *testing.T) {
 	for _, field := range []string{"reasoning_content", "reasoning"} {
 		s := &sseStreamState{}
@@ -771,8 +748,7 @@ func TestAgentStream_Thinking(t *testing.T) {
 	}
 }
 
-// TestAgentStream_ReasoningNotText: reasoning in another shape than text
-// is left out, and the chunk's answer text still streams.
+// TestAgentStream_ReasoningNotText checks non-text reasoning is skipped; answer text streams.
 func TestAgentStream_ReasoningNotText(t *testing.T) {
 	s := &sseStreamState{}
 	ch := make(chan StreamEvent, 1)

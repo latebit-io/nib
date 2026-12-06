@@ -10,8 +10,7 @@ import (
 	"github.com/latebit-io/nib/kit/proc"
 )
 
-// repo makes a repository with one commit, with git's own and the
-// person's settings kept out, and the cache directory in a temp dir.
+// repo makes a one-commit repository isolated from user settings.
 func repo(t *testing.T) string {
 	t.Helper()
 	if res := proc.Exec(context.Background(), proc.Command{Name: "git", Args: []string{"--version"}}); res.StartErr != nil {
@@ -38,8 +37,7 @@ func repo(t *testing.T) string {
 	return dir
 }
 
-// TestTree: a worktree with no changes goes, branch and all; one with
-// changes stays, and Finish says where.
+// TestTree checks clean worktrees go and changed ones stay.
 func TestTree(t *testing.T) {
 	ctx := context.Background()
 	r := repo(t)
@@ -97,9 +95,7 @@ func TestAdd_NotARepository(t *testing.T) {
 	}
 }
 
-// TestTree_KeepsWhatCouldBeLost: an untracked file hidden by status
-// settings, or a commit on the branch with HEAD moved back, keeps the
-// worktree and its branch.
+// TestTree_KeepsWhatCouldBeLost checks hidden files and off-HEAD commits survive.
 func TestTree_KeepsWhatCouldBeLost(t *testing.T) {
 	ctx := context.Background()
 	r := repo(t)
@@ -141,8 +137,7 @@ func TestTree_KeepsWhatCouldBeLost(t *testing.T) {
 	}
 }
 
-// TestAdd_FailedHookLeavesNothing: when a checkout hook fails, git keeps
-// the new worktree and branch; Add removes both.
+// TestAdd_FailedHookLeavesNothing checks a failed checkout hook leaves nothing.
 func TestAdd_FailedHookLeavesNothing(t *testing.T) {
 	ctx := context.Background()
 	r := repo(t)

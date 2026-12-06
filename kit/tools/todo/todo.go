@@ -1,5 +1,4 @@
-// Package todo is the agent's to-do list: the steps of a longer task,
-// which the model keeps up to date and a front end shows as its plan.
+// Package todo is the agent's to-do list.
 package todo
 
 import (
@@ -12,10 +11,10 @@ import (
 	"github.com/latebit-io/nib/ai/llm"
 )
 
-// Name is the tool's name. Claude Code calls its own TodoWrite.
+// Name is the to-do tool's name.
 const Name = "todo_write"
 
-// Status is where a step stands. The values are ACP's plan statuses.
+// Status is where a step stands.
 type Status string
 
 const (
@@ -40,15 +39,13 @@ type args struct {
 	Todos []Item `json:"todos" desc:"The whole list, in order. Send it complete each time."`
 }
 
-// maxItems and maxStep bound the list: a plan is a few short steps, and
-// an editor is sent it whole, in one message.
+// maxItems and maxStep bound the list and each step.
 const (
 	maxItems = 50
 	maxStep  = 500
 )
 
-// Tool returns the tool that sets the list. It keeps nothing: a front end
-// reads the list from the call, and the model from its own history.
+// Tool returns the tool that sets the list.
 func Tool() agent.Tool {
 	return agent.NewTool(Name, "Set the to-do list for the current task: send the whole list, "+
 		"each step pending, in_progress or completed. Use it for work of three or more steps, "+
@@ -88,8 +85,7 @@ func check(items []Item) error {
 // schema is the tool's parameters, derived once for Parse.
 var schema = sync.OnceValue(func() llm.FunctionParams { return Tool().Definition().Function.Parameters })
 
-// Parse reads the list from a call's arguments, for a front end that
-// shows it. A list the tool would refuse is an error.
+// Parse reads the list from a call's arguments.
 func Parse(arguments string) ([]Item, error) {
 	a, err := llm.DecodeArguments[args](schema(), arguments)
 	if err != nil {

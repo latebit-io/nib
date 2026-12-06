@@ -5,8 +5,7 @@ import (
 	"testing"
 )
 
-// TestParseFields: fields come in name order, with every kind a flat
-// form allows.
+// TestParseFields checks every field kind, in name order.
 func TestParseFields(t *testing.T) {
 	fields, err := ParseFields([]byte(`{"type":"object","required":["name","age"],"properties":{
 		"name":{"type":"string","title":"Your name","minLength":2},

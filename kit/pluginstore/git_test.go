@@ -21,9 +21,7 @@ func runGitT(t *testing.T, dir string, args ...string) string {
 	return string(out)
 }
 
-// TestGitFetch_InstallAndResync proves the managed loop against a real
-// local git repo: install pins the current HEAD, a no-op update detects
-// no change, and a new upstream commit is picked up on re-sync.
+// TestGitFetch_InstallAndResync checks git install, no-op update and re-sync.
 func TestGitFetch_InstallAndResync(t *testing.T) {
 	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
@@ -84,9 +82,7 @@ func TestGitFetch_InstallAndResync(t *testing.T) {
 	}
 }
 
-// TestGitFetch_PinnedRef covers the ref path (full clone + detached
-// checkout with --end-of-options) and proves a leading-dash ref is
-// rejected before git ever runs.
+// TestGitFetch_PinnedRef checks pinned-ref checkout and leading-dash ref rejection.
 func TestGitFetch_PinnedRef(t *testing.T) {
 	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {

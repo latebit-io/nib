@@ -12,9 +12,7 @@ import (
 	"github.com/latebit-io/nib/kit/event"
 )
 
-// scripted is an [Agent] whose Prompt plays a script onto the events
-// channel. A script sends without a select, which is safe only below
-// the channel's buffer.
+// scripted is an [Agent] whose Prompt plays scripted events.
 type scripted struct {
 	script    func()
 	refuse    error
@@ -31,7 +29,7 @@ func (s *scripted) Prompt(context.Context, string) error {
 
 func (s *scripted) Cancel() { s.cancelled.Store(true) }
 
-// TestRunner_Run: each way a single run ends, and what the result says.
+// TestRunner_Run checks each run ending and its result.
 func TestRunner_Run(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -41,7 +39,7 @@ func TestRunner_Run(t *testing.T) {
 		script      func(events chan<- event.Event, cancel context.CancelFunc)
 		wantSuccess bool
 		wantSummary string
-		// wantError is a part of the one error expected, or "" for none.
+		// wantError is part of the expected error, or "".
 		wantError  string
 		wantCancel bool
 	}{
@@ -56,7 +54,7 @@ func TestRunner_Run(t *testing.T) {
 				events <- event.AgentToolCall{Name: "read_file"}
 				events <- event.AgentDone{Success: true}
 			},
-			// Turns are apart by one line; a trailing tool call adds none.
+			// One newline separates turns; trailing tool calls add none.
 			wantSuccess: true, wantSummary: "I'll read the file.\nDone.",
 		},
 		{
@@ -138,8 +136,7 @@ func TestRunner_Run(t *testing.T) {
 	}
 }
 
-// TestAppendSummary: past the cap the marker is written once and the
-// rest is dropped.
+// TestAppendSummary checks the cap: one marker, the rest dropped.
 func TestAppendSummary(t *testing.T) {
 	t.Parallel()
 	var summary strings.Builder

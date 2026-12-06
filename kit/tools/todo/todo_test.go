@@ -14,8 +14,7 @@ func call(arguments string) (string, bool) {
 	return res.Content, res.IsError
 }
 
-// TestTool: a list is set and counted; one the tool refuses is an error
-// the model reads, and Parse refuses the same.
+// TestTool checks lists are set, and bad ones refused.
 func TestTool(t *testing.T) {
 	good := `{"todos":[{"content":"read the code","status":"completed"},{"content":"fix it","status":"in_progress"},{"content":"test","status":"pending"}]}`
 	if out, failed := call(good); failed || out != "The list is set: 1 of 3 steps done." {

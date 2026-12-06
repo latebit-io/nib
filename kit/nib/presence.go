@@ -14,17 +14,14 @@ import (
 // maxWait bounds what a blocked status says, in runes.
 const maxWait = 200
 
-// watchQuestions marks the agent blocked while the gate's question, or
-// a hook's put through it, waits on the person.
+// watchQuestions marks the agent blocked while the gate asks.
 func watchQuestions(gate *permission.Gate, tracker *presence.Tracker) {
 	gate.OnAsk(func(r permission.Request) func() {
 		return tracker.Ask(presence.Permission, termsafe.Line(brand.Name+" needs your permission to use "+r.Tool, maxWait))
 	})
 }
 
-// watchForms is ask, marking the agent blocked while a server's question
-// waits on the person. Nil stays nil: nobody is asked. The status names
-// the server, never its text: reporters may pass it where others see it.
+// watchForms wraps ask, marking the agent blocked while asking.
 func watchForms(ask elicit.Asker, tracker *presence.Tracker) elicit.Asker {
 	if ask == nil {
 		return nil
@@ -35,8 +32,7 @@ func watchForms(ask elicit.Asker, tracker *presence.Tracker) elicit.Asker {
 	}
 }
 
-// notifier runs the plugins' Notification hooks for each question put to
-// the person, with Claude Code's notification types.
+// notifier runs the plugins' Notification hooks for each question.
 type notifier func(ctx context.Context, kind, message string)
 
 // Asked implements [presence.AskReporter].

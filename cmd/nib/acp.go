@@ -26,8 +26,7 @@ const acpUsage = `usage: nib acp [--approve] [--with names] [--without names] [-
   host nib. The editor names the project of each session. "login" is the
   sign-in an editor runs in a terminal; it is nib login.`
 
-// acpModes are the permission modes, as the editor offers them. The
-// first is the one a session starts in unless --approve is given.
+// acpModes lists the editor's permission modes, default first.
 var acpModes = []struct {
 	acp.Mode
 	mode permission.Mode
@@ -46,8 +45,7 @@ func modeID(m permission.Mode) string {
 	return acpModes[0].ID
 }
 
-// runACP is `nib acp`: nib hosted by an editor, one session for each
-// the editor opens.
+// runACP is `nib acp`: nib hosted by an editor.
 func runACP(args []string) error {
 	if len(args) > 0 && args[0] == "login" {
 		return runLogin(args[1:])
@@ -70,8 +68,7 @@ func runACP(args []string) error {
 	if err != nil {
 		return setupErr("%v", err)
 	}
-	// The protocol owns stdout: anything else printed there would break
-	// it, so the rest of the program prints to stderr from here on.
+	// The protocol owns stdout; other output goes to stderr.
 	out := os.Stdout
 	os.Stdout = os.Stderr
 
@@ -91,8 +88,7 @@ func runACP(args []string) error {
 	})
 }
 
-// signInMethods offers each sign-in profile as a terminal method: the
-// editor runs `nib acp login <profile>` and takes its exit code.
+// signInMethods offers each sign-in profile as a terminal method.
 func signInMethods(profiles []string) []acp.AuthMethod {
 	methods := make([]acp.AuthMethod, 0, len(profiles))
 	for _, p := range profiles {
@@ -104,8 +100,7 @@ func signInMethods(profiles []string) []acp.AuthMethod {
 	return methods
 }
 
-// editorServers turns the MCP servers an editor passes into the
-// person's own. One nib cannot reach is named in skipped.
+// editorServers converts editor MCP servers; skipped names unsupported ones.
 func editorServers(servers []acp.MCPServer) (out []mcp.Server, skipped []error) {
 	pairs := func(list []acp.NameValue) map[string]string {
 		if len(list) == 0 {
@@ -133,8 +128,7 @@ func editorServers(servers []acp.MCPServer) (out []mcp.Server, skipped []error) 
 	return out, skipped
 }
 
-// openACP opens one session for the editor in the project it names.
-// Missing credentials are the one failure the editor can help with.
+// openACP opens one editor session in the named project.
 func openACP(ctx context.Context, req acp.OpenRequest, chosen choices) (*acp.Session, error) {
 	root := req.Dir
 	resolved, provider, err := newProvider(root)
@@ -156,9 +150,7 @@ func openACP(ctx context.Context, req acp.OpenRequest, chosen choices) (*acp.Ses
 	return hostSession(req.Client, s, chosen.approve, skipped, func() {})
 }
 
-// hostSession puts s behind an ACP session for the editor: its
-// questions, modes, commands and notes go there. closed is called once
-// the session has ended and its blocks are released.
+// hostSession serves s over ACP and calls closed afterwards.
 func hostSession(client *acp.Client, s *session, approve bool, notes []error, closed func()) (*acp.Session, error) {
 	gate := s.assembly.Permission
 	start := permission.Autonomous
@@ -189,13 +181,12 @@ func hostSession(client *acp.Client, s *session, approve bool, notes []error, cl
 	for _, known := range acpModes {
 		opts.Modes = append(opts.Modes, known.Mode)
 	}
-	// Bound whether or not a plugin listens now: one switched on later may.
+	// The hooks are bound even when no plugin listens.
 	opts.OnPrompt, opts.OnStop = s.assembly.Hooks.Prompt, s.assembly.Hooks.Stop
 	front, err := acp.NewSession(opts)
 	if err == nil {
 		gate.SetAsker(front.Ask)
-		// Through the session, which applies it with OnMode: one order
-		// for the editor's switch and /approve.
+		// /approve switches the mode through the session's OnMode.
 		s.setMode = func(m permission.Mode) { front.SetMode(modeID(m)) }
 		err = s.attach(front, acp.Commands(front), approve)
 	}

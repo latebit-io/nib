@@ -99,8 +99,7 @@ func TestTool_TailPreservation(t *testing.T) {
 	dir := t.TempDir()
 	tool := New(dir)
 
-	// Emit a large block then a known sentinel at the end.
-	// The sentinel must survive in the tail even though the middle is collapsed.
+	// A sentinel after a large block survives collapsing.
 	cmd := "yes | head -c 16384; echo SENTINEL_TAIL_MARKER"
 	result := tool.Execute(context.Background(), bashCall(cmd))
 
@@ -173,7 +172,7 @@ func TestTool_Definition(t *testing.T) {
 	}
 }
 
-// writeStr is a test helper that writes a string to a headTailWriter.
+// writeStr writes s to w or fails the test.
 func writeStr(t *testing.T, w *headTailWriter, s string) {
 	t.Helper()
 	if _, err := w.Write([]byte(s)); err != nil {
@@ -214,7 +213,7 @@ func TestHeadTailWriter_ExactFit(t *testing.T) {
 
 func TestHeadTailWriter_HeadAndTail(t *testing.T) {
 	w := newHeadTailWriter(4, 4)
-	// Write 12 bytes: head gets "HEAD", tail ring gets last 4 of "MIDDTAIL" = "TAIL"
+	// Head gets "HEAD"; the tail ring keeps "TAIL".
 	writeStr(t, w, "HEADMIDDTAIL")
 	got := w.String()
 
@@ -263,8 +262,7 @@ func TestTool_SatisfiesContract(t *testing.T) {
 	contracttest.Tool(t, func() kit.Tool { return New(t.TempDir()) })
 }
 
-// TestTool_ProjectDirInEnv: a plugin's shell line finds the project
-// under nib's name for it, and a program it runs under Claude Code's.
+// TestTool_ProjectDirInEnv checks both project-directory variables reach the command.
 func TestTool_ProjectDirInEnv(t *testing.T) {
 	dir := t.TempDir()
 	result := New(dir).Execute(context.Background(), bashCall(`echo "at:$NIB_PROJECT_DIR:$CLAUDE_PROJECT_DIR"`))

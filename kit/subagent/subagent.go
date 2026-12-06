@@ -1,6 +1,4 @@
-// Package subagent lets the model hand a task to a child agent: a tool
-// per agent definition (agent_<name>) and per forked skill. The child
-// gets only the task, the session's tools and gates, and returns its answer.
+// Package subagent hands the model's tasks to child agents.
 package subagent
 
 import (
@@ -32,35 +30,26 @@ import (
 // ToolNamePrefix starts the name of each agent's tool.
 const ToolNamePrefix = "agent_"
 
-// defaultMaxTurns bounds a child that sets no limit of its own.
+// defaultMaxTurns bounds a child that sets no limit.
 const defaultMaxTurns = 50
 
-// Host is what a child agent is built from: the session's model, tools
-// and gates. Each function is called when a child starts.
+// Host supplies a child's model, tools and gates.
 type Host struct {
-	// Provider returns the model to run a child on; model and effort are
-	// the definition's ("" for the session's own).
+	// Provider returns the model a child runs on.
 	Provider func(model, effort string) (llm.Provider, error)
-	// Tools are the tools a child may use, before its own grants narrow
-	// them. They must not include the delegation tools themselves.
+	// Tools returns the tools a child may use.
 	Tools func() []kit.Tool
-	// Hooks are the hooks of a child run on provider, built fresh: some
-	// keep state per run, and a truncation retry raises that provider's limit.
+	// Hooks builds fresh hooks for a child on provider.
 	Hooks func(provider llm.Provider) kit.Hooks
 	// Prompt returns a child's system prompt around its persona.
 	Prompt func(persona string) string
-	// OnStop is told when a child finished, with its answer. Optional.
+	// OnStop, when set, receives a finished child's answer.
 	OnStop func(ctx context.Context, agentType, answer string)
-	// Skills returns the instructions of the named skills, for an agent
-	// that preloads them, and the names it does not know. Optional.
+	// Skills returns named skills' instructions and the unknown names.
 	Skills func(names []string) (text string, missing []string)
-	// Resolve returns the project-relative file a call's path reaches, so
-	// a grant like Read(src/*) is checked on it. Optional: without it the
-	// path is only cleaned.
+	// Resolve returns the project-relative file a call's path reaches.
 	Resolve func(path string) (string, error)
-	// Worktree returns the host for a child in a git worktree of its own,
-	// and a function to call when it is done that says what became of the
-	// worktree. Optional: without it, an agent asking for one is left out.
+	// Worktree returns a host in the child's own worktree.
 	Worktree func(ctx context.Context, name string) (Host, func() string, error)
 }
 
@@ -78,8 +67,7 @@ type task struct {
 	host     Host
 }
 
-// newTask builds one child kind. A fork's task argument is optional: its
-// instructions are already the task.
+// newTask builds one child kind, its grants and definition.
 func newTask(name, description string, allowed, disallowed []string, t task) (*task, error) {
 	grants, err := nibGrants(allowed, disallowed, t.host.Resolve)
 	if err != nil {
@@ -99,9 +87,7 @@ func newTask(name, description string, allowed, disallowed []string, t task) (*t
 	return &t, nil
 }
 
-// AgentTools returns a tool per definition. A definition the host cannot
-// run as asked is left out with the reason: one asking for a worktree
-// would otherwise run in the project itself.
+// AgentTools returns a tool per definition.
 func AgentTools(defs []agentdef.Definition, host Host) ([]kit.Tool, []error) {
 	var tools []kit.Tool
 	var errs []error
@@ -133,8 +119,7 @@ func AgentTools(defs []agentdef.Definition, host Host) ([]kit.Tool, []error) {
 	return tools, errs
 }
 
-// ForkTools returns a tool per skill that runs forked: its instructions
-// become a child's task, with the tools the skill allows.
+// ForkTools returns a tool per skill that runs forked.
 func ForkTools(skills []skill.Skill, host Host) ([]kit.Tool, []error) {
 	var tools []kit.Tool
 	var errs []error
@@ -151,8 +136,7 @@ func ForkTools(skills []skill.Skill, host Host) ([]kit.Tool, []error) {
 	return tools, errs
 }
 
-// nibGrants parses a definition's tool grants, naming tools as nib does
-// as well as Claude Code: "Read" grants read_file.
+// nibGrants parses tool grants, adding each tool's nib name.
 func nibGrants(allowed, disallowed []string, resolve func(string) (string, error)) (*toolperm.Matcher, error) {
 	parse := func(raw []string) ([]toolperm.Rule, error) {
 		rules, err := toolperm.ParseField(raw)
@@ -161,9 +145,7 @@ func nibGrants(allowed, disallowed []string, resolve func(string) (string, error
 		}
 		var out []toolperm.Rule
 		for _, r := range rules {
-			// A file pattern is resolved as a call's path is, so ./x.key and
-			// x.key match alike. One outside the project stays as written:
-			// a call there is refused before any grant is read.
+			// A file pattern is resolved like a call's path.
 			if r.Arg != "" && !r.IsShell() {
 				target, err := patternTarget(r.Arg, resolve)
 				switch {
@@ -199,7 +181,7 @@ func nibGrants(allowed, disallowed []string, resolve func(string) (string, error
 // Definition implements [agent.Tool].
 func (t *task) Definition() llm.ToolDef { return t.def }
 
-// Execute implements [agent.Tool]: it runs one child to the end.
+// Execute implements [agent.Tool], running one child to the end.
 func (t *task) Execute(ctx context.Context, call llm.ToolCall) (result agent.ToolResult) {
 	args, err := llm.DecodeArguments[struct {
 		Task string `json:"task"`
@@ -215,7 +197,7 @@ func (t *task) Execute(ctx context.Context, call llm.ToolCall) (result agent.Too
 			return failed("%s needs a worktree: %v", t.kind, err)
 		}
 		host = h
-		// The caller learns where the changes are, whatever the child did.
+		// Appends finish's note to the result, whatever the outcome.
 		defer func() {
 			if note := finish(); note != "" {
 				result.Content += "\n\n" + note
@@ -232,7 +214,7 @@ func (t *task) run(ctx context.Context, host Host, goal string) agent.ToolResult
 		return failed("no model for %s: %v", t.kind, err)
 	}
 	hooks := host.Hooks(provider)
-	// Bound after the grants: a skill's directives get the child's shell, if any.
+	// A skill's directives get the child's shell, if any.
 	tools := toolshell.Bind(grant(host.Tools(), t.grants, host.Resolve), hooks)
 	child, err := kit.New(kit.Config{
 		Provider: provider,
@@ -271,9 +253,7 @@ func failed(format string, args ...any) agent.ToolResult {
 	return agent.ToolResult{Content: "Error: " + fmt.Sprintf(format, args...), IsError: true}
 }
 
-// grant returns the tools a child may use: with an allow list only those
-// it names, never one it denies outright, and a tool whose grant is
-// scoped by argument (Bash(git *)) checked call by call.
+// grant returns the tools granted, wrapping argument-scoped ones.
 func grant(tools []kit.Tool, m *toolperm.Matcher, resolve func(string) (string, error)) []kit.Tool {
 	if m == nil {
 		return tools
@@ -292,23 +272,21 @@ func grant(tools []kit.Tool, m *toolperm.Matcher, resolve func(string) (string, 
 	return out
 }
 
-// scoped is a tool whose grant depends on the call's argument.
+// scoped is a tool granted by the call's argument.
 type scoped struct {
 	kit.Tool
 	grants  *toolperm.Matcher
 	resolve func(string) (string, error)
 }
 
-// BindShell implements [kit.ShellBinder]: a scoped skill's directives
-// take the child's shell too, not the default runner around it.
+// BindShell implements [kit.ShellBinder], rebinding the wrapped tool to r.
 func (s *scoped) BindShell(r dyncontext.Runner) kit.Tool {
 	bound := *s
 	bound.Tool = kit.BindToolShell(s.Tool, r)
 	return &bound
 }
 
-// PromptGuidelines implements [kit.PromptContributor] with the wrapped
-// tool's, which the embedded interface alone would drop.
+// PromptGuidelines implements [kit.PromptContributor] with the wrapped tool's guidelines.
 func (s *scoped) PromptGuidelines() []string { return kit.ToolPromptGuidelines(s.Tool) }
 
 // Describe implements [kit.Described] with the wrapped tool's.
@@ -318,13 +296,12 @@ func (s *scoped) Describe() kit.Plugin { return kit.DescribeTool(s.Tool) }
 func (s *scoped) Execute(ctx context.Context, call llm.ToolCall) agent.ToolResult {
 	name := call.Function.Name
 	arg := argument(name, call.Function.Arguments)
-	// A glob is matched against one simple command; a compound one could hide another.
+	// A compound bash command is refused.
 	if name == "bash" && toolperm.HasShellControl(arg) {
 		return failed("this agent may run only single commands that its grants name")
 	}
 	if name != "bash" {
-		// An omitted path is the working directory, where glob and list_dir
-		// default; a tool that needs a path still refuses the call itself.
+		// An omitted path is the working directory.
 		target, err := fileTarget(cmp.Or(arg, "."), s.resolve)
 		if err != nil {
 			return failed("%v", err)
@@ -337,13 +314,10 @@ func (s *scoped) Execute(ctx context.Context, call llm.ToolCall) agent.ToolResul
 	return s.Tool.Execute(ctx, call)
 }
 
-// errUnclean refuses a file pattern that cleaning would change. Call
-// paths are cleaned, and a pattern rewritten to match them can miss.
+// errUnclean refuses a file pattern that cleaning would change.
 var errUnclean = errors.New("write it as a clean path, such as src/*.go or ./src/*.go")
 
-// patternTarget resolves a file pattern as fileTarget resolves a path, up
-// to the component with its first wildcard. The rest names no entry, not
-// even one called "*", so it stays as written.
+// patternTarget resolves a pattern up to its first wildcard.
 func patternTarget(pattern string, resolve func(string) (string, error)) (string, error) {
 	p := filepath.ToSlash(pattern)
 	clean := path.Clean(p)
@@ -369,9 +343,7 @@ func patternTarget(pattern string, resolve func(string) (string, error)) (string
 	return path.Join(dir, strings.Join(parts[i:], "/")), nil
 }
 
-// fileTarget is the file a path reaches, as grants name files: src/../x
-// is x, and a link is the file it points to. Without resolve the path is
-// only cleaned.
+// fileTarget returns the file p reaches; without resolve, cleaned.
 func fileTarget(p string, resolve func(string) (string, error)) (string, error) {
 	if resolve != nil {
 		return resolve(p)
@@ -383,8 +355,7 @@ func fileTarget(p string, resolve func(string) (string, error)) (string, error) 
 	return clean, nil
 }
 
-// argument is what an argument-scoped grant is matched against: the
-// command of a shell call, else the path of a file call.
+// argument returns a call's command, or else its path.
 func argument(tool, args string) string {
 	if tool == "bash" {
 		return strings.TrimSpace(bash.CommandOf(args))
@@ -397,9 +368,7 @@ type PluginDir struct {
 	ID, Dir string
 }
 
-// Discover loads agent definitions: the project's (.project/agents), the
-// person's, then the plugins'. A name already taken keeps the first; a
-// directory that cannot be read is reported and the rest still load.
+// Discover loads project, personal and plugin agent definitions.
 func Discover(root string, plugins []PluginDir) ([]agentdef.Definition, []error) {
 	var all []agentdef.Definition
 	var errs []error
@@ -427,8 +396,7 @@ func Discover(root string, plugins []PluginDir) ([]agentdef.Definition, []error)
 	return all, errs
 }
 
-// EnvGlobalDir overrides the person's agents directory when set
-// non-empty; a project's own agents are unaffected.
+// EnvGlobalDir names the variable overriding the person's agents directory.
 const EnvGlobalDir = brand.EnvPrefix + "GLOBAL_AGENTS_DIR"
 
 // globalDir is the person's agents directory.

@@ -15,37 +15,23 @@ import (
 	"github.com/latebit-io/nib/ai/llm"
 )
 
-// errProviderClosedEarly is returned by processTurn when the provider
-// closes its stream channel without first emitting a terminal Done
-// event AND ctx is still live. Distinguishes a clean ctx cancellation
-// from a provider-side failure (network drop, malformed SSE) so the
-// loop can surface the latter as an error instead of treating it as a
-// silent partial completion.
+// errProviderClosedEarly reports a stream closed before Done, ctx live.
 var errProviderClosedEarly = errors.New("agent: provider closed stream before completion")
 
-// ErrTruncated is the error of a run that ended because the provider cut
-// its output short and no [Hooks.OnTruncated] was there to take it. With
-// a hook the run ends truncated without an error unless the hook emits one.
+// ErrTruncated is the error of an unhandled truncated run.
 var ErrTruncated = errors.New("agent: provider truncated response")
 
-// errLoopExited is surfaced when the run goroutine unwinds without the
-// loop returning, so AgentEnd still carries a documented reason.
+// errLoopExited reports the run goroutine exited without loop returning.
 var errLoopExited = errors.New("agent: run goroutine exited before the loop returned")
 
-// runLoop is the per-run goroutine: it brackets [Agent.loop] with
-// AgentStart and the cleanup that emits AgentEnd. The cleanup is the
-// only path that resets the run state; deferred so a Goexit runs it too.
+// runLoop is the per-run goroutine: AgentStart, [Agent.loop], then cleanup.
 func (a *Agent) runLoop(ctx context.Context, oneShot bool, result chan<- runResult, previous <-chan struct{}) {
-	// The run before this one is over but its AgentEnd may still be on
-	// its way; nothing of this run may overtake it. Not bounded by ctx:
-	// this run's own AgentEnd would wait on the same consumer.
+	// Waits for the previous run's AgentEnd, unbounded by ctx.
 	<-previous
 	a.send(ctx, event.AgentStart{})
 	var end event.AgentEnd
 	defer func() {
-		// A panic here came from a hook or the provider: it fails the
-		// run, not the host. No reason and no panic means a Goexit.
-		// Either way cleanupRun settles the transcript.
+		// A panic fails the run; no reason means Goexit.
 		if r := recover(); r != nil {
 			end.Reason = a.endOn(ctx, recovered("run", r))
 		} else if end.Reason == "" {
@@ -56,12 +42,9 @@ func (a *Agent) runLoop(ctx context.Context, oneShot bool, result chan<- runResu
 	end.Reason = a.loop(ctx, &end, oneShot)
 }
 
-// loop runs turns until the run ends and returns why: turn, tool batch,
-// then steering and follow-up before parking for a reply (a one-shot run
-// ends instead). [Agent.turn] records usage and final text on end.
+// loop runs turns until the run ends, returning why.
 func (a *Agent) loop(ctx context.Context, end *event.AgentEnd, oneShot bool) event.EndReason {
-	// turnsSinceInput is what [Options.MaxTurns] caps. A delivered reply
-	// resets it, so the cap bounds autonomous turns, not the conversation.
+	// turnsSinceInput is what [Options.MaxTurns] caps; replies reset it.
 	turnsSinceInput := 0
 	// truncations counts cut-off responses in a row, for the hook.
 	truncations := 0
@@ -70,8 +53,7 @@ func (a *Agent) loop(ctx context.Context, end *event.AgentEnd, oneShot bool) eve
 			return event.EndAborted
 		}
 
-		// The cap fires only between complete turns, so the previous
-		// turn's tool results are in and the transcript is well-formed.
+		// The cap fires only between complete turns.
 		if a.maxTurns > 0 && turnsSinceInput >= a.maxTurns {
 			a.send(ctx, event.MaxTurnsReached{Turns: turnsSinceInput})
 			return a.closeAtCap(ctx, end, truncations)
@@ -110,8 +92,7 @@ func (a *Agent) loop(ctx context.Context, end *event.AgentEnd, oneShot bool) eve
 			continue
 		}
 
-		// No tool calls — turn ended cleanly. Try steering, then
-		// follow-up, then park on the reply channel.
+		// No tool calls: try steering, then follow-up, then park.
 		steering, err := a.callSteering(ctx)
 		if err != nil {
 			return a.endOn(ctx, fmt.Errorf("SteeringMessages: %w", err))
@@ -130,8 +111,7 @@ func (a *Agent) loop(ctx context.Context, end *event.AgentEnd, oneShot bool) eve
 			continue
 		}
 
-		// One-shot: nothing is queued and no reply can arrive, so the
-		// run is complete. The deferred AgentEnd is the signal.
+		// A one-shot run with nothing queued is complete.
 		if oneShot {
 			return stopped(ctx, event.EndCompleted)
 		}
@@ -147,17 +127,13 @@ func (a *Agent) loop(ctx context.Context, end *event.AgentEnd, oneShot bool) eve
 			return event.EndAborted
 		}
 		a.appendMessage(input)
-		// Fresh user input re-arms the turn cap: MaxTurns bounds
-		// autonomous turns, not the run's total. It also starts a new
-		// exchange, so the earlier answer is no longer the final text.
+		// User input resets the turn count and final text.
 		turnsSinceInput = 0
 		end.FinalText = ""
 	}
 }
 
-// turn runs one LLM turn offering tools: context transform, stream, then
-// usage and final text recorded on end. The caller appends the assistant
-// message; end.Usage.Turns numbers the turn.
+// turn runs one LLM turn, recording usage and text.
 func (a *Agent) turn(ctx context.Context, end *event.AgentEnd, tools []llm.ToolDef) (turnResult, error) {
 	msgs, err := a.transformContext(ctx)
 	if err != nil {
@@ -167,8 +143,7 @@ func (a *Agent) turn(ctx context.Context, end *event.AgentEnd, tools []llm.ToolD
 
 	usage := &end.Usage
 	result, err := a.processTurn(ctx, msgs, tools, usage.Turns+1)
-	// Before the error check: a turn that broke off mid-stream still
-	// returns the text it had written.
+	// A turn broken mid-stream still sets the final text.
 	if text := result.Assistant.Content; text != "" {
 		end.FinalText = text
 	}
@@ -187,9 +162,7 @@ func (a *Agent) turn(ctx context.Context, end *event.AgentEnd, tools []llm.ToolD
 	return result, nil
 }
 
-// closeAtCap ends a run stopped by the turn cap. When [Hooks.OnMaxTurns]
-// supplies messages the model gets one turn without tools to answer in;
-// truncations is the streak of cut-off responses that turn continues.
+// closeAtCap ends a run stopped by the turn cap.
 func (a *Agent) closeAtCap(ctx context.Context, end *event.AgentEnd, truncations int) event.EndReason {
 	if a.hooks.OnMaxTurns == nil {
 		return stopped(ctx, event.EndMaxTurns)
@@ -207,13 +180,11 @@ func (a *Agent) closeAtCap(ctx context.Context, end *event.AgentEnd, truncations
 	if err != nil {
 		return a.endOn(ctx, err)
 	}
-	// No tools were offered. A call the model made up anyway is not run;
-	// settle answers it when the run ends.
+	// Made-up tool calls are not run; settle answers them.
 	a.appendMessage(result.Assistant)
 	a.send(ctx, event.TurnEnd{Message: result.Assistant})
 	if result.Truncated {
-		// The cap leaves no turn to retry in: the hook is told, but its
-		// wish to retry cannot be honoured.
+		// The hook is told; its retry request is ignored.
 		if _, err := a.handleTruncation(ctx, result.Assistant, truncations+1); err != nil {
 			return a.endOn(ctx, err)
 		}
@@ -223,28 +194,16 @@ func (a *Agent) closeAtCap(ctx context.Context, end *event.AgentEnd, truncations
 }
 
 // turnResult bundles the per-turn outcomes [processTurn] computes.
-// Splitting truncated from the error channel lets the loop dispatch it
-// through its own path — truncation goes to the [Hooks.OnTruncated]
-// hook while errors funnel into [Agent.emitError].
 type turnResult struct {
-	// Assistant is the finalized assistant message for this turn.
-	// Always populated on a non-error return — including truncated
-	// turns, where the hook needs the assistant message and its
-	// (possibly partial) tool calls to build rejection replies. On an
-	// error return it holds only the text streamed before the turn broke.
+	// Assistant is the finalized message; on error, streamed text.
 	Assistant llm.Message
 	// Truncated mirrors the provider's terminal-event Truncated flag.
-	// True means the LLM ran out of output budget mid-generation; the
-	// caller invokes [Hooks.OnTruncated] before deciding whether to
-	// retry or end the run.
 	Truncated bool
 	// Usage is the provider-reported usage; nil when it reported none.
 	Usage *llm.Usage
 }
 
-// stopped returns reason for a run that ended by its own doing, unless
-// the run ctx was cancelled first: a cancelled run is aborted, however
-// far it got, as a parked one would be.
+// stopped returns reason, or EndAborted when ctx was cancelled.
 func stopped(ctx context.Context, reason event.EndReason) event.EndReason {
 	if ctx.Err() != nil {
 		return event.EndAborted
@@ -252,16 +211,13 @@ func stopped(ctx context.Context, reason event.EndReason) event.EndReason {
 	return reason
 }
 
-// recovered turns a recovered panic into an error and logs its stack:
-// recovering keeps the host alive, it must not hide the bug.
+// recovered logs a panic's stack and returns an error.
 func recovered(where string, r any) error {
 	slog.Error("agent: recovered panic", "where", where, "panic", r, "stack", string(debug.Stack()))
 	return fmt.Errorf("agent: panic in %s: %v", where, r)
 }
 
-// endOn ends the run on err. Once the run ctx is cancelled the run is an
-// abort and err a consequence of it, so it stays silent. The ctx decides,
-// not err: a provider's own timeout also reads as DeadlineExceeded.
+// endOn emits err as EndError; cancelled runs return EndAborted.
 func (a *Agent) endOn(ctx context.Context, err error) event.EndReason {
 	if ctx.Err() != nil {
 		return event.EndAborted
@@ -270,14 +226,7 @@ func (a *Agent) endOn(ctx context.Context, err error) event.EndReason {
 	return event.EndError
 }
 
-// processTurn drives one Stream → drain cycle and returns the
-// finalized assistant message plus the truncation signal the loop
-// dispatches on.
-//
-// Streaming events ([event.MessageStart], [event.ThinkingUpdate],
-// [event.MessageUpdate], [event.MessageEnd]) are emitted as the stream progresses. A truncated
-// terminal event is reported via [turnResult.Truncated] (NOT as an
-// error) so the loop can route it to the [Hooks.OnTruncated] hook.
+// processTurn streams one turn and returns its finalized message.
 func (a *Agent) processTurn(ctx context.Context, msgs []llm.Message, tools []llm.ToolDef, turn int) (turnResult, error) {
 	a.send(ctx, event.MessageStart{})
 
@@ -294,8 +243,7 @@ func (a *Agent) processTurn(ctx context.Context, msgs []llm.Message, tools []llm
 		usage     *llm.Usage
 		truncated bool
 	)
-	// broken ends the turn on err, keeping the text streamed so far so
-	// the run's final text does not lose it.
+	// broken ends the turn on err, keeping streamed text.
 	broken := func(err error) (turnResult, error) {
 		a.setStreaming(false)
 		return turnResult{Assistant: llm.Message{Role: "assistant", Content: content.String()}}, err
@@ -313,9 +261,7 @@ func (a *Agent) processTurn(ctx context.Context, msgs []llm.Message, tools []llm
 				return broken(errProviderClosedEarly)
 			}
 			if ev.Err != nil {
-				// Terminal provider-side failure (streamed error block,
-				// payload-limit breach, mid-stream stall): surface the
-				// real cause instead of the opaque errProviderClosedEarly.
+				// A provider-side failure ends the turn with its cause.
 				return broken(ev.Err)
 			}
 			if ev.Thinking != "" {
@@ -337,10 +283,7 @@ func (a *Agent) processTurn(ctx context.Context, msgs []llm.Message, tools []llm
 			if len(toolCalls) > 0 {
 				assistant.ToolCalls = toolCalls
 			}
-			// Carry the provider's reasoning trace on the message so it
-			// round-trips through history (some providers require it
-			// replayed on tool-use turns). Pure passthrough — mirrors
-			// ToolCalls above.
+			// The provider's reasoning trace is carried on the message.
 			assistant.Reasoning = ev.Reasoning
 			a.send(ctx, event.MessageEnd{Message: assistant})
 			a.emitTurnUsage(ctx, usage, len(toolCalls), turn)
@@ -350,9 +293,7 @@ func (a *Agent) processTurn(ctx context.Context, msgs []llm.Message, tools []llm
 	}
 }
 
-// handleTruncation asks [Hooks.OnTruncated] whether to retry a truncated
-// turn and appends the messages it splices in. With no hook the run ends
-// with [ErrTruncated]; with one, the hook owns the error the user sees.
+// handleTruncation asks [Hooks.OnTruncated] whether to retry, appending its messages.
 func (a *Agent) handleTruncation(ctx context.Context, assistant llm.Message, consecutive int) (retry bool, err error) {
 	if a.hooks.OnTruncated == nil {
 		a.emitError(ctx, ErrTruncated)
@@ -372,12 +313,10 @@ func (a *Agent) handleTruncation(ctx context.Context, assistant llm.Message, con
 	return res.Retry, nil
 }
 
-// maxParallelTools bounds how many calls of one segment execute at once.
+// maxParallelTools bounds the calls of one segment executing concurrently.
 const maxParallelTools = 8
 
-// executeToolCalls runs the batch and appends one tool message per call.
-// It reports whether every result asked to terminate; an empty batch never
-// does. An error ends the run; [Agent.settle] answers what was left open.
+// executeToolCalls runs the batch, reporting whether every result terminates.
 func (a *Agent) executeToolCalls(ctx context.Context, calls []llm.ToolCall) (bool, error) {
 	if len(calls) == 0 {
 		return false, nil
@@ -388,8 +327,7 @@ func (a *Agent) executeToolCalls(ctx context.Context, calls []llm.ToolCall) (boo
 
 	allTerminate := true
 	for len(calls) > 0 {
-		// Consecutive calls to admitted tools run together; any other call
-		// runs alone, which is the sequential behaviour.
+		// Consecutive admitted calls run together; any other runs alone.
 		n := 0
 		for n < len(calls) && a.parallel[calls[n].Function.Name] {
 			n++
@@ -405,9 +343,7 @@ func (a *Agent) executeToolCalls(ctx context.Context, calls []llm.ToolCall) (boo
 	return allTerminate, nil
 }
 
-// executeSegment runs BeforeToolCall for each call in order, then the
-// tools (together when there are several). Each call gets AfterToolCall and
-// its ToolEnd as it completes; the transcript still takes results in call order.
+// executeSegment runs BeforeToolCall per call, the tools, then AfterToolCall.
 func (a *Agent) executeSegment(ctx context.Context, calls []llm.ToolCall) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
@@ -423,7 +359,7 @@ func (a *Agent) executeSegment(ctx context.Context, calls []llm.ToolCall) (bool,
 			return false, err
 		}
 		if args != nil {
-			// On a copy: calls shares its array with the model's message.
+			// Rewritten arguments go on a copy of calls.
 			if !rewritten {
 				calls, rewritten = slices.Clone(calls), true
 			}
@@ -446,8 +382,7 @@ func (a *Agent) executeSegment(ctx context.Context, calls []llm.ToolCall) (bool,
 			}
 		}
 		if err != nil {
-			// The other calls keep their results. This one's stays out:
-			// the hook that failed may redact or cap it.
+			// The failed call's result is withheld; others keep theirs.
 			failed = cmp.Or(failed, err)
 			return
 		}
@@ -455,15 +390,12 @@ func (a *Agent) executeSegment(ctx context.Context, calls []llm.ToolCall) (bool,
 		a.send(ctx, event.ToolEnd{CallID: call.ID, Name: call.Function.Name, Args: call.Function.Arguments, Result: result.Content, IsError: result.IsError})
 	}
 
-	// On a cancel the calls that never started have no result; settle
-	// answers them. Those that ran are kept: the work was done.
+	// After a cancel, calls that ran keep their results.
 	cancelled := a.runTools(ctx, calls, run, results, finish)
 	return allTerminate, cmp.Or(failed, cancelled)
 }
 
-// runTools executes the calls marked in run, several at once (at most
-// maxParallelTools), and passes each call to finish on this goroutine as
-// it completes. No tool starts once ctx is done; that error is returned.
+// runTools runs marked calls concurrently, calling finish for each.
 func (a *Agent) runTools(ctx context.Context, calls []llm.ToolCall, run []bool, results []ToolResult, finish func(i int)) error {
 	completed := make(chan int, len(calls))
 	running := 0
@@ -496,7 +428,7 @@ func (a *Agent) runTools(ctx context.Context, calls []llm.ToolCall, run []bool, 
 		}
 		running++
 		go func() {
-			// Deferred, so a tool that exits its goroutine is still counted.
+			// A tool that exits its goroutine is still counted.
 			defer func() { completed <- i }()
 			results[i] = a.runTool(ctx, call)
 		}()
@@ -504,13 +436,10 @@ func (a *Agent) runTools(ctx context.Context, calls []llm.ToolCall, run []bool, 
 	return nil
 }
 
-// unfinishedToolResult answers a tool call the run ended without recording.
-// It does not claim the tool never ran: a hook can fail after it did.
+// unfinishedToolResult answers a tool call the run left unrecorded.
 const unfinishedToolResult = "Error: no result was recorded for this tool call: the run ended first. The tool may or may not have run."
 
-// settle answers every tool call the last assistant message left open. A
-// run can end mid-batch or on a truncated turn, and a provider rejects a
-// transcript whose tool calls lack results, so the run could not resume.
+// settle answers the last assistant message's open tool calls.
 func (a *Agent) settle() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -521,8 +450,7 @@ func (a *Agent) settle() {
 		case "tool":
 			answered[m.ToolCallID] = true
 		case "assistant":
-			// Results go right after the ones already there, before
-			// anything a hook appended later.
+			// Results go right after the ones already there.
 			at := i + 1
 			for at < len(a.messages) && a.messages[at].Role == "tool" {
 				at++
@@ -539,9 +467,7 @@ func (a *Agent) settle() {
 	}
 }
 
-// beforeTool runs BeforeToolCall for call. When the hook blocks the call
-// it returns the blocked result and run=false; args is non-nil when the
-// hook gave the call other arguments to run with.
+// beforeTool runs BeforeToolCall and returns its block or arguments.
 func (a *Agent) beforeTool(ctx context.Context, call llm.ToolCall) (blocked ToolResult, run bool, args *string, err error) {
 	if a.hooks.BeforeToolCall == nil {
 		return ToolResult{}, true, nil, nil
@@ -564,9 +490,7 @@ func (a *Agent) beforeTool(ctx context.Context, call llm.ToolCall) (blocked Tool
 	return ToolResult{Content: reason, IsError: true}, false, nil, nil
 }
 
-// runTool executes call's tool, or answers for one the model made up. A
-// panic becomes an error result the model can react to, so one faulty
-// tool does not end the run. Safe to call from several goroutines.
+// runTool executes call's tool, goroutine-safe; panics become error results.
 func (a *Agent) runTool(ctx context.Context, call llm.ToolCall) (result ToolResult) {
 	name := call.Function.Name
 	tool, ok := a.tools[name]
@@ -581,14 +505,12 @@ func (a *Agent) runTool(ctx context.Context, call llm.ToolCall) (result ToolResu
 	return tool.Execute(ctx, call)
 }
 
-// afterTool runs AfterToolCall on a result, blocked ones included, and
-// folds in its overrides. The bool is the call's terminate request.
+// afterTool runs AfterToolCall on result and applies its overrides.
 func (a *Agent) afterTool(ctx context.Context, call llm.ToolCall, result ToolResult) (_ ToolResult, _ bool, err error) {
 	if a.hooks.AfterToolCall == nil {
 		return result, false, nil
 	}
-	// A panicking hook fails its call as a hook error does. Unwinding
-	// from here would end the run with its other tools still running.
+	// A hook panic fails its call like a hook error.
 	defer func() {
 		if r := recover(); r != nil {
 			err = recovered("AfterToolCall("+call.Function.Name+")", r)
@@ -615,11 +537,7 @@ func (a *Agent) afterTool(ctx context.Context, call llm.ToolCall, result ToolRes
 	return result, res.Terminate, nil
 }
 
-// transformContext snapshots the current message slice, runs it
-// through the TransformContext hook (when configured), and returns
-// the (possibly rewritten) slice. The snapshot is a copy so the
-// hook cannot accidentally mutate the live transcript while the loop
-// continues to append to it.
+// transformContext runs a copy of the transcript through TransformContext.
 func (a *Agent) transformContext(ctx context.Context) ([]llm.Message, error) {
 	a.mu.Lock()
 	msgs := slices.Clone(a.messages)
@@ -638,10 +556,7 @@ func (a *Agent) transformContext(ctx context.Context) ([]llm.Message, error) {
 	return out, nil
 }
 
-// callSteering invokes the SteeringMessages hook (when
-// configured) and returns its messages. Steering messages are
-// injected after the current turn finishes with NO tool calls and
-// re-enter the loop without parking on the reply channel.
+// callSteering invokes the SteeringMessages hook and returns its messages.
 func (a *Agent) callSteering(ctx context.Context) ([]llm.Message, error) {
 	if a.hooks.SteeringMessages == nil {
 		return nil, nil
@@ -649,11 +564,7 @@ func (a *Agent) callSteering(ctx context.Context) ([]llm.Message, error) {
 	return a.hooks.SteeringMessages(ctx)
 }
 
-// callFollowUp invokes the FollowUpMessages hook (when
-// configured) and returns its messages. Follow-up messages are
-// consulted only after steering returns nothing — the layered hook
-// surface lets the application distinguish "more work for this turn"
-// (steering) from "more work for the run as a whole" (follow-up).
+// callFollowUp invokes the FollowUpMessages hook and returns its messages.
 func (a *Agent) callFollowUp(ctx context.Context) ([]llm.Message, error) {
 	if a.hooks.FollowUpMessages == nil {
 		return nil, nil
@@ -661,10 +572,7 @@ func (a *Agent) callFollowUp(ctx context.Context) ([]llm.Message, error) {
 	return a.hooks.FollowUpMessages(ctx)
 }
 
-// callBeforePark invokes the BeforePark hook (when configured) and
-// returns its [event.AgentParked] payload. The foundation has no
-// opinion on the payload — the hook owns the application-level "all
-// work done" signal. Returns the zero value when the hook is unset.
+// callBeforePark returns BeforePark's [event.AgentParked]; zero value when unset.
 func (a *Agent) callBeforePark(ctx context.Context) (event.AgentParked, error) {
 	if a.hooks.BeforePark == nil {
 		return event.AgentParked{}, nil
@@ -672,11 +580,7 @@ func (a *Agent) callBeforePark(ctx context.Context) (event.AgentParked, error) {
 	return a.hooks.BeforePark(ctx)
 }
 
-// awaitReply blocks until [Agent.Reply] delivers a message or ctx is
-// cancelled. Returns (message, true) on a delivered one, and false when
-// ctx is cancelled. The inputCh is allocated per
-// run, so a Reply that arrives after the loop exits cannot leak into
-// the next run.
+// awaitReply blocks until a reply arrives or ctx ends.
 func (a *Agent) awaitReply(ctx context.Context) (llm.Message, bool) {
 	a.mu.Lock()
 	ch := a.inputCh
@@ -692,23 +596,19 @@ func (a *Agent) awaitReply(ctx context.Context) (llm.Message, bool) {
 	}
 }
 
-// cleanupRun ends a run: every way one can end funnels through it. The
-// run state is reset before [event.AgentEnd] goes out, so a consumer that
-// receives it can start the next run at once.
+// cleanupRun resets the run state, then sends [event.AgentEnd].
 func (a *Agent) cleanupRun(ctx context.Context, end event.AgentEnd, result chan<- runResult) {
 	a.settle()
 
 	a.mu.Lock()
-	// In the same critical section as the reset: the next run replaces them.
+	// Messages are cloned in the reset's critical section.
 	end.Messages = slices.Clone(a.messages)
-	// What failed the run, or who aborted it (an abort emits no Error).
+	// What failed the run, or who aborted it.
 	end.Err = a.lastErr
 	if end.Reason == event.EndAborted {
 		end.Err = context.Cause(ctx)
 	}
-	// A run that ends on its own must still release its ctx, or it stays
-	// registered with the caller's ctx. Under the lock so the ctx is done
-	// before the agent reads as idle; cancel neither blocks nor calls out.
+	// Releases the run ctx before the agent reads idle.
 	a.cancel(nil)
 	doneCh := a.doneCh
 	a.running = false
@@ -725,18 +625,14 @@ func (a *Agent) cleanupRun(ctx context.Context, end event.AgentEnd, result chan<
 	close(doneCh)
 }
 
-// appendMessage appends a single message to the run's transcript
-// under [Agent.mu]. The mutex is released before the loop continues
-// so [Agent.State] and [Agent.Reply] callers do not block on the
-// loop's own work.
+// appendMessage appends one message to the transcript under [Agent.mu].
 func (a *Agent) appendMessage(msg llm.Message) {
 	a.mu.Lock()
 	a.messages = append(a.messages, msg)
 	a.mu.Unlock()
 }
 
-// appendMessages appends a batch of messages to the transcript.
-// Equivalent to repeated appendMessage but takes the lock once.
+// appendMessages appends messages to the transcript, locking once.
 func (a *Agent) appendMessages(msgs []llm.Message) {
 	if len(msgs) == 0 {
 		return
@@ -753,9 +649,7 @@ func (a *Agent) setStreaming(on bool) {
 	a.mu.Unlock()
 }
 
-// setPendingToolCalls records the active batch of tool call IDs so
-// [Agent.State] callers can observe in-flight dispatches. Replaces the
-// previous map outright — a new batch shadows the previous one.
+// setPendingToolCalls replaces the pending tool call IDs [Agent.State] reports.
 func (a *Agent) setPendingToolCalls(calls []llm.ToolCall) {
 	pending := make(map[string]bool, len(calls))
 	for _, c := range calls {
@@ -766,17 +660,14 @@ func (a *Agent) setPendingToolCalls(calls []llm.ToolCall) {
 	a.mu.Unlock()
 }
 
-// clearPendingToolCalls drops the tool-call ID map after the batch
-// completes. Pairs with [Agent.setPendingToolCalls] via defer in
-// [Agent.executeToolCalls].
+// clearPendingToolCalls drops the tool-call ID map after the batch.
 func (a *Agent) clearPendingToolCalls() {
 	a.mu.Lock()
 	a.pendingToolCalls = nil
 	a.mu.Unlock()
 }
 
-// emitError records err (visible via State, returned by Run) and emits
-// an [event.Error]. Terminal at this layer: the loop unwinds after it.
+// emitError records err and emits an [event.Error].
 func (a *Agent) emitError(ctx context.Context, err error) {
 	a.mu.Lock()
 	a.lastErr = err
@@ -784,10 +675,7 @@ func (a *Agent) emitError(ctx context.Context, err error) {
 	a.send(ctx, event.Error{Err: err.Error()})
 }
 
-// emitTurnUsage forwards the provider-reported usage (when available)
-// through [event.TurnUsage]. The foundation reports only what the
-// provider returned plus ToolCalls; client-side token estimation is
-// application-dependent and belongs in a provider wrapper.
+// emitTurnUsage emits the provider-reported usage as [event.TurnUsage].
 func (a *Agent) emitTurnUsage(ctx context.Context, usage *llm.Usage, toolCalls, turn int) {
 	tu := event.TurnUsage{Turn: turn, ToolCalls: toolCalls}
 	if usage != nil {
@@ -798,12 +686,10 @@ func (a *Agent) emitTurnUsage(ctx context.Context, usage *llm.Usage, toolCalls, 
 	a.send(ctx, tu)
 }
 
-// endGrace is how long a closed agent still waits to deliver AgentEnd.
+// endGrace bounds a closed agent's wait to deliver AgentEnd.
 const endGrace = 5 * time.Second
 
-// send delivers ev to the consumer. A control event waits for it or for
-// the run ctx: dropping one on a timer would corrupt the stream for a
-// consumer that is only slow. Past the ctx it goes out only if there is room.
+// send delivers ev; control events wait for the consumer.
 func (a *Agent) send(ctx context.Context, ev event.Event) {
 	if a.events == nil {
 		return
@@ -812,9 +698,7 @@ func (a *Agent) send(ctx context.Context, ev event.Event) {
 	case event.MessageUpdate, event.ThinkingUpdate, event.TurnUsage:
 		a.offer(ev)
 	case event.AgentEnd:
-		// Consumers end their read loop on this, so it is never dropped
-		// for a slow one. The run ctx is done by now and cannot bound the
-		// wait: only [Agent.Close] gives up on a consumer that is gone.
+		// AgentEnd waits for its consumer; [Agent.Close] bounds the wait.
 		select {
 		case a.events <- ev:
 		case <-a.closing:
@@ -836,7 +720,7 @@ func (a *Agent) send(ctx context.Context, ev event.Event) {
 	}
 }
 
-// offer delivers ev if the channel has room and drops it otherwise.
+// offer delivers ev only when the channel has room.
 func (a *Agent) offer(ev event.Event) {
 	select {
 	case a.events <- ev:

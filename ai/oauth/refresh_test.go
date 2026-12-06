@@ -11,12 +11,12 @@ import (
 	"time"
 )
 
-// tokenEndpoint serves a fixed status and body for every token request.
+// tokenEndpoint answers every request with status and body.
 func tokenEndpoint(t *testing.T, status int, body string) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(status)
-		_, _ = w.Write([]byte(body)) // test server; client sees a short body on failure
+		_, _ = w.Write([]byte(body)) // write result dropped
 	}))
 	t.Cleanup(srv.Close)
 	return srv
@@ -53,8 +53,7 @@ func TestPostTokenForm_ClassifiesRejection(t *testing.T) {
 	}
 }
 
-// expiredOpenAIToken is an expired access token that still carries a
-// refresh token.
+// expiredOpenAIToken is an expired token carrying a refresh token.
 func expiredOpenAIToken() *Token {
 	return &Token{AccessToken: "old", RefreshToken: "refresh", ExpiresAt: time.Now().Add(-time.Hour)}
 }
@@ -102,9 +101,7 @@ func TestOpenAITokenSource_RefreshesExpiredToken(t *testing.T) {
 	}
 }
 
-// TestOpenAITokenSource_RejectedRefreshKeepsConcurrentWinner covers two
-// sources refreshing the same token: the loser's refresh is rejected as
-// reused, but the winner's freshly stored token must survive and be used.
+// TestOpenAITokenSource_RejectedRefreshKeepsConcurrentWinner checks a rejected refresh keeps the winner's token.
 func TestOpenAITokenSource_RejectedRefreshKeepsConcurrentWinner(t *testing.T) {
 	store := seedOpenAIStore(t, expiredOpenAIToken())
 	winner := &Token{AccessToken: "won", RefreshToken: "rotated", ExpiresAt: time.Now().Add(time.Hour)}
@@ -113,7 +110,7 @@ func TestOpenAITokenSource_RejectedRefreshKeepsConcurrentWinner(t *testing.T) {
 			t.Errorf("Put winner: %v", err)
 		}
 		w.WriteHeader(http.StatusUnauthorized)
-		_, _ = w.Write([]byte(`{"error":"refresh_token_reused"}`)) // test server; client sees a short body on failure
+		_, _ = w.Write([]byte(`{"error":"refresh_token_reused"}`)) // write result dropped
 	}))
 	t.Cleanup(srv.Close)
 	src := NewOpenAITokenSource(store)
@@ -150,9 +147,7 @@ func TestStoreDeleteIf(t *testing.T) {
 	}
 }
 
-// TestOpenAITokenSource_UsesTokenAnotherProcessRefreshed: a source whose
-// cache is expired must pick up a token another process already rotated
-// instead of spending its stale refresh token.
+// TestOpenAITokenSource_UsesTokenAnotherProcessRefreshed checks a source uses another process's rotated token.
 func TestOpenAITokenSource_UsesTokenAnotherProcessRefreshed(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "auth.json")
 	stale := openStore(t, path)

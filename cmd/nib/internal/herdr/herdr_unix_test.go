@@ -15,8 +15,7 @@ import (
 	"github.com/latebit-io/nib/kit/presence"
 )
 
-// fakeHerdr is a Herdr command line that sends its arguments, one call a
-// line, to the channel returned, and fails when asked to.
+// fakeHerdr fakes Herdr's command line; calls receives each call.
 func fakeHerdr(t *testing.T, fail bool) (bin string, calls <-chan string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -31,18 +30,17 @@ func fakeHerdr(t *testing.T, fail bool) (bin string, calls <-chan string) {
 			t.Error(err)
 			return
 		}
-		defer func() { _ = f.Close() }() // read only: nothing to flush
+		defer func() { _ = f.Close() }() // close error dropped
 		for s := bufio.NewScanner(f); s.Scan(); {
 			lines <- s.Text()
 		}
 	}()
-	// Held open so the reader sees no end between calls; closing it at
-	// cleanup ends the reader.
+	// The fifo stays open until cleanup ends the reader.
 	w, err := os.OpenFile(fifo, os.O_WRONLY, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = w.Close() }) // nothing was written through it
+	t.Cleanup(func() { _ = w.Close() }) // close error dropped
 	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" > '" + fifo + "'\n"
 	if fail {
 		script += "echo 'no such pane' >&2\nexit 1\n"
@@ -53,11 +51,10 @@ func fakeHerdr(t *testing.T, fail bool) (bin string, calls <-chan string) {
 	return bin, lines
 }
 
-// pane is how each call names the pane, the source and the agent.
+// pane holds each call's pane, source and agent arguments.
 const pane = "p7 --source nib --agent nib"
 
-// expecter returns what checks the next call is want, numbered above
-// the one before.
+// expecter returns a check for the next, higher-numbered call.
 func expecter(t *testing.T, calls <-chan string) (expect func(want string)) {
 	var last int64
 	return func(want string) {
@@ -72,8 +69,7 @@ func expecter(t *testing.T, calls <-chan string) (expect func(want string)) {
 	}
 }
 
-// TestReporter: each state is one call naming the pane, the source and
-// a rising number; a block says why; release clears the pane.
+// TestReporter checks the calls for states, blocks and release.
 func TestReporter(t *testing.T) {
 	bin, calls := fakeHerdr(t, false)
 	r := &reporter{bin: bin, pane: "p7", in: newSessions()}
@@ -101,9 +97,7 @@ func TestReporter(t *testing.T) {
 	}
 }
 
-// TestReporter_Sessions: sessions of one process share the pane, which
-// shows the one needing the person soonest; one leaving hands the pane
-// to the rest, the last releases it.
+// TestReporter_Sessions checks sessions of one process share the pane.
 func TestReporter_Sessions(t *testing.T) {
 	bin, calls := fakeHerdr(t, false)
 	in := newSessions()
@@ -140,8 +134,7 @@ func TestReporter_Sessions(t *testing.T) {
 	}
 }
 
-// TestReporter_Retry: a status whose call failed is not taken as shown:
-// the next session to report it sends it again.
+// TestReporter_Retry checks a failed status is sent again.
 func TestReporter_Retry(t *testing.T) {
 	broken, _ := fakeHerdr(t, true)
 	bin, calls := fakeHerdr(t, false)
@@ -161,7 +154,7 @@ func TestReporter_Retry(t *testing.T) {
 	expecter(t, calls)("pane report-agent " + pane + " --state working")
 }
 
-// TestReporter_Fails: a failed call is an error carrying what Herdr said.
+// TestReporter_Fails checks a failed call's error carries Herdr's output.
 func TestReporter_Fails(t *testing.T) {
 	bin, _ := fakeHerdr(t, true)
 	err := (&reporter{bin: bin, pane: "p7", in: newSessions()}).Report(context.Background(), presence.Status{State: presence.Idle})

@@ -11,7 +11,7 @@ import (
 	"github.com/latebit-io/nib/kit/internal/filecap"
 )
 
-// Server says how to start a language server and which files it serves.
+// Server is a language server's command and served files.
 type Server struct {
 	// Language is the protocol's language identifier, such as "go".
 	Language string `json:"-"`
@@ -45,9 +45,7 @@ func Detect() []Server {
 // maxConfigBytes caps a server list.
 const maxConfigBytes = 64 << 10
 
-// Load reads a server list, {"servers": {"<language>": {...}}}, from
-// path; a missing file is an empty list. Its servers come before the
-// detected ones, so a person's choice wins for a language or extension.
+// Load reads a server list from path.
 func Load(path string) ([]Server, error) {
 	var file struct {
 		Servers map[string]Server `json:"servers"`
@@ -67,14 +65,13 @@ func Load(path string) ([]Server, error) {
 	return out, nil
 }
 
-// languageIDs are the protocol's identifiers for extensions a server
-// serves under another language's name, such as TypeScript's for JSX.
+// languageIDs maps an extension to its protocol language identifier.
 var languageIDs = map[string]string{
 	".js": "javascript", ".mjs": "javascript", ".cjs": "javascript", ".jsx": "javascriptreact", ".tsx": "typescriptreact",
 	".cc": "cpp", ".cpp": "cpp", ".cxx": "cpp", ".hpp": "cpp", ".hh": "cpp",
 }
 
-// languageID is the identifier a file opens with on server s.
+// languageID is the identifier path opens with on s.
 func languageID(s Server, path string) string {
 	if id, ok := languageIDs[strings.ToLower(filepath.Ext(path))]; ok {
 		return id

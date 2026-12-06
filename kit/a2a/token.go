@@ -13,16 +13,15 @@ import (
 	"github.com/latebit-io/nib/kit/internal/filecap"
 )
 
-// maxTokenBytes caps the token file; a token is a few dozen characters.
+// maxTokenBytes caps the token file's size.
 const maxTokenBytes = 1 << 10
 
-// DefaultTokenPath is the server's bearer token in the user config directory.
+// DefaultTokenPath returns the bearer token's path under user config.
 func DefaultTokenPath() (string, error) {
 	return configFile("a2a-token")
 }
 
-// Token returns the server's bearer token kept at path, creating it on
-// first use. A file others may read is refused: the token is the lock.
+// Token returns path's bearer token, created on first use.
 func Token(path string) (string, error) {
 	data, err := filecap.Read(path, maxTokenBytes, "A2A token")
 	if errors.Is(err, fs.ErrNotExist) {
@@ -49,9 +48,7 @@ func Token(path string) (string, error) {
 	return token, nil
 }
 
-// newToken writes a random token to path, which must not exist yet. It
-// is written beside path first and linked in whole: a reader never sees
-// it half written, and a token already there is never replaced.
+// newToken writes a random token to a not-yet-existing path.
 func newToken(path string) (string, error) {
 	token := rand.Text()
 	dir := filepath.Dir(path)

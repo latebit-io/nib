@@ -18,8 +18,7 @@ import (
 	"github.com/latebit-io/nib/kit/tools/search"
 )
 
-// workspace builds root/pkg with a few files and returns tools whose
-// working directory is root/pkg.
+// workspace builds root/pkg and returns tools working in it.
 func workspace(t *testing.T) (root string, tools map[string]agent.Tool) {
 	t.Helper()
 	root = t.TempDir()
@@ -64,7 +63,7 @@ func run(t *testing.T, tool agent.Tool, args map[string]any) agent.ToolResult {
 	return tool.Execute(context.Background(), llm.ToolCall{Function: llm.FunctionCall{Arguments: string(raw)}})
 }
 
-// ok runs a tool and fails the test on an error result.
+// ok runs a tool, failing the test on error.
 func ok(t *testing.T, tool agent.Tool, args map[string]any) string {
 	t.Helper()
 	res := run(t, tool, args)
@@ -89,8 +88,7 @@ func TestRead_NumbersAndPages(t *testing.T) {
 	}
 }
 
-// TestPaths_ConfinedToRoot: relative paths resolve against the working
-// directory, the rest of the project is reachable, and nothing outside is.
+// TestPaths_ConfinedToRoot checks paths reach the project and nothing outside.
 func TestPaths_ConfinedToRoot(t *testing.T) {
 	root, tools := workspace(t)
 	outside := filepath.Join(t.TempDir(), "secret.txt")
@@ -131,8 +129,7 @@ func TestWrite_CreatesParents(t *testing.T) {
 	}
 }
 
-// TestEdit_ExactAndUnique: an edit applies only when the text is found
-// exactly once, or everywhere when asked.
+// TestEdit_ExactAndUnique checks edits apply once, or everywhere when asked.
 func TestEdit_ExactAndUnique(t *testing.T) {
 	root, tools := workspace(t)
 	file := filepath.Join(root, "pkg", "a.go")
@@ -168,8 +165,7 @@ func TestEdit_ExactAndUnique(t *testing.T) {
 	}
 }
 
-// TestGlob: results are relative to the working directory, so they can
-// be passed straight to the other tools, and .git is never searched.
+// TestGlob checks results are working-directory relative and skip .git.
 func TestGlob(t *testing.T) {
 	_, tools := workspace(t)
 	for _, tc := range []struct {
@@ -196,8 +192,7 @@ func TestGlob(t *testing.T) {
 	}
 }
 
-// TestGlob_SkipsAndCollapses: dependency trees are not searched, and
-// repeated ** behave as one without collapsing ordinary segments.
+// TestGlob_SkipsAndCollapses checks dependency trees are skipped, repeated ** collapsed.
 func TestGlob_SkipsAndCollapses(t *testing.T) {
 	root, tools := workspace(t)
 	for _, name := range []string{"pkg/node_modules/dep/index.go", "pkg/deep/deep/c.go"} {
@@ -217,8 +212,7 @@ func TestGlob_SkipsAndCollapses(t *testing.T) {
 	}
 }
 
-// TestRead_ReplyIsCapped: a long file comes back in pieces, each
-// saying where the next one starts.
+// TestRead_ReplyIsCapped checks a long file is read in pieces.
 func TestRead_ReplyIsCapped(t *testing.T) {
 	root, tools := workspace(t)
 	line := strings.Repeat("x", 1000)
@@ -256,8 +250,7 @@ func TestNew_DirMustBeInsideRoot(t *testing.T) {
 	}
 }
 
-// TestSearch: matches come back with paths the other tools accept,
-// honouring case, regex and the file filter, and skipping binaries.
+// TestSearch checks case, regex, file-filter and binary handling.
 func TestSearch(t *testing.T) {
 	root, _ := workspace(t)
 	if err := os.WriteFile(filepath.Join(root, "pkg", "blob.bin"), []byte("func\x00A"), 0o644); err != nil {
@@ -267,7 +260,7 @@ func TestSearch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = ft.Close() }() // read-only handle; nothing to flush
+	defer func() { _ = ft.Close() }() // close error dropped
 	found := func(pattern string, opts search.Options) string {
 		t.Helper()
 		results, err := ft.Search(context.Background(), "", pattern, opts)
@@ -300,8 +293,7 @@ func TestSearch(t *testing.T) {
 	}
 }
 
-// TestWrite_ThroughLinksAndNotOverDirectories: a link inside the
-// project is written through, staying a link; a directory is refused.
+// TestWrite_ThroughLinksAndNotOverDirectories checks links are written through and directories refused.
 func TestWrite_ThroughLinksAndNotOverDirectories(t *testing.T) {
 	root, tools := workspace(t)
 	pkg := filepath.Join(root, "pkg")
@@ -320,15 +312,14 @@ func TestWrite_ThroughLinksAndNotOverDirectories(t *testing.T) {
 	}
 }
 
-// TestWrite_ReplacesInOneStep: a rewrite keeps the file's mode and
-// leaves no temporary file behind.
+// TestWrite_ReplacesInOneStep checks rewrites keep the mode, without temporary files.
 func TestWrite_ReplacesInOneStep(t *testing.T) {
 	root, tools := workspace(t)
 	script := filepath.Join(root, "pkg", "run.sh")
 	if err := os.WriteFile(script, []byte("#!/bin/sh\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// Set explicitly: the mode WriteFile asks for is cut by the umask.
+	// Sets the mode explicitly, whatever the umask.
 	if err := os.Chmod(script, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -342,8 +333,7 @@ func TestWrite_ReplacesInOneStep(t *testing.T) {
 	}
 }
 
-// TestEdit_RefusesExplosiveGrowth: the result's size is checked before
-// it is built, so a small file cannot be turned into gigabytes.
+// TestEdit_RefusesExplosiveGrowth checks an over-cap edit is refused unbuilt.
 func TestEdit_RefusesExplosiveGrowth(t *testing.T) {
 	root, tools := workspace(t)
 	file := filepath.Join(root, "pkg", "dots.txt")
@@ -361,8 +351,7 @@ func TestEdit_RefusesExplosiveGrowth(t *testing.T) {
 	}
 }
 
-// TestMatch_BoundedWork: a pattern with many ** against a deep path
-// that does not match returns at once instead of backtracking.
+// TestMatch_BoundedWork checks a many-** pattern returns at once.
 func TestMatch_BoundedWork(t *testing.T) {
 	pattern := strings.Split(strings.Repeat("**/a/", 16)+"**/missing", "/")
 	name := strings.Split(strings.Repeat("a/", 32)+"file.go", "/")
@@ -394,9 +383,7 @@ func TestMatch_BoundedWork(t *testing.T) {
 	}
 }
 
-// TestWrite_LinkThroughLinkedDirectory: "jump/.." names the parent of
-// the directory jump points to, not the one jump sits in. Collapsing
-// the link text first would write to an unrelated file of the same name.
+// TestWrite_LinkThroughLinkedDirectory checks "jump/.." names the linked directory's parent.
 func TestWrite_LinkThroughLinkedDirectory(t *testing.T) {
 	root, tools := workspace(t)
 	pkg := filepath.Join(root, "pkg")
@@ -432,7 +419,7 @@ func TestWrite_LinkThroughLinkedDirectory(t *testing.T) {
 	if got := read("victim.go"); got != "decoy\n" {
 		t.Errorf("the file of the same name beside the link changed: %q", got)
 	}
-	// A link whose ".." would climb out of the project is refused.
+	// A link whose ".." leaves the project is refused.
 	if err := os.Symlink("../../../outside.txt", filepath.Join(pkg, "up.go")); err != nil {
 		t.Fatal(err)
 	}
@@ -441,9 +428,7 @@ func TestWrite_LinkThroughLinkedDirectory(t *testing.T) {
 	}
 }
 
-// TestWrite_LinkThroughAFileIsRefused: a link whose text passes through
-// a regular file, or backs out of a directory that does not exist, names
-// nothing the kernel would resolve, so nothing is written.
+// TestWrite_LinkThroughAFileIsRefused checks links the kernel cannot resolve write nothing.
 func TestWrite_LinkThroughAFileIsRefused(t *testing.T) {
 	root, tools := workspace(t)
 	pkg := filepath.Join(root, "pkg")
@@ -470,13 +455,11 @@ func TestWrite_LinkThroughAFileIsRefused(t *testing.T) {
 			t.Errorf("%s changed: %q", name, data)
 		}
 	}
-	// A parent that does not exist yet is still created for a new file.
+	// A new file's missing parent is still created.
 	ok(t, tools["write_file"], map[string]any{"path": "fresh/dir/new.go", "content": "package dir\n"})
 }
 
-// TestResolve: a path is the file it reaches: .. folded, links followed
-// (dangling ones to where a write would land), a file not written yet
-// named under its parent, outside refused.
+// TestResolve checks .. folding, link following and outside refusal.
 func TestResolve(t *testing.T) {
 	root := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(root, "src"), 0o755); err != nil {
@@ -516,8 +499,7 @@ func TestResolve(t *testing.T) {
 	}
 }
 
-// TestRead_Image: an image file is returned as a picture for the model;
-// a file named like one that holds text is read as text.
+// TestRead_Image checks images return as pictures, text as text.
 func TestRead_Image(t *testing.T) {
 	root, tools := workspace(t)
 	var shot bytes.Buffer
@@ -539,14 +521,14 @@ func TestRead_Image(t *testing.T) {
 	if got := ok(t, tools["read_file"], map[string]any{"path": "fake.png"}); !strings.Contains(got, "not a picture") {
 		t.Errorf("read fake.png = %q; want its text", got)
 	}
-	// A picture with no name to go by is known by its bytes.
+	// A picture lacking an extension is recognised by bytes.
 	if err := os.WriteFile(filepath.Join(root, "pkg", "Screenshot"), shot.Bytes(), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if res := run(t, tools["read_file"], map[string]any{"path": "Screenshot"}); res.IsError || res.Media == nil {
 		t.Errorf("read Screenshot = %+v; want the picture", res)
 	}
-	// One over the text reader's cap, still an image a model takes.
+	// An image over the text cap is still returned.
 	var big bytes.Buffer
 	if err := png.Encode(&big, noise(700, 700)); err != nil {
 		t.Fatal(err)

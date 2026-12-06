@@ -22,7 +22,7 @@ func fakeTTY(t *testing.T) string {
 	return path
 }
 
-// records returns the OSC 7501 records written to path, in order.
+// records returns path's OSC 7501 records in order.
 func records(t *testing.T, path string) []string {
 	t.Helper()
 	data, err := os.ReadFile(path)
@@ -44,9 +44,7 @@ func records(t *testing.T, path string) []string {
 // b64 is s as a record carries it.
 func b64(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
 
-// TestTerminal: each change is one record naming nib; a block says what
-// kind and why, its message in base64; the last session leaving clears
-// the terminal.
+// TestTerminal checks the records for changes, blocks and leaving.
 func TestTerminal(t *testing.T) {
 	path := fakeTTY(t)
 	r := &terminal{path: path, in: newSessions()}
@@ -82,9 +80,7 @@ func TestTerminal(t *testing.T) {
 	}
 }
 
-// TestTerminal_Sessions: sessions of one process share the terminal,
-// which shows the one needing the person soonest; a failed write is
-// written again by the next report.
+// TestTerminal_Sessions checks sessions of one process share the terminal.
 func TestTerminal_Sessions(t *testing.T) {
 	path := fakeTTY(t)
 	in := newSessions()

@@ -11,37 +11,19 @@ import (
 	"github.com/latebit-io/nib/kit/command"
 )
 
-// Toolset is a composable bundle of tools, hooks, and slash commands.
-// Construct with a struct literal; combine with [Merge]. The zero value
-// is a valid empty toolset that contributes nothing when merged.
-//
-// Toolset is the registration unit handed to [New]. Composition roots
-// build one as a literal from the tools, hooks and commands they wire;
-// a root that assembles several bundles combines them via Merge.
+// Toolset bundles tools, hooks and slash commands.
 type Toolset struct {
-	// Tools are the tool implementations in this bundle. Order is
-	// preserved through Merge for stable LLM tool-list ordering.
+	// Tools are the tool implementations in this bundle.
 	Tools []Tool
 
-	// Hooks are the lifecycle hooks this bundle contributes. When
-	// merged, each non-nil hook field chains with hooks from other
-	// toolsets in Merge order.
+	// Hooks are the lifecycle hooks this bundle contributes.
 	Hooks Hooks
 
-	// Commands are the slash commands this bundle contributes, in
-	// order; Merge does not deduplicate. A [command.Registry] owns
-	// shadowing and collisions ([command.Registry.RegisterAll]).
+	// Commands are this bundle's slash commands, in order.
 	Commands []command.Command
 }
 
-// Merge combines toolsets into a single Toolset. Tools and Commands are
-// concatenated in order. Hook functions chain sequentially — see each
-// hook field's chaining contract below. Merge does NOT deduplicate
-// tools or commands; tool dedup happens at [New] time, and command
-// dedup is the [command.Registry]'s responsibility (precedence model).
-//
-// Merge is associative: Merge(a, Merge(b, c)) equals Merge(a, b, c).
-// The zero-value Toolset contributes nothing.
+// Merge combines toolsets into a single Toolset.
 func Merge(sets ...Toolset) Toolset {
 	var (
 		tools    []Tool
@@ -110,10 +92,7 @@ func mergeHooks(sets []Toolset) Hooks {
 	}
 }
 
-// chainBeforePark chains BeforePark hooks. Each runs in order; the
-// returned [event.AgentParked] OR-aggregates the Finished bool — any
-// hook signalling "finished" carries through. Errors short-circuit.
-// Returns nil when fns is empty.
+// chainBeforePark chains BeforePark hooks in order, OR-ing Finished.
 func chainBeforePark(fns []func(context.Context) (event.AgentParked, error)) func(context.Context) (event.AgentParked, error) {
 	switch len(fns) {
 	case 0:
@@ -136,9 +115,7 @@ func chainBeforePark(fns []func(context.Context) (event.AgentParked, error)) fun
 	}
 }
 
-// chainBeforeToolCall chains before-tool-call hooks. First Block=true
-// short-circuits; errors short-circuit. Arguments one hook sets are what
-// the next sees. Returns nil when fns is empty.
+// chainBeforeToolCall chains before-tool-call hooks; the first Block short-circuits.
 func chainBeforeToolCall(fns []func(context.Context, BeforeToolCallInput) (BeforeToolCallResult, error)) func(context.Context, BeforeToolCallInput) (BeforeToolCallResult, error) {
 	switch len(fns) {
 	case 0:
@@ -164,9 +141,7 @@ func chainBeforeToolCall(fns []func(context.Context, BeforeToolCallInput) (Befor
 	}
 }
 
-// chainAfterToolCall chains after-tool-call hooks, each seeing the result
-// as the ones before left it (two appends both stay). Later fields win;
-// Terminate is OR'd; errors short-circuit; nil when fns is empty.
+// chainAfterToolCall chains after-tool-call hooks, each seeing the prior result.
 func chainAfterToolCall(fns []func(context.Context, AfterToolCallInput) (AfterToolCallResult, error)) func(context.Context, AfterToolCallInput) (AfterToolCallResult, error) {
 	switch len(fns) {
 	case 0:
@@ -201,9 +176,7 @@ func chainAfterToolCall(fns []func(context.Context, AfterToolCallInput) (AfterTo
 	}
 }
 
-// chainTransformContext pipelines transform hooks. Each receives the
-// prior output. nil return from a stage passes input through. Errors
-// short-circuit. Returns nil when fns is empty.
+// chainTransformContext pipelines transform hooks, each receiving the prior output.
 func chainTransformContext(fns []func(context.Context, []llm.Message) ([]llm.Message, error)) func(context.Context, []llm.Message) ([]llm.Message, error) {
 	switch len(fns) {
 	case 0:
@@ -225,9 +198,7 @@ func chainTransformContext(fns []func(context.Context, []llm.Message) ([]llm.Mes
 	}
 }
 
-// chainGetMessages concatenates message slices from all hooks. Errors
-// short-circuit. Returns nil when fns is empty. Used for
-// SteeringMessages, FollowUpMessages and OnMaxTurns.
+// chainGetMessages concatenates message slices from all hooks.
 func chainGetMessages(fns []func(context.Context) ([]llm.Message, error)) func(context.Context) ([]llm.Message, error) {
 	switch len(fns) {
 	case 0:
@@ -248,9 +219,7 @@ func chainGetMessages(fns []func(context.Context) ([]llm.Message, error)) func(c
 	}
 }
 
-// chainOnTruncated chains truncation hooks. Each fires in order; the
-// last non-zero result wins. Errors short-circuit. Returns nil when
-// fns is empty.
+// chainOnTruncated chains truncation hooks; the last non-zero result wins.
 func chainOnTruncated(fns []func(context.Context, TruncationInput) (TruncationResult, error)) func(context.Context, TruncationInput) (TruncationResult, error) {
 	switch len(fns) {
 	case 0:
@@ -273,13 +242,7 @@ func chainOnTruncated(fns []func(context.Context, TruncationInput) (TruncationRe
 	}
 }
 
-// deduplicateTools returns the unique tools from the input slice.
-// First tool with a given name (case-insensitive) wins; later
-// duplicates are logged at Warn level and dropped.
-//
-// A nil tool entry is rejected with [ErrInvalidOptions] so the failure
-// stays in kit's vocabulary rather than surfacing later as a foundation
-// validation error from agent.New.
+// deduplicateTools keeps each name's first tool and rejects nil.
 func deduplicateTools(tools []Tool) ([]Tool, error) {
 	seen := make(map[string]bool, len(tools))
 	deduped := make([]Tool, 0, len(tools))

@@ -10,13 +10,10 @@ import (
 	"github.com/latebit-io/nib/ai/oauth"
 )
 
-// ResolveProvider resolves the model profile for dir, attaching the
-// OAuth token or saved API key it signs in with. The Resolved comes
-// back even with an error, so a host can name what is missing.
+// ResolveProvider resolves dir's model profile and attaches its credentials.
 func ResolveProvider(dir string) (*llmconfig.Resolved, error) {
 	_, resolved := llmconfig.Resolve(dir)
-	// Each store is opened only when the profile needs it: a corrupt
-	// file must not break a session that has its credentials elsewhere.
+	// Each store opens only when the profile needs it.
 	switch {
 	case resolved.OAuthProvider != "":
 		store, err := oauthStore()
@@ -45,19 +42,16 @@ func oauthStore() (*oauth.Store, error) {
 	return store, nil
 }
 
-// signInWait bounds a sign-in: a browser flow otherwise holds its
-// callback port for as long as the person stays away.
+// signInWait bounds how long a sign-in may take.
 const signInWait = 15 * time.Minute
 
 // LoginOptions says how a sign-in reaches the person.
 type LoginOptions struct {
-	// Notify tells the person what to do: the address to open, or the
-	// code to enter. A code sign-in cannot run without it.
+	// Notify tells the person what to do.
 	Notify func(msg string)
 }
 
-// SignIns returns the model profiles, as resolved for dir, that take a
-// sign-in and not an API key: the ones [Login] accepts.
+// SignIns returns dir's model profiles that [Login] accepts.
 func SignIns(dir string) []string {
 	cfg, _ := llmconfig.Resolve(dir)
 	var names []string
@@ -69,10 +63,7 @@ func SignIns(dir string) []string {
 	return names
 }
 
-// Login signs the person in to the OAuth provider of the model profile
-// named profile, as resolved for dir, and keeps the token where
-// [ResolveProvider] finds it. A profile that uses an API key, or one a
-// session would refuse, is an error.
+// Login signs the person in to profile's OAuth provider.
 func Login(ctx context.Context, dir, profile string, opts LoginOptions) error {
 	cfg, _ := llmconfig.Resolve(dir)
 	r := llmconfig.ResolveProfile(cfg, profile)
@@ -82,8 +73,7 @@ func Login(ctx context.Context, dir, profile string, opts LoginOptions) error {
 	if r.OAuthProvider == "" {
 		return fmt.Errorf("nib: profile %s uses an API key, not a sign-in: set %s", profile, r.APIKeyEnv)
 	}
-	// Refused before the flow: a sign-in replaces the saved one, and a
-	// session would refuse this profile anyway.
+	// An invalid profile is refused before the flow starts.
 	if err := r.Validate(); err != nil {
 		return fmt.Errorf("nib: %w", err)
 	}

@@ -1,6 +1,4 @@
-// Package compact keeps tool output from filling the context: before
-// each request, results already sent once are cut to a head, and in a
-// long conversation older ones to a line. The transcript is not changed.
+// Package compact trims tool output before each request.
 package compact
 
 import (
@@ -16,21 +14,17 @@ import (
 )
 
 const (
-	// capBytes is what a tool result is cut to after the request that
-	// first carried it.
+	// capBytes caps a tool result after its first request.
 	capBytes = 4 << 10
 	// markerReserve is the room kept for the marker within capBytes.
 	markerReserve = 128
-	// threshold is the estimated history size, in tokens, past which
-	// older results are reduced to a line.
+	// threshold is the history token estimate that starts reduction.
 	threshold = 30_000
 	// stubMinBytes is the smallest result worth reducing to a line.
 	stubMinBytes = 200
 )
 
-// Trimmer holds how far the conversation has been reduced. The mark
-// moves only when the history is too long again, or when asked, so most
-// requests send earlier messages unchanged and a prompt cache stays valid.
+// Trimmer holds how far the conversation has been reduced.
 type Trimmer struct {
 	exempt func(tool string) bool
 
@@ -39,19 +33,17 @@ type Trimmer struct {
 	now     bool // the next request moves the mark, however long the history
 }
 
-// New returns a Trimmer. exempt names tools whose results are never
-// touched, such as an activated skill's instructions; nil exempts none.
+// New returns a Trimmer; exempt names tools left untouched.
 func New(exempt func(tool string) bool) *Trimmer {
 	return &Trimmer{exempt: exempt}
 }
 
-// Hooks returns the hook that trims tool output before each request.
+// Hooks returns the hook trimming each request's tool output.
 func (t *Trimmer) Hooks() kit.Hooks {
 	return kit.Hooks{TransformContext: t.transform}
 }
 
-// Now has the next request reduce every result sent so far to a line,
-// as a long conversation does by itself.
+// Now has the next request reduce every sent result.
 func (t *Trimmer) Now() {
 	t.mu.Lock()
 	t.now = true
@@ -64,8 +56,7 @@ func (t *Trimmer) transform(_ context.Context, msgs []llm.Message) ([]llm.Messag
 	if t.reduced > len(msgs) {
 		t.reduced = 0 // the conversation was cleared or replaced
 	}
-	// Results after the last assistant message have not been sent yet.
-	// They go whole, once: cutting them later rewrites nothing a cache holds.
+	// Results after the last assistant message go whole, once.
 	seen := lastAssistant(msgs)
 	out := t.apply(msgs, seen)
 	if t.reduced < seen && (t.now || llm.EstimateMessageTokens(out, nil).History >= threshold) {
@@ -77,7 +68,7 @@ func (t *Trimmer) transform(_ context.Context, msgs []llm.Message) ([]llm.Messag
 	return out, nil
 }
 
-// lastAssistant returns the index of the last assistant message, or 0.
+// lastAssistant returns the last assistant message's index, or 0.
 func lastAssistant(msgs []llm.Message) int {
 	for i := len(msgs) - 1; i > 0; i-- {
 		if msgs[i].Role == "assistant" {
@@ -87,9 +78,7 @@ func lastAssistant(msgs []llm.Message) int {
 	return 0
 }
 
-// apply returns msgs with the tool results before seen trimmed: those
-// before the mark to a line, the rest to a head. msgs is not modified,
-// and is returned as is when nothing changes.
+// apply returns msgs with tool results before seen trimmed.
 func (t *Trimmer) apply(msgs []llm.Message, seen int) []llm.Message {
 	var out []llm.Message
 	for i, m := range msgs[:seen] {
@@ -103,7 +92,7 @@ func (t *Trimmer) apply(msgs []llm.Message, seen int) []llm.Message {
 		case len(m.Content) > capBytes:
 			content = cut(m.Content)
 		}
-		// An image costs as much as pages of text, at every later request.
+		// Reduced results lose their images too.
 		if i < t.reduced && len(images) > 0 {
 			content += fmt.Sprintf("\n[%d image(s) removed to save context; call the tool again if you need them]", len(images))
 			images = nil
@@ -125,8 +114,7 @@ func (t *Trimmer) apply(msgs []llm.Message, seen int) []llm.Message {
 	return out
 }
 
-// toolOf returns the name of the tool whose call has the given ID,
-// looking back from the result. "" when the call is not there.
+// toolOf returns the tool name for callID, or "".
 func toolOf(before []llm.Message, callID string) string {
 	for i := len(before) - 1; i >= 0; i-- {
 		for _, call := range before[i].ToolCalls {
@@ -138,10 +126,10 @@ func toolOf(before []llm.Message, callID string) string {
 	return ""
 }
 
-// cut keeps the head of content and says how much was dropped.
+// cut keeps content's head and appends a truncation marker.
 func cut(content string) string {
 	end := capBytes - markerReserve
-	// Back off to a rune boundary: half a rune would be invalid text.
+	// Backs off to a rune boundary.
 	for end > 0 && !utf8.RuneStart(content[end]) {
 		end--
 	}

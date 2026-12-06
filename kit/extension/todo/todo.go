@@ -1,5 +1,4 @@
-// Package todo is the extension that gives an agent a to-do list for a
-// longer task, which an editor shows as the agent's plan.
+// Package todo is the agent's to-do list extension.
 package todo
 
 import (
@@ -14,8 +13,7 @@ import (
 // Name is what configuration and flags call the extension.
 const Name = "todo"
 
-// Spec returns the extension, on by default: an editor shows the list
-// as the agent's plan.
+// Spec returns the extension, on by default.
 func Spec() extension.Spec {
 	return extension.Spec{
 		Name:        Name,
@@ -31,7 +29,7 @@ func build(_ context.Context, env extension.Env) (extension.Extension, error) {
 		gate.Register(todo.Name, permission.Unasked)
 	}
 	return extension.Extension{
-		// No prompt text: the tool's description says when to use it.
+		// The extension brings no prompt text.
 		Toolset: kit.Toolset{Tools: []kit.Tool{todo.Tool()}},
 	}, nil
 }

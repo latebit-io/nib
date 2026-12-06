@@ -9,8 +9,7 @@ import (
 	"github.com/latebit-io/nib/ai/llmtest"
 )
 
-// TestSettle: every tool call of the last assistant message ends up with a
-// result, placed with the results already there.
+// TestSettle checks every last-message tool call gets a result.
 func TestSettle(t *testing.T) {
 	t.Parallel()
 
@@ -65,8 +64,7 @@ func TestSettle(t *testing.T) {
 	}
 }
 
-// TestSettle_TruncatedTurnWithToolCalls: a truncated turn nobody recovers
-// ends the run with its tool calls on the transcript; they must be answered.
+// TestSettle_TruncatedTurnWithToolCalls checks a truncated turn's tool calls get answered.
 func TestSettle_TruncatedTurnWithToolCalls(t *testing.T) {
 	t.Parallel()
 

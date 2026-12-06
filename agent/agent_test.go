@@ -11,9 +11,7 @@ import (
 	"github.com/latebit-io/nib/ai/llmtest"
 )
 
-// namedTool is a Tool stub that reports a configurable Definition.
-// Used to drive table-driven New validation cases without each row
-// needing a bespoke type.
+// namedTool is a Tool stub with a configurable Definition.
 type namedTool struct {
 	name string
 }

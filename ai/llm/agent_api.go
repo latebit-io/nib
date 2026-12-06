@@ -22,21 +22,16 @@ type AgentAPI struct {
 	effort        Effort // reasoning effort; "" omits reasoning_effort
 	client        *http.Client
 
-	// maxTokensState's zero value omits max_tokens so the provider
-	// default applies until the agent escalates.
+	// maxTokensState's zero value omits max_tokens from requests.
 	maxTokensState
 }
 
 var _ OutputCapEscalator = (*AgentAPI)(nil)
 
-// agentAPIProviderName labels errors and [AuthError.Provider] for the
-// generic OpenAI-compatible adapter (OpenRouter, OpenAI, local servers).
+// agentAPIProviderName labels the OpenAI-compatible adapter's errors and [AuthError.Provider].
 const agentAPIProviderName = "openai-compat"
 
-// NewAgentAPI creates an AgentAPI provider with the given base URL, model,
-// authenticator, prompt caching flag, and reasoning effort. When promptCaching
-// is true, messages are annotated with cache_control breakpoints for
-// Anthropic-style prompt caching. effort "" omits the reasoning_effort field.
+// NewAgentAPI creates an AgentAPI provider for an OpenAI-compatible endpoint.
 func NewAgentAPI(baseURL, model string, auth Auth, promptCaching bool, effort Effort) *AgentAPI {
 	return &AgentAPI{
 		auth:          auth,
@@ -48,14 +43,12 @@ func NewAgentAPI(baseURL, model string, auth Auth, promptCaching bool, effort Ef
 	}
 }
 
-// apiClient is the client a provider sends its credentials with. It has
-// no overall timeout, which would cut a stream, and follows a redirect
-// only within the endpoint's origin: a key or a replayed body stays there.
+// apiClient returns a timeout-free client following only same-origin redirects.
 func apiClient() *http.Client {
 	return &http.Client{Transport: agentTransport(), CheckRedirect: sameOrigin}
 }
 
-// maxRedirects is how many redirects a request may follow, as net/http does.
+// maxRedirects is how many redirects a request may follow.
 const maxRedirects = 10
 
 // sameOrigin refuses a redirect to another scheme or host.
@@ -72,7 +65,6 @@ func sameOrigin(req *http.Request, via []*http.Request) error {
 }
 
 // agentTransport clones http.DefaultTransport and adds connection timeouts.
-// Preserves proxy support, keep-alive, and other defaults where possible.
 func agentTransport() *http.Transport {
 	if dt, ok := http.DefaultTransport.(*http.Transport); ok && dt != nil {
 		t := dt.Clone()
@@ -86,11 +78,11 @@ func agentTransport() *http.Transport {
 
 // streamOptions requests usage data in streaming responses.
 type streamOptions struct {
-	// IncludeUsage asks the provider to include token counts on the final chunk.
+	// IncludeUsage requests token counts on the final chunk.
 	IncludeUsage bool `json:"include_usage"`
 }
 
-// includeUsage is the shared stream_options value — always request usage data.
+// includeUsage is the shared stream_options value requesting usage data.
 var includeUsage = &streamOptions{IncludeUsage: true}
 
 type chatRequest struct {
@@ -100,18 +92,13 @@ type chatRequest struct {
 	Store         bool           `json:"store"`
 	Tools         []ToolDef      `json:"tools,omitempty"`
 	StreamOptions *streamOptions `json:"stream_options,omitempty"`
-	// MaxTokens caps the completion length. Omitted (0) means "use the
-	// provider's default"; set after a truncated turn so the retry has
-	// more headroom. Uses omitempty so we only start sending the field
-	// once escalation has happened.
+	// MaxTokens caps the completion length; 0 omits the field.
 	MaxTokens int `json:"max_tokens,omitempty"`
-	// ReasoningEffort selects a reasoning model's effort (low|medium|high).
-	// Omitted when empty so non-reasoning models are unaffected.
+	// ReasoningEffort selects a reasoning model's effort; omitted when empty.
 	ReasoningEffort string `json:"reasoning_effort,omitempty"`
 }
 
-// cachingChatRequest is the JSON wire format when prompt caching is enabled.
-// Messages and tools use extended types that support cache_control annotations.
+// cachingChatRequest is the request wire format under prompt caching.
 type cachingChatRequest struct {
 	Model           string           `json:"model"`
 	Messages        []cachingMessage `json:"messages"`
@@ -124,8 +111,6 @@ type cachingChatRequest struct {
 }
 
 // cachingMessage extends Message with support for content blocks.
-// When CacheControl is set, Content is serialized as []contentBlock
-// instead of a plain string so the cache_control field can be attached.
 type cachingMessage struct {
 	Role       string     `json:"role"`
 	Content    any        `json:"content,omitempty"` // string or []contentBlock; nil omits the field
@@ -140,7 +125,7 @@ type contentBlock struct {
 	CacheControl *CacheControl `json:"cache_control,omitempty"`
 }
 
-// chatImagePart is an image in a user message's content, as a data: URL.
+// chatImagePart is a user-message image as a data: URL.
 type chatImagePart struct {
 	Type     string       `json:"type"` // "image_url"
 	ImageURL chatImageURL `json:"image_url"`
@@ -151,14 +136,11 @@ type chatImageURL struct {
 	URL string `json:"url"`
 }
 
-// chatMessages converts messages to the form that can hold content
-// parts: a string for text alone, text and image parts for a message
-// with images.
+// chatMessages converts messages to the form holding content parts.
 func chatMessages(messages []Message) []cachingMessage {
 	cms := make([]cachingMessage, len(messages))
 	for i, m := range messages {
-		// Empty content is nil so omitempty drops the field, as Message's tag
-		// does; a tool message must have it, even empty (an image-only result).
+		// Empty content is dropped, except on a tool message.
 		var content any
 		if m.Content != "" || m.Role == "tool" {
 			content = m.Content
@@ -185,11 +167,7 @@ type cachingToolDef struct {
 // ephemeralCache is the standard Anthropic cache control value.
 var ephemeralCache = &CacheControl{Type: "ephemeral"}
 
-// annotateCacheBreakpoints transforms messages and tools for Anthropic-style
-// prompt caching. Places cache_control breakpoints on:
-//  1. The system message (static across turns)
-//  2. The last tool definition (static within a mode)
-//  3. The second-to-last message (caches the growing conversation prefix)
+// annotateCacheBreakpoints places cache_control breakpoints on messages and tools.
 func annotateCacheBreakpoints(messages []Message, tools []ToolDef) ([]cachingMessage, []cachingToolDef) {
 	cms := chatMessages(messages)
 
@@ -204,8 +182,7 @@ func annotateCacheBreakpoints(messages []Message, tools []ToolDef) ([]cachingMes
 		}
 	}
 
-	// Breakpoint 3: second-to-last message (caches conversation prefix).
-	// The last message is the new content; everything before it is stable.
+	// Breakpoint 3: the second-to-last message, caching the conversation prefix.
 	if len(cms) >= 3 {
 		idx := len(cms) - 2
 		if s, ok := cms[idx].Content.(string); ok && s != "" {
@@ -237,22 +214,18 @@ type sseChunk struct {
 		Delta struct {
 			Content   string         `json:"content"`
 			ToolCalls []sseDeltaCall `json:"tool_calls"`
-			// The reasoning some providers stream: DeepSeek, and relays such as
-			// OpenRouter, each under its own name.
+			// ReasoningContent and Reasoning carry the reasoning some providers stream.
 			ReasoningContent looseText `json:"reasoning_content"`
 			Reasoning        looseText `json:"reasoning"`
 		} `json:"delta"`
 		FinishReason *string `json:"finish_reason"`
 	} `json:"choices"`
 	Usage *sseUsage `json:"usage,omitempty"`
-	// Error is a failure streamed inside an HTTP-200 response (OpenAI,
-	// OpenRouter); it ends the stream.
+	// Error is an in-stream failure; it ends the stream.
 	Error *apiError `json:"error,omitempty"`
 }
 
-// looseText is a string field that providers do not agree on the shape
-// of: anything but a string is left empty rather than failing the chunk
-// that carries it, with its answer text and tool calls.
+// looseText is a string that decodes non-strings as empty.
 type looseText string
 
 // UnmarshalJSON implements [json.Unmarshaler].
@@ -273,9 +246,7 @@ type sseUsage struct {
 	} `json:"prompt_tokens_details,omitempty"`
 }
 
-// sseDeltaCall is a partial tool call from an SSE delta.
-// On the first chunk for a tool call, ID and Function.Name are set.
-// On subsequent chunks, only Function.Arguments is appended.
+// sseDeltaCall is one SSE delta's partial tool call.
 type sseDeltaCall struct {
 	Index    int    `json:"index"`
 	ID       string `json:"id,omitempty"`
@@ -286,15 +257,14 @@ type sseDeltaCall struct {
 	} `json:"function"`
 }
 
-// Stream sends a chat completion request to the OpenAI-compatible endpoint
-// and returns a channel of streaming events.
+// Stream sends a chat completion request; returns streaming events.
 func (a *AgentAPI) Stream(ctx context.Context, messages []Message, tools []ToolDef) (<-chan StreamEvent, error) {
 	var body []byte
 	var err error
 
 	maxTokens := a.MaxTokens()
 	effort := openAIEffort(a.effort)
-	// A tool message is text here: a tool result's images follow in a user message.
+	// A tool result's images follow in a user message.
 	messages = hoistToolImages(messages)
 
 	if a.promptCaching {
@@ -344,15 +314,12 @@ func (a *AgentAPI) Stream(ctx context.Context, messages []Message, tools []ToolD
 }
 
 // toolCallAccumulator accumulates streamed tool call deltas.
-// Uses []*strings.Builder (not []strings.Builder) because strings.Builder
-// must not be copied after first use, and slice append can reallocate.
 type toolCallAccumulator struct {
 	calls []ToolCall
 	args  []*strings.Builder
 }
 
-// merge returns false if a tool argument exceeds maxToolArgBytes or
-// the index is out of bounds.
+// merge accumulates deltas; false past maxToolArgBytes or index bounds.
 func (tc *toolCallAccumulator) merge(deltas []sseDeltaCall) bool {
 	for _, d := range deltas {
 		if d.Index < 0 || d.Index >= maxToolCalls {
@@ -391,8 +358,7 @@ func (tc *toolCallAccumulator) finalize() []ToolCall {
 	return tc.calls
 }
 
-// parseUsage converts provider-reported usage into our Usage type.
-// Returns nil when the provider didn't report usage.
+// parseUsage converts provider-reported usage to Usage; nil when unreported.
 func parseUsage(u *sseUsage) *Usage {
 	if u == nil {
 		return nil
@@ -402,8 +368,7 @@ func parseUsage(u *sseUsage) *Usage {
 		CompletionTokens: u.CompletionTokens,
 	}
 	if u.PromptDetails != nil {
-		// prompt_tokens is the gross input and cached_tokens a subset of
-		// it. Split them so PromptTokens is fresh input, as [Usage] promises.
+		// PromptTokens is prompt_tokens minus its cached_tokens subset.
 		cached := u.PromptDetails.CachedTokens
 		if cached > usage.PromptTokens {
 			slog.Warn("openai: cached_tokens > prompt_tokens — clamping",
@@ -420,19 +385,11 @@ func parseUsage(u *sseUsage) *Usage {
 type sseStreamState struct {
 	tc    toolCallAccumulator
 	usage *Usage
-	// truncated is set when a choice reports finish_reason="length",
-	// i.e. the model hit the output cap. Recorded on the finish_reason
-	// chunk and surfaced on the terminal event built at [DONE]/EOF.
+	// truncated is set when a choice reports finish_reason="length".
 	truncated bool
 }
 
-// terminalEvent builds the Done event emitted from the [DONE]/EOF path in
-// readSSE. The terminal event is deferred to that path (not emitted on the
-// finish_reason chunk) because OpenAI's stream_options.include_usage sends
-// usage in a SEPARATE trailing chunk (choices:[]) AFTER the finish_reason
-// chunk; emitting Done early would drop that usage. parseUsage runs on every
-// chunk, so providers that instead bundle usage into the finish_reason chunk
-// still have it captured here.
+// terminalEvent builds the Done event readSSE emits at [DONE]/EOF.
 func (s *sseStreamState) terminalEvent() StreamEvent {
 	return StreamEvent{
 		Done:      true,
@@ -442,9 +399,7 @@ func (s *sseStreamState) terminalEvent() StreamEvent {
 	}
 }
 
-// handleChunk processes one SSE data line. Returns stop when the consumer
-// is gone, or a terminal error (streamed provider error, payload-limit
-// breach) for [scanSSE] to surface instead of a silent close.
+// handleChunk processes one SSE line; stop means consumer gone.
 func (s *sseStreamState) handleChunk(ctx context.Context, data string, ch chan<- StreamEvent) (stop bool, err error) {
 	var chunk sseChunk
 	if err := json.Unmarshal([]byte(data), &chunk); err != nil {
@@ -476,15 +431,11 @@ func (s *sseStreamState) handleChunk(ctx context.Context, data string, ch chan<-
 		s.truncated = true
 		slog.Warn("openai-compat: output truncated (finish_reason=length)")
 	}
-	// Never emit Done on the finish_reason chunk: usage arrives in a
-	// separate trailing chunk. The terminal event is built from the
-	// [DONE]/EOF path once that chunk (if any) is consumed.
+	// Done is built at [DONE]/EOF, not on finish_reason.
 	return false, nil
 }
 
 // readSSE dispatches OpenAI-compatible SSE data lines through [scanSSE].
-// "[DONE]" and clean EOF both emit the terminal event built from the
-// accumulated state (finish_reason and/or usage captured on the way).
 func (a *AgentAPI) readSSE(ctx context.Context, body io.ReadCloser, ch chan<- StreamEvent) {
 	var state sseStreamState
 	scanSSE(ctx, body, ch, agentAPIProviderName, func(_, data string) (bool, error) {

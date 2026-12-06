@@ -12,8 +12,7 @@ import (
 	"time"
 )
 
-// TestHandleErrorStatus_Typed: every non-200 answer is a typed error a
-// caller can branch on, and its text still says "status NNN".
+// TestHandleErrorStatus_Typed checks every non-200 answer is a typed error.
 func TestHandleErrorStatus_Typed(t *testing.T) {
 	t.Parallel()
 
@@ -75,8 +74,7 @@ func TestHandleErrorStatus_Typed(t *testing.T) {
 	}
 }
 
-// TestHandleErrorStatus_UnauthorizedStaysAuthError: a 401 keeps its own
-// type, so the credential self-heal is not mistaken for a retryable status.
+// TestHandleErrorStatus_UnauthorizedStaysAuthError checks a 401 stays an AuthError.
 func TestHandleErrorStatus_UnauthorizedStaysAuthError(t *testing.T) {
 	t.Parallel()
 
@@ -100,7 +98,7 @@ func TestStatusError_Temporary(t *testing.T) {
 			t.Errorf("status %d: Temporary() = %v; want %v", status, got, want)
 		}
 	}
-	// Out of credit is a 429 that waiting does not fix.
+	// An out-of-credit 429 is not temporary.
 	if (&StatusError{StatusCode: 429, Code: "insufficient_quota"}).Temporary() {
 		t.Error("insufficient_quota: Temporary() = true; want false")
 	}
@@ -133,8 +131,7 @@ func TestRetryAfter(t *testing.T) {
 	}
 }
 
-// TestStreamError_Temporary: provider-side failures and rate limits are
-// worth another attempt; a request the provider refused is not.
+// TestStreamError_Temporary checks which streamed failures are temporary.
 func TestStreamError_Temporary(t *testing.T) {
 	for code, want := range map[string]bool{
 		"overloaded_error": true, "rate_limit_error": true, "api_error": true, "timeout_error": true,
@@ -148,8 +145,7 @@ func TestStreamError_Temporary(t *testing.T) {
 	}
 }
 
-// TestStreamError_TemporaryByType: a provider that sends a specific code
-// with a general type is classified by either; quota is never temporary.
+// TestStreamError_TemporaryByType checks classification by either code or type.
 func TestStreamError_TemporaryByType(t *testing.T) {
 	tests := []struct {
 		reported apiError

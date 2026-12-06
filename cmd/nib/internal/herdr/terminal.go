@@ -11,8 +11,7 @@ import (
 	"github.com/latebit-io/nib/kit/presence"
 )
 
-// tty is the terminal nib runs in. Under `nib acp` stdout is the
-// editor's pipe, but the editor's terminal is still this one.
+// tty is the terminal nib runs in.
 const tty = "/dev/tty"
 
 // codes are Herdr Core's names for the states it shows.
@@ -23,22 +22,19 @@ var codes = map[presence.State]string{
 	presence.Blocked: "blocked",
 }
 
-// kinds are Herdr Core's names for what a blocked program waits on.
+// kinds maps each question to Herdr Core's name.
 var kinds = map[presence.Question]string{
 	presence.Permission: "permission",
 	presence.Input:      "question",
 }
 
-// terminal reports one session to the Herdr Core terminal nib runs in, by
-// the escape sequence its programs write (OSC 7501), as Claude Code does.
+// terminal reports one session as OSC 7501 escape sequences.
 type terminal struct {
 	path string
 	in   *sessions
 }
 
-// Report implements [presence.Reporter], under the lock so records keep
-// their order. It waits for a terminal that stops reading, as nib's own
-// output there does: macOS cannot cancel a write to /dev/tty.
+// Report implements [presence.Reporter]; it blocks on a stalled terminal.
 func (r *terminal) Report(_ context.Context, s presence.Status) error {
 	if _, ok := codes[s.State]; !ok {
 		return fmt.Errorf("herdr: no state for %v", s.State)
@@ -48,8 +44,7 @@ func (r *terminal) Report(_ context.Context, s presence.Status) error {
 	return r.show(r.in.record(r, s))
 }
 
-// Release implements [presence.Reporter]: the terminal shows the other
-// sessions, or is cleared with the last.
+// Release implements [presence.Reporter]; the last session clears the terminal.
 func (r *terminal) Release() error {
 	r.in.mu.Lock()
 	defer r.in.mu.Unlock()
@@ -64,8 +59,7 @@ func (r *terminal) Release() error {
 	}
 }
 
-// show writes s unless the terminal shows it already, taking it as shown
-// once written: a failed write is tried again by the next report.
+// show writes s unless the terminal shows it already.
 func (r *terminal) show(s presence.Status) error {
 	if s == r.in.shown {
 		return nil
@@ -91,8 +85,7 @@ func (r *terminal) write(fields string) error {
 	return nil
 }
 
-// osc is s as the fields of an OSC 7501 record; the message is base64,
-// safe in an escape sequence.
+// osc renders s as OSC 7501 fields, message base64.
 func osc(s presence.Status) string {
 	fields := []string{"state=" + codes[s.State], "app=" + agent}
 	if kind, ok := kinds[s.Question]; ok {

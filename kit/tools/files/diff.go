@@ -10,25 +10,21 @@ import (
 )
 
 const (
-	// diffContext is how many unchanged lines a hunk shows around a change.
+	// diffContext is the unchanged lines shown around a change.
 	diffContext = 2
 	// maxDiffLines bounds a preview; the rest is counted.
 	maxDiffLines = 60
-	// maxDiffCells bounds the table that matches the changed lines. Past
-	// it, the changed region is shown as removed, then added.
+	// maxDiffCells bounds the table matching changed lines.
 	maxDiffCells = 1 << 20
 )
 
-// PreviewEdit shows what an edit_file call's raw arguments would change,
-// as unified-diff lines, without changing anything: for the person asked
-// to approve it. A call that would fail says why.
+// PreviewEdit returns an edit_file call's changes as unified-diff lines.
 func (t *Tools) PreviewEdit(args string) string {
 	var a editArgs
 	if err := json.Unmarshal([]byte(args), &a); err != nil {
 		return ""
 	}
-	// A policy is given no context. An editor read is still bounded,
-	// by the editor's own timeout.
+	// An editor read is bounded by the editor's timeout.
 	c, err := t.planEdit(context.Background(), a)
 	if err != nil {
 		return "(the edit would fail: " + err.Error() + ")"
@@ -47,17 +43,16 @@ func (t *Tools) PreviewWrite(args string) string {
 	case errors.Is(err, fs.ErrNotExist):
 		data = nil // a new file
 	case err != nil:
-		// The write may still replace it: say so rather than show it as new.
+		// An unreadable file is reported as replaced, not new.
 		return "(replaces a file that cannot be shown: " + err.Error() + ")"
 	}
 	return diff(string(data), a.Content)
 }
 
-// noNewline follows a last line that has no newline, as diff prints it.
+// noNewline follows a last line that has no newline.
 const noNewline = "\n\\ No newline at end of file"
 
-// diffLines is [lines], with the last line marked when it has no
-// newline: a newline added or removed is then a changed line.
+// diffLines is [lines], marking a last line without newline.
 func diffLines(text string) []string {
 	out := lines(text)
 	if text != "" && !strings.HasSuffix(text, "\n") {
@@ -66,8 +61,7 @@ func diffLines(text string) []string {
 	return out
 }
 
-// diff returns the lines that differ between a and b with a little
-// context, in unified-diff style, at most maxDiffLines of them.
+// diff returns unified-diff lines from a to b, capped.
 func diff(a, b string) string {
 	x, y := diffLines(a), diffLines(b)
 	// Unchanged ends are common and cheap to drop before matching.
@@ -102,8 +96,7 @@ func diff(a, b string) string {
 	return out
 }
 
-// shorten keeps the changed lines and diffContext unchanged ones around
-// each; a longer unchanged run between changes becomes one "…" line.
+// shorten keeps changed lines with diffContext lines around each.
 func shorten(ops []string) []string {
 	near := make([]bool, len(ops))
 	for i, op := range ops {
@@ -125,8 +118,7 @@ func shorten(ops []string) []string {
 	return out
 }
 
-// script returns the edit from x to y: unchanged lines with a space,
-// removed with -, added with +.
+// script returns the x-to-y edit, lines prefixed space/-/+.
 func script(x, y []string) []string {
 	if len(x)*len(y) > maxDiffCells {
 		var out []string
@@ -138,8 +130,7 @@ func script(x, y []string) []string {
 		}
 		return out
 	}
-	// lcs(i, j) is the longest common subsequence of x[i:] and y[j:], in
-	// one table: a row per line of x, a column per line of y, plus one.
+	// lcs(i, j): longest common subsequence length of x[i:], y[j:].
 	w := len(y) + 1
 	table := make([]int32, (len(x)+1)*w)
 	lcs := func(i, j int) int32 { return table[i*w+j] }
@@ -159,7 +150,7 @@ func script(x, y []string) []string {
 		case i < len(x) && j < len(y) && x[i] == y[j]:
 			out = append(out, " "+x[i])
 			i, j = i+1, j+1
-		// Removed before added, as diff prints them.
+		// Removed lines come before added ones.
 		case i < len(x) && (j == len(y) || lcs(i+1, j) >= lcs(i, j+1)):
 			out = append(out, "-"+x[i])
 			i++

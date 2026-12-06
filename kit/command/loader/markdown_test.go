@@ -11,9 +11,7 @@ import (
 	kitcmd "github.com/latebit-io/nib/kit/command"
 )
 
-// writeMD writes a single command markdown file under dir and
-// returns its path. Centralised so tests can assert against the
-// constructed Source.Path.
+// writeMD writes name under dir and returns its path.
 func writeMD(t *testing.T, dir, name, content string) string {
 	t.Helper()
 	path := filepath.Join(dir, name)
@@ -119,8 +117,7 @@ body
 }
 
 func TestParse_FilenameFallbackForName(t *testing.T) {
-	// Files without a frontmatter `name:` use the filename basename.
-	// Lets users author one-line commands without ceremony.
+	// A file without a frontmatter `name:` uses its basename.
 	dir := t.TempDir()
 	path := writeMD(t, dir, "snapshot.md", `---
 description: Capture a memory snapshot
@@ -136,8 +133,7 @@ Save a snapshot of the current conversation.`)
 }
 
 func TestParse_NoFrontmatter(t *testing.T) {
-	// A bare file with no frontmatter is valid — the whole content
-	// is the template, name comes from the filename.
+	// No frontmatter: content is the template, filename the name.
 	dir := t.TempDir()
 	path := writeMD(t, dir, "init.md", "Initialize the project work tree.")
 	cmd, err := Parse(path, kitcmd.SourceGlobal)
@@ -154,9 +150,7 @@ func TestParse_NoFrontmatter(t *testing.T) {
 }
 
 func TestParse_FilenameUppercaseLowered(t *testing.T) {
-	// Names are normalised to lowercase to match the registry's
-	// case-insensitive lookup. A file named "Review.md" becomes
-	// the "review" command.
+	// Names are lowercased: "Review.md" becomes the "review" command.
 	dir := t.TempDir()
 	path := writeMD(t, dir, "Review.md", "review template")
 	cmd, err := Parse(path, kitcmd.SourceProject)
@@ -194,10 +188,7 @@ body`)
 }
 
 func TestParse_FrontmatterWithoutClosingFenceTreatedAsBody(t *testing.T) {
-	// Lenient policy: a `---` opener without a closing fence means
-	// "no frontmatter, the whole file is body." Saves users from
-	// silent breakage when they paste a snippet that opens with `---`
-	// for unrelated reasons.
+	// An unclosed `---` opener makes the whole file body.
 	dir := t.TempDir()
 	path := writeMD(t, dir, "weird.md", `---
 this looks like frontmatter but never closes
@@ -246,8 +237,7 @@ func TestLoadDir_LoadsAllMarkdownFiles(t *testing.T) {
 }
 
 func TestLoadDir_MissingDirIsNotAnError(t *testing.T) {
-	// A user without ~/.config/nib/commands or .nib/commands should
-	// see "no commands here," not a startup error.
+	// A missing directory yields no commands and no error.
 	cmds, err := LoadDir(filepath.Join(t.TempDir(), "nope"), kitcmd.SourceGlobal)
 	if err != nil {
 		t.Errorf("missing dir should not error; got %v", err)
@@ -258,8 +248,7 @@ func TestLoadDir_MissingDirIsNotAnError(t *testing.T) {
 }
 
 func TestLoadDir_PartialFailuresReturnedAlongsideSuccesses(t *testing.T) {
-	// One bad file should not block the others. Caller gets the
-	// successes AND an aggregated error to log/inspect.
+	// One bad file: the rest load, plus an error.
 	dir := t.TempDir()
 	writeMD(t, dir, "good.md", "ok")
 	writeMD(t, dir, "bad.md", `---
@@ -280,10 +269,7 @@ nope`)
 }
 
 func TestLoadDir_RegistersCleanlyViaRegistry(t *testing.T) {
-	// End-to-end: a loaded MarkdownCommand registers, dispatches
-	// through PromptCommand path, and surfaces its rendered text
-	// via Session.SubmitPrompt. Catches drift between loader
-	// output and registry expectations.
+	// A loaded command registers, dispatches and submits its text.
 	dir := t.TempDir()
 	writeMD(t, dir, "echo.md", `---
 description: Echo args
@@ -310,8 +296,7 @@ The user said: $@`)
 	}
 }
 
-// recordingSession is a [kit/command.Session] for tests that
-// captures every Display and SubmitPrompt call.
+// recordingSession records every Display and SubmitPrompt call.
 type recordingSession struct {
 	displays []string
 	submits  []string
@@ -330,9 +315,7 @@ func (r *recordingSession) SubmitPrompt(_ context.Context, text string) error {
 var _ kitcmd.Session = (*recordingSession)(nil)
 
 func TestParse_BOMTolerated(t *testing.T) {
-	// Editors on Windows sometimes save files with a UTF-8 BOM.
-	// Tolerate the BOM so the user's first-line `---` fence still
-	// lines up.
+	// A UTF-8 BOM before the `---` fence is tolerated.
 	dir := t.TempDir()
 	path := filepath.Join(dir, "review.md")
 	body := "\xef\xbb\xbf---\nname: review\n---\nbody"
@@ -352,9 +335,7 @@ func TestParse_BOMTolerated(t *testing.T) {
 	}
 }
 
-// errCapture is a no-op error sink that confirms LoadDir's
-// errors.Join unwrap chain stays intact for callers using
-// errors.Is/As.
+// TestLoadDir_ErrorIsUnwrappable checks LoadDir's error names the failing file.
 func TestLoadDir_ErrorIsUnwrappable(t *testing.T) {
 	dir := t.TempDir()
 	writeMD(t, dir, "bad.md", "---\nname: \"has space\"\n---\nbody")
@@ -362,14 +343,11 @@ func TestLoadDir_ErrorIsUnwrappable(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error")
 	}
-	// The aggregated error wraps each per-file error verbatim;
-	// the substring of the failing path must remain visible for
-	// log diagnostics.
+	// The aggregated error names the failing file's path.
 	if !strings.Contains(err.Error(), "bad.md") {
 		t.Errorf("aggregated error should mention failing file; got %v", err)
 	}
-	// errors.Is should still see the underlying ErrNotExist or
-	// other sentinel — sanity check by wrapping a known error.
+	// Joined with another error, it still names the path.
 	wrapped := errors.Join(errors.New("first"), err)
 	if !strings.Contains(wrapped.Error(), "bad.md") {
 		t.Errorf("wrapped aggregate should also surface the path")

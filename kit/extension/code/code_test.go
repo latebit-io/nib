@@ -13,8 +13,7 @@ import (
 	"github.com/latebit-io/nib/kit/tools/files"
 )
 
-// project writes files under a new root and returns a checker over it
-// using servers.
+// project builds a root from contents and its checker.
 func project(t *testing.T, servers []lsp.Server, contents map[string]string) (root string, c *checker) {
 	t.Helper()
 	root = t.TempDir()
@@ -39,8 +38,7 @@ func project(t *testing.T, servers []lsp.Server, contents map[string]string) (ro
 	return root, c
 }
 
-// TestPlace: a symbol's first occurrence on the line, a column, or the
-// line's first text.
+// TestPlace checks placing by symbol, column or first text.
 func TestPlace(t *testing.T) {
 	text := "package m\n\tx := héllo(y)\n"
 	for _, tc := range []struct {
@@ -62,8 +60,7 @@ func TestPlace(t *testing.T) {
 	}
 }
 
-// TestAfterChange_GoSyntax: with no Go server, a change that breaks a Go
-// file's syntax says so; other tools and failed calls are left alone.
+// TestAfterChange_GoSyntax checks syntax errors are reported without a server.
 func TestAfterChange_GoSyntax(t *testing.T) {
 	_, c := project(t, nil, map[string]string{"a.go": "package m\n\nfunc f() {\n"})
 	after := func(name, args string, failed bool) string {
@@ -89,8 +86,7 @@ func TestAfterChange_GoSyntax(t *testing.T) {
 	}
 }
 
-// TestCode_Gopls: with gopls, the tool finds a definition by the
-// symbol's text, and a change that breaks the build reports it.
+// TestCode_Gopls checks definitions and build errors through gopls.
 func TestCode_Gopls(t *testing.T) {
 	if !slices.ContainsFunc(lsp.Detect(), func(s lsp.Server) bool { return s.Language == "go" }) {
 		t.Skip("gopls is not installed")
@@ -113,8 +109,7 @@ func TestCode_Gopls(t *testing.T) {
 	}
 }
 
-// TestChoose: a language the person configured is theirs for all its
-// extensions; the detected servers of other languages stay.
+// TestChoose checks the person's server displaces a detected one.
 func TestChoose(t *testing.T) {
 	personal := []lsp.Server{{Language: "typescript", Command: "my-ts", Extensions: []string{".ts"}}}
 	detected := []lsp.Server{

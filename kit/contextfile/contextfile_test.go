@@ -97,9 +97,7 @@ func tree(t *testing.T) (root, leaf string) {
 	return root, leaf
 }
 
-// TestLoadChain_NearestLast: every file between root and the working
-// directory loads, a directory without one is passed over, and the
-// nearest comes last.
+// TestLoadChain_NearestLast checks every file loads, the nearest last.
 func TestLoadChain_NearestLast(t *testing.T) {
 	root, leaf := tree(t)
 	write(t, root, "AGENTS.md", "root")
@@ -115,8 +113,7 @@ func TestLoadChain_NearestLast(t *testing.T) {
 	}
 }
 
-// TestLoadChain_DirOutsideRoot: a working directory that is not under
-// root contributes nothing; only root's file loads.
+// TestLoadChain_DirOutsideRoot checks a dir outside root contributes nothing.
 func TestLoadChain_DirOutsideRoot(t *testing.T) {
 	root, other := t.TempDir(), t.TempDir()
 	write(t, root, "AGENTS.md", "root")
@@ -131,8 +128,7 @@ func TestLoadChain_DirOutsideRoot(t *testing.T) {
 	}
 }
 
-// TestLoadChain_BadFileKeepsTheRest: one oversize file is reported and
-// does not cost the session the other files.
+// TestLoadChain_BadFileKeepsTheRest checks an oversize file spares the others.
 func TestLoadChain_BadFileKeepsTheRest(t *testing.T) {
 	root, leaf := tree(t)
 	write(t, root, "AGENTS.md", strings.Repeat("x", MaxBytes+1))
@@ -147,8 +143,7 @@ func TestLoadChain_BadFileKeepsTheRest(t *testing.T) {
 	}
 }
 
-// TestLoadChain_TotalCapDropsFarthest: the nearest files take
-// precedence, so they are the ones kept when the chain is too large.
+// TestLoadChain_TotalCapDropsFarthest checks an oversize chain keeps nearest files.
 func TestLoadChain_TotalCapDropsFarthest(t *testing.T) {
 	root, leaf := tree(t)
 	full := strings.Repeat("x", MaxBytes)
@@ -165,9 +160,7 @@ func TestLoadChain_TotalCapDropsFarthest(t *testing.T) {
 	}
 }
 
-// TestLoadChain_SymlinkCannotLeaveTheProject: a repository can carry
-// an AGENTS.md that is a link. One pointing outside must not put that
-// file's text in the prompt; one pointing inside loads.
+// TestLoadChain_SymlinkCannotLeaveTheProject checks links load only inside the project.
 func TestLoadChain_SymlinkCannotLeaveTheProject(t *testing.T) {
 	root, leaf := tree(t)
 	outside := filepath.Join(t.TempDir(), "credentials")

@@ -9,8 +9,7 @@ import (
 	"github.com/latebit-io/nib/ai/llmconfig"
 )
 
-// TestSubcommands_Refuse: nib login and nib mcp turn away a missing,
-// extra or unknown argument as a setup error, before anything starts.
+// TestSubcommands_Refuse checks login and mcp reject bad arguments.
 func TestSubcommands_Refuse(t *testing.T) {
 	isolate(t)
 	for _, tc := range []struct {
@@ -34,8 +33,7 @@ func TestSubcommands_Refuse(t *testing.T) {
 	}
 }
 
-// TestCredentialHint_Root: the sign-in a hint prints reads the same
-// project as the session, quoted for the shell when the path needs it.
+// TestCredentialHint_Root checks the hinted sign-in names the project, shell-quoted.
 func TestCredentialHint_Root(t *testing.T) {
 	wd, err := os.Getwd()
 	if err != nil {

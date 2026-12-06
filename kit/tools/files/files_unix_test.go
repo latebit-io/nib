@@ -9,8 +9,7 @@ import (
 	"testing"
 )
 
-// TestWrite_PipeIsRefused: opening a pipe to write blocks until
-// something reads it, so a pipe is refused without being opened.
+// TestWrite_PipeIsRefused checks a pipe is refused without being opened.
 func TestWrite_PipeIsRefused(t *testing.T) {
 	root, tools := workspace(t)
 	if err := syscall.Mkfifo(filepath.Join(root, "pkg", "pipe"), 0o644); err != nil {
@@ -21,8 +20,7 @@ func TestWrite_PipeIsRefused(t *testing.T) {
 	}
 }
 
-// TestWrite_NewFileKeepsTheUmask: a new file is no more readable than
-// the process umask allows. Not parallel: the umask is process-wide.
+// TestWrite_NewFileKeepsTheUmask checks a new file honours the process umask.
 func TestWrite_NewFileKeepsTheUmask(t *testing.T) {
 	root, tools := workspace(t)
 	old := syscall.Umask(0o077)

@@ -4,7 +4,7 @@ import "testing"
 
 func TestDefinition_PermissionsFailClosed(t *testing.T) {
 	t.Parallel()
-	// Broad allow plus malformed deny must not leave the allow active.
+	// A broad allow with a malformed deny permits nothing.
 	def := Definition{
 		AllowedTools:    []string{"Bash(*)"},
 		DisallowedTools: []string{"Bash(rm *"}, // unbalanced paren

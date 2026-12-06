@@ -12,8 +12,7 @@ import (
 	"github.com/latebit-io/nib/kit/permission"
 )
 
-// TestSpec_BuildsShellAndFileTools: the extension is on by default and
-// brings the shell, the file tools, search, and its prompt text.
+// TestSpec_BuildsShellAndFileTools checks the default, tools and prompt text.
 func TestSpec_BuildsShellAndFileTools(t *testing.T) {
 	spec := Spec()
 	if !spec.Default {
@@ -39,9 +38,7 @@ func TestSpec_BuildsShellAndFileTools(t *testing.T) {
 	}
 }
 
-// TestPolicies: the approve mode asks about commands and file changes
-// and not about reads; an approved risky command is let through by the
-// shell, which refuses the same command in the autonomous mode.
+// TestPolicies checks what approve mode asks about and allows.
 func TestPolicies(t *testing.T) {
 	dir := t.TempDir()
 	var asked []permission.Request
@@ -55,9 +52,9 @@ func TestPolicies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = ext.Close() }() // read-only handle; nothing to flush
+	defer func() { _ = ext.Close() }() // close error dropped
 	shell := ext.Toolset.Tools[0]
-	// run sends a call through the gate and, if it passes, the shell.
+	// run gates a call and, if passed, runs it.
 	run := func(id, command string) (blocked bool, output agent.ToolResult) {
 		t.Helper()
 		args := `{"command":"` + command + `"}`
@@ -105,15 +102,14 @@ func TestPolicies(t *testing.T) {
 	}
 }
 
-// TestShell_WithoutAGateStillRefuses: built without a gate, nothing can
-// approve a risky command, so the shell refuses it.
+// TestShell_WithoutAGateStillRefuses checks a gateless shell refuses a risky command.
 func TestShell_WithoutAGateStillRefuses(t *testing.T) {
 	dir := t.TempDir()
 	ext, err := Spec().New(context.Background(), extension.Env{Dir: dir, Root: dir})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = ext.Close() }() // read-only handle; nothing to flush
+	defer func() { _ = ext.Close() }() // close error dropped
 	out := ext.Toolset.Tools[0].Execute(context.Background(), llm.ToolCall{ID: "1", Function: llm.FunctionCall{Arguments: `{"command":"rm -rf build"}`}})
 	if !out.IsError {
 		t.Errorf("result = %+v, want the shell's refusal", out)

@@ -5,11 +5,9 @@ import (
 	"github.com/latebit-io/nib/kit/event"
 )
 
-// translateEvents drains the foundation's events and publishes each as
-// its kit equivalent on [Agent.bus]; events without one are dropped.
-// Runs until [Agent.Close], which drains what the last run left behind.
+// translateEvents republishes foundation events as kit events on [Agent.bus].
 func (a *Agent) translateEvents() {
-	// Closed on exit, so Close can shut the bus without racing a publish.
+	// Closed on exit; Close waits for it.
 	defer close(a.translatorDone)
 	for {
 		select {
@@ -28,9 +26,7 @@ func (a *Agent) translateEvents() {
 	}
 }
 
-// translate maps one foundation event to its kit equivalent. Shared by
-// the steady-state and post-Close drain paths, so the final AgentEnd of
-// a run interrupted by [Agent.Close] is translated the same way.
+// translate maps one foundation event to its kit equivalent.
 func (a *Agent) translate(ev agentevent.Event) {
 	switch e := ev.(type) {
 	case agentevent.TurnStart:
@@ -62,9 +58,7 @@ func (a *Agent) translate(ev agentevent.Event) {
 	}
 }
 
-// doneFrom translates the foundation's run-end record. Success is derived
-// from the reason alone: completed, or stopped by policy rather than by
-// failure. The usage conversion stops compiling if the two structs drift.
+// doneFrom translates the run-end record; the reason decides Success.
 func doneFrom(e agentevent.AgentEnd) event.AgentDone {
 	reason := event.EndReason(e.Reason)
 	return event.AgentDone{

@@ -1,6 +1,4 @@
-// Package acp serves an agent to an editor over the Agent Client
-// Protocol: JSON-RPC on stdin and stdout, carrying the conversation, the
-// tool calls and the questions. Version 1, as far as nib uses it.
+// Package acp serves agents over the Agent Client Protocol.
 package acp
 
 import "encoding/json"
@@ -10,9 +8,9 @@ const ProtocolVersion = 1
 
 // The protocol's own error codes, beside JSON-RPC's.
 const (
-	// CodeAuthRequired: the person must sign in before a session opens.
+	// CodeAuthRequired means sign-in is needed before a session opens.
 	CodeAuthRequired = -32000
-	// CodeNotFound: no such session, or no such file.
+	// CodeNotFound means no such session or file.
 	CodeNotFound = -32002
 )
 
@@ -23,15 +21,14 @@ type Implementation struct {
 	Version string `json:"version"` // required of an agent
 }
 
-// ClientCapabilities is what the editor offers. A part left out is not
-// offered.
+// ClientCapabilities is what the editor offers.
 type ClientCapabilities struct {
 	FS struct {
 		ReadTextFile  bool `json:"readTextFile"`
 		WriteTextFile bool `json:"writeTextFile"`
 	} `json:"fs"`
 	Auth struct {
-		// Terminal: the editor can run the agent's command for a sign-in.
+		// Terminal says the editor can run the sign-in command.
 		Terminal bool `json:"terminal"`
 	} `json:"auth"`
 }
@@ -61,13 +58,12 @@ type agentCapabilities struct {
 	} `json:"sessionCapabilities"`
 }
 
-// AuthMethod is one way to sign in. A terminal method is run by the
-// editor: the agent's own command with Args added, success by exit code.
+// AuthMethod is one way to sign in.
 type AuthMethod struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
-	// Type is [AuthTerminal], or empty for a method the agent runs itself.
+	// Type is [AuthTerminal], or empty for an agent-run method.
 	Type string   `json:"type,omitempty"`
 	Args []string `json:"args,omitempty"`
 }
@@ -75,10 +71,9 @@ type AuthMethod struct {
 // AuthTerminal is [AuthMethod.Type] for a method the editor runs.
 const AuthTerminal = "terminal"
 
-// MCPServer is a server the editor asks the session to use: a program
-// when Command is set, else an HTTP endpoint.
+// MCPServer is a server the editor hands the session.
 type MCPServer struct {
-	// Type is "http" or "sse" for an endpoint; empty for a program.
+	// Type is "http" or "sse"; empty for a program.
 	Type    string      `json:"type,omitempty"`
 	Name    string      `json:"name"`
 	Command string      `json:"command,omitempty"`
@@ -105,8 +100,7 @@ type newSessionResult struct {
 	ConfigOptions []configOption `json:"configOptions,omitempty"`
 }
 
-// Mode is one way a session can behave, which the editor lets the
-// person choose.
+// Mode is one selectable way a session can behave.
 type Mode struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
@@ -118,8 +112,7 @@ type modeState struct {
 	AvailableModes []Mode `json:"availableModes"`
 }
 
-// modeConfig is the id of the config option that carries the mode, for
-// editors that read options and not modes.
+// modeConfig is the id of the mode's config option.
 const modeConfig = "mode"
 
 type configOption struct {
@@ -176,14 +169,12 @@ const (
 	Cancelled       StopReason = "cancelled"
 )
 
-// ContentBlock is one part of a message: text, an image, a link to a
-// resource, or a resource with its text.
+// ContentBlock is one part of a message.
 type ContentBlock struct {
-	// Type is "text", "image", "resource_link" or "resource"; other
-	// types are not offered and are passed over.
+	// Type is "text", "image", "resource_link" or "resource".
 	Type string `json:"type"`
 	Text string `json:"text,omitempty"`
-	// Data is an image's bytes, base64 in JSON, and MimeType its type.
+	// Data is an image's bytes and MimeType its type.
 	Data     []byte    `json:"data,omitempty"`
 	MimeType string    `json:"mimeType,omitempty"`
 	URI      string    `json:"uri,omitempty"`
@@ -200,8 +191,7 @@ type Resource struct {
 // textBlock is a text content block.
 func textBlock(text string) *ContentBlock { return &ContentBlock{Type: "text", Text: text} }
 
-// updateParams is a session/update. Update is one of the update types
-// below; each names its kind in SessionUpdate.
+// updateParams is a session/update; Update holds one update type.
 type updateParams struct {
 	SessionID string `json:"sessionId"`
 	Update    any    `json:"update"`
@@ -245,7 +235,7 @@ type configUpdate struct {
 	ConfigOptions []configOption `json:"configOptions"`
 }
 
-// planUpdate is the agent's plan, whole, as its to-do list stands.
+// planUpdate is the agent's whole current plan.
 type planUpdate struct {
 	SessionUpdate string      `json:"sessionUpdate"`
 	Entries       []PlanEntry `json:"entries"`
@@ -262,7 +252,7 @@ type availableCommand struct {
 	Description string `json:"description"`
 }
 
-// Kind sorts a tool call for the editor's icons and grouping.
+// Kind sorts tool calls for editor icons and grouping.
 type Kind string
 
 // The kinds nib's tools have.
@@ -281,8 +271,7 @@ const (
 	statusFailed    = "failed"
 )
 
-// toolCall is a tool call as the editor is told of it: whole when it
-// starts, and only what changed after.
+// toolCall is a tool call update for the editor.
 type toolCall struct {
 	ToolCallID string          `json:"toolCallId"`
 	Title      string          `json:"title,omitempty"`
@@ -294,14 +283,13 @@ type toolCall struct {
 	RawInput   json.RawMessage `json:"rawInput,omitempty"`
 }
 
-// Location is a place in a file a tool call touches. Path is absolute;
-// Line starts at 1 and is left out when the call names none.
+// Location is a file position a tool call touches.
 type Location struct {
 	Path string `json:"path"`
 	Line int    `json:"line,omitempty"`
 }
 
-// toolContent is what a tool call shows: text, or a change to a file.
+// toolContent is a tool call's text or file change.
 type toolContent struct {
 	Type    string        `json:"type"` // "content" or "diff"
 	Content *ContentBlock `json:"content,omitempty"`

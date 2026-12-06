@@ -15,9 +15,7 @@ import (
 	"github.com/latebit-io/nib/kit/tools/bash"
 )
 
-// TestKitWiring_ToolCallAndPark: a tool registered through [kit.New] is
-// called by a scripted provider that then answers; the run parks and
-// the summary is the final text.
+// TestKitWiring_ToolCallAndPark checks a tool call, the park and summary.
 func TestKitWiring_ToolCallAndPark(t *testing.T) {
 	t.Parallel()
 
@@ -26,8 +24,7 @@ func TestKitWiring_ToolCallAndPark(t *testing.T) {
 	provider := llmtest.NewScripted(
 		// Turn 1: a tool call.
 		llmtest.ToolCalls(llmtest.Call("tc-1", "bash", `{"command":"echo findings"}`)),
-		// Turn 2: final text. With no tool calls the agent waits, and the
-		// Runner cancels and exits with Success=true.
+		// Turn 2: final text; the Runner exits with Success=true.
 		llmtest.Text("wrote findings"),
 	)
 
@@ -66,13 +63,7 @@ func TestKitWiring_ToolCallAndPark(t *testing.T) {
 	}
 }
 
-// TestKitWiring_AgentTokenBeforeAgentWaiting is the regression test
-// for the AgentParked race: with the old hook-based AgentWaiting send,
-// final-turn tokens could arrive on the consumer channel AFTER
-// AgentWaiting because two writers raced (translator + hook). Now
-// AgentWaiting flows through the translator alongside AgentToken,
-// guaranteeing stream order. This test asserts the contract directly
-// by inspecting raw event arrival order, not Runner-derived state.
+// TestKitWiring_AgentTokenBeforeAgentWaiting checks final-turn tokens arrive before AgentWaiting.
 func TestKitWiring_AgentTokenBeforeAgentWaiting(t *testing.T) {
 	t.Parallel()
 
@@ -121,8 +112,7 @@ drain:
 	}
 }
 
-// TestMessageFrom: "-" takes the message from stdin, within the cap,
-// and anything else is the message itself.
+// TestMessageFrom checks "-" reads stdin within the cap.
 func TestMessageFrom(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -146,8 +136,7 @@ func TestMessageFrom(t *testing.T) {
 	}
 }
 
-// TestValidate: --output takes text or json, and only with -m; approve
-// mode needs a session, and printing past sessions does not check it.
+// TestValidate checks --output and approve mode flag combinations.
 func TestValidate(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -171,8 +160,7 @@ func TestValidate(t *testing.T) {
 	}
 }
 
-// TestPrintResult: text is the summary alone; JSON is the whole result,
-// a failed one included.
+// TestPrintResult checks a result's text and JSON forms.
 func TestPrintResult(t *testing.T) {
 	t.Parallel()
 	failed := &headless.Result{Summary: "half done", Errors: []string{"boom"}}

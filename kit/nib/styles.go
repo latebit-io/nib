@@ -14,15 +14,13 @@ import (
 	"github.com/latebit-io/nib/kit/pluginstore"
 )
 
-// OutputStyle is instructions a plugin offers for how the agent answers:
-// when in use, they are part of the system prompt.
+// OutputStyle is plugin instructions for how the agent answers.
 type OutputStyle struct {
 	// Name is what the style is chosen by.
 	Name string
 	// Description says what it does to answers.
 	Description string
-	// Forced is set for a trusted plugin's style that asks to be in use
-	// whenever its plugin is on.
+	// Forced marks a style used whenever its plugin is on.
 	Forced bool
 	// InUse is set for the one the session answers in.
 	InUse bool
@@ -30,12 +28,10 @@ type OutputStyle struct {
 	text string
 }
 
-// maxStyleBytes caps one output style: it rides in every request.
+// maxStyleBytes caps one output style, in bytes.
 const maxStyleBytes = 64 << 10
 
-// loadStyles reads the output styles of the plugins that are on. A style
-// asks to be forced only on a trusted plugin's word: an untrusted one
-// must not put text in the prompt by being installed.
+// loadStyles reads the output styles of enabled plugins.
 func loadStyles(plugins installed) ([]OutputStyle, []error) {
 	var styles []OutputStyle
 	var errs []error
@@ -70,8 +66,7 @@ func loadStyles(plugins installed) ([]OutputStyle, []error) {
 	return styles, errs
 }
 
-// OutputStyles lists the styles the session could answer in, the one in
-// use marked.
+// OutputStyles lists available styles, marking the one in use.
 func (a *Assembly) OutputStyles() []OutputStyle {
 	out := slices.Clone(a.styles)
 	if i := a.styleInUse(); i >= 0 {
@@ -80,9 +75,7 @@ func (a *Assembly) OutputStyles() []OutputStyle {
 	return out
 }
 
-// SetOutputStyle chooses the style the session answers in, by name; ""
-// chooses none. A forced style stays in use whatever is chosen. The
-// system prompt changes, so the host gives the session a new agent.
+// SetOutputStyle chooses the session's answer style by name.
 func (a *Assembly) SetOutputStyle(name string) error {
 	if name != "" && !slices.ContainsFunc(a.styles, func(s OutputStyle) bool { return s.Name == name }) {
 		return fmt.Errorf("no output style %q", name)
@@ -92,8 +85,7 @@ func (a *Assembly) SetOutputStyle(name string) error {
 	return nil
 }
 
-// styleInUse is the index of the style in use: the first forced one, as
-// Claude Code has it, else the one chosen; -1 for none.
+// styleInUse returns the in-use style's index, or -1.
 func (a *Assembly) styleInUse() int {
 	if i := slices.IndexFunc(a.styles, func(s OutputStyle) bool { return s.Forced }); i >= 0 {
 		return i
@@ -104,7 +96,7 @@ func (a *Assembly) styleInUse() int {
 	return slices.IndexFunc(a.styles, func(s OutputStyle) bool { return s.Name == a.style })
 }
 
-// stylePrompt is the part of the system prompt the style in use adds.
+// stylePrompt returns the in-use style's system prompt part.
 func (a *Assembly) stylePrompt() string {
 	i := a.styleInUse()
 	if i < 0 {

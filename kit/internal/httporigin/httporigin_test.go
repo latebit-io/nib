@@ -78,8 +78,7 @@ func TestOf(t *testing.T) {
 	}
 }
 
-// TestCleartextWarning keeps the cases of ai/llmconfig's TestCleartext:
-// the two rules are copies, one per module.
+// TestCleartextWarning checks the cases of ai/llmconfig's TestCleartext.
 func TestCleartextWarning(t *testing.T) {
 	for address, want := range map[string]bool{
 		"https://mcp.example/": false, "http://127.0.0.1:9/": false, "http://localhost/": false, "http://[::1]/": false,

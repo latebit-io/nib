@@ -62,8 +62,7 @@ func TestFileWriteGuard(t *testing.T) {
 		{name: "sed with command sub containing -i", command: "sed $(echo -i) 's/x/y/' file.go", blocked: true},
 		{name: "redirect to variable", command: "f=file.go; echo x > $f", blocked: true},
 
-		// --- Known bypass vectors (accepted risk, documented) ---
-		// Only genuine bypasses that require a full shell parser to detect.
+		// Known bypasses that need a full shell parser.
 		{name: "bypass: tee safe then unsafe", command: "cmd | tee /dev/null file2.go", blocked: false},
 	}
 
@@ -94,13 +93,7 @@ func TestFileWriteGuardErrorMessage(t *testing.T) {
 	}
 }
 
-// TestSearchCommandGuard locks in the 2026-04-26 rule that bash must not be
-// the route for code search. The dedicated tools (search_project, glob)
-// return structured results and respect gitignore; bash grep/rg/find dump
-// raw text, drag the conversation through walls of output, and miss
-// gitignored files. Each blocked-row checks both that the command is
-// rejected and that the error names the tool we want the LLM to use
-// instead.
+// TestSearchCommandGuard checks search commands are refused, naming a replacement.
 func TestSearchCommandGuard(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -121,15 +114,12 @@ func TestSearchCommandGuard(t *testing.T) {
 		{"ack", "ack TODO", true},
 		{"find", "find . -name '*.go'", true},
 
-		// Blocked — chained after separators (catches the model trying to
-		// sneak grep through a `cd && grep` pipeline).
+		// Blocked: chained after separators.
 		{"chained with &&", "cd src && grep TODO .", true},
 		{"chained with ;", "cd src; grep TODO .", true},
 		{"piped from another command", "cat *.go | grep TODO", true},
 
-		// Blocked — newline-separated multi-line commands (e.g.
-		// pasted into bash -c with a heredoc). Without (?m) and \n
-		// in the boundary class these slipped through.
+		// Blocked: newline-separated multi-line commands.
 		{"newline-separated", "cd src\ngrep TODO .", true},
 		{"newline at start of second tool", "echo hi\nfind . -name '*.go'", true},
 		{"newline + spaces before tool", "set -e\n  rg pattern", true},
@@ -151,13 +141,7 @@ func TestSearchCommandGuard(t *testing.T) {
 	}
 }
 
-// TestDestructiveCommandGuard locks in the policy that an autonomous agent
-// does not run history-loss or workspace-loss operations without explicit
-// developer ask. The blocked commands have all caused real lost work in
-// other agent harnesses; refusing at the tool layer is cheaper than
-// auditing them after the fact. The allowed rows protect against
-// over-blocking — `rm path` is fine for single files, `git status` and
-// other read-only git commands are not destructive.
+// TestDestructiveCommandGuard checks which rm and git commands are blocked.
 func TestDestructiveCommandGuard(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -180,15 +164,12 @@ func TestDestructiveCommandGuard(t *testing.T) {
 		{"rm long flags", "rm --recursive --force build/", true},
 		{"rm long flags reversed", "rm --force --recursive build/", true},
 
-		// Blocked — recursive + force split across separate short-flag tokens.
-		// Common idiom; prior regex only matched flags joined into one
-		// token, leaving these two orderings as a known bypass.
+		// Blocked: recursive and force in separate short-flag tokens.
 		{"rm split -r -f", "rm -r -f build/", true},
 		{"rm split -f -r", "rm -f -r build/", true},
 		{"rm split with extra flag between", "rm -r -v -f build/", true},
 		{"rm split with prepended -v", "rm -v -r -f build/", true},
-		// But a separator between r and f flags must NOT cross-fire:
-		// `rm -r foo; cmd -f bar` is rm of one item then a separate cmd.
+		// Allowed: a separator between the r and f flags.
 		{"rm -r then separator then -f not cross-fired", "rm -r foo; cmd -f bar", false},
 
 		// Blocked — git destructive ops.
@@ -203,13 +184,7 @@ func TestDestructiveCommandGuard(t *testing.T) {
 		{"git clean --force -d", "git clean --force -d", true},
 		{"git clean -f -d", "git clean -f -d", true},
 
-		// Newline-separated destructive variants. Bash treats newlines as
-		// statement separators by default, but a model that emits a
-		// multi-line tool argument may produce a destructive sequence
-		// that is one logical command in some invocation contexts (bash
-		// -c with embedded newlines, heredocs, line-continuation). The
-		// guard's job is to be conservative — block the recognisable
-		// shape rather than reasoning about how bash will tokenise.
+		// Blocked: newline-separated destructive variants.
 		{"rm long flags newline separated", "rm --recursive\n--force build/", true},
 		{"rm split flags newline separated", "rm -r\n-f build/", true},
 		{"git reset hard newline", "git reset\n--hard HEAD", true},
@@ -228,9 +203,7 @@ func TestDestructiveCommandGuard(t *testing.T) {
 	}
 }
 
-// TestRedactCommandPreview: the byte cap must not split a multibyte
-// UTF-8 sequence, or the log line carries invalid UTF-8 and some
-// backends drop it.
+// TestRedactCommandPreview checks masking and rune-safe truncation.
 func TestRedactCommandPreview(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -256,12 +229,7 @@ func TestRedactCommandPreview(t *testing.T) {
 		},
 		{
 			name: "multibyte glyph at cap boundary backs up to rune start",
-			// Build an input where byte index redactPreviewBytes (=64) lands
-			// inside a 3-byte CJK rune. 63 ASCII bytes + a 3-byte glyph (世
-			// is 3 bytes in UTF-8) + filler. The cut at 64 would be in the
-			// middle of 世 (bytes 64,65 of the rune); the function must
-			// back up to position 63 so the returned string ends just
-			// before 世 and remains valid UTF-8.
+			// Byte 64 lands inside a 3-byte CJK rune.
 			in:         strings.Repeat("a", 63) + "世" + strings.Repeat("b", 30),
 			wantPrefix: strings.Repeat("a", 63),
 			wantSuffix: "…",
@@ -269,20 +237,14 @@ func TestRedactCommandPreview(t *testing.T) {
 		},
 		{
 			name: "all multibyte content truncates cleanly",
-			// 30 copies of 世 = 90 bytes. Cut at 64 lands inside the
-			// 22nd rune. Function backs up to a rune boundary and
-			// appends the ellipsis.
+			// The cut at 64 lands inside the 22nd rune.
 			in:         strings.Repeat("世", 30),
 			wantPrefix: strings.Repeat("世", 21), // 21 * 3 = 63 bytes <= 64
 			wantSuffix: "…",
 			wantValid:  true,
 		},
 
-		// --- Env-var masking (added 2026-04-27) ---
-		// Inline KEY=VALUE assignments are the most common shape under
-		// which secrets leak into shell-blocked logs. Replace VALUE
-		// with <redacted>; leave the rest of the command intact so the
-		// recognisable shape survives.
+		// Env-var masking: VALUE becomes <redacted>, the rest stays.
 		{
 			name:        "leading env assignment masked",
 			in:          "OPENAI_API_KEY=sk-abc123 ./script.sh",
@@ -328,15 +290,7 @@ func TestRedactCommandPreview(t *testing.T) {
 	}
 }
 
-// TestGuardCommand verifies the unified entry point composes the three
-// individual guards in the documented "first error wins" dispatch order:
-// fileWriteGuard → searchCommandGuard → destructiveCommandGuard. The
-// wantContains string is a unique substring of each guard's message
-// (`write_file`, `search_project`, `destructive`) — overlap rows confirm
-// precedence by checking which message comes back when MULTIPLE guards
-// would have fired. Without these, a refactor that reordered the
-// dispatch chain would silently change which error the developer sees
-// while every blocked/allowed assertion still passed.
+// TestGuardCommand checks each guard's class, message and precedence.
 func TestGuardCommand(t *testing.T) {
 	tests := []struct {
 		name         string
@@ -351,11 +305,7 @@ func TestGuardCommand(t *testing.T) {
 		{"search blocked", "grep TODO .", true, GuardSearch, "search_project"},
 		{"destructive blocked", "rm -rf build/", true, GuardDestructive, "destructive"},
 
-		// Overlap rows — verify "first error wins" precedence.
-		// searchCommandGuard runs FIRST: search is the one absolute
-		// hard-block, so a command that also matches an approval-
-		// eligible class must still classify (and message) as search —
-		// otherwise the approval flow could admit a search bypass.
+		// Overlap rows: search wins over the approval-eligible classes.
 		{"search precedence over file-write", "grep TODO . > out.txt", true, GuardSearch, "search_project"},
 		{"search precedence over destructive", "grep TODO . && rm -rf build/", true, GuardSearch, "search_project"},
 		// fileWriteGuard runs before destructiveCommandGuard.

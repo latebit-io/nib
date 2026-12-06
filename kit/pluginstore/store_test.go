@@ -7,8 +7,7 @@ import (
 	"testing"
 )
 
-// fakeFetcher copies a fixture tree and returns a settable pin so store
-// install/update logic is exercised without the network.
+// fakeFetcher copies a fixture and returns a settable pin.
 type fakeFetcher struct {
 	srcDir string
 	pin    string
@@ -21,7 +20,7 @@ func (f *fakeFetcher) Fetch(_ context.Context, _ Source, dest string) (string, e
 	return f.pin, nil
 }
 
-// writePlugin creates a fixture plugin dir with a manifest at root.
+// writePlugin writes a fixture plugin and manifest into dir.
 func writePlugin(t *testing.T, dir, name, version string) {
 	t.Helper()
 	manifestDir := filepath.Join(dir, ".claude-plugin")
@@ -186,8 +185,7 @@ func TestStore_ReinstallPreservesDisabled(t *testing.T) {
 	if err := st.SetEnabled("foo", false); err != nil {
 		t.Fatal(err)
 	}
-	// Reinstall with Enabled:true must NOT silently re-enable a plugin the
-	// user disabled.
+	// Reinstalling with Enabled:true leaves a disabled plugin disabled.
 	ent, err := st.Install(context.Background(), LocalSource(fixture), InstallOptions{Enabled: true})
 	if err != nil {
 		t.Fatalf("reinstall: %v", err)
@@ -197,8 +195,7 @@ func TestStore_ReinstallPreservesDisabled(t *testing.T) {
 	}
 }
 
-// TestStore_MarketplaceFlow exercises the full loop through a real local
-// copy fetch: add a marketplace, install a catalog plugin by name.
+// TestStore_MarketplaceFlow checks marketplace add, then install by name.
 func TestStore_MarketplaceFlow(t *testing.T) {
 	t.Parallel()
 	mktRoot := filepath.Join(t.TempDir(), "mp")

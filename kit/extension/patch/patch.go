@@ -1,5 +1,4 @@
-// Package patch is the extension that gives an agent apply_patch, in
-// the patch format OpenAI's models are trained on.
+// Package patch is the extension giving an agent apply_patch.
 package patch
 
 import (
@@ -20,8 +19,7 @@ const prompt = `## Patches
 
 apply_patch changes several files, or several places in one file, in one call. Give enough context lines for each chunk to be found, and an @@ line naming the function or block when the same lines occur more than once.`
 
-// Spec returns the extension, off by default: models trained on
-// another edit format do better with edit_file.
+// Spec returns the extension, off by default.
 func Spec() extension.Spec {
 	return extension.Spec{
 		Name:        Name,
@@ -36,7 +34,7 @@ func build(_ context.Context, env extension.Env) (extension.Extension, error) {
 		return extension.Extension{}, err
 	}
 	if gate := env.Permission; gate != nil {
-		// Allowing it always covers the tool, as for the other file changes.
+		// Allowing it always covers the whole tool.
 		gate.Register(files.PatchName, func(args string) permission.Check {
 			return permission.Check{
 				Detail:  strings.Join(files.PatchFiles(args), ", "),

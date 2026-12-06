@@ -4,9 +4,7 @@ import (
 	"testing"
 )
 
-// TestEnsureBundled: the host's plugin is installed and trusted once,
-// replaced only by a newer version, keeps the person's switches, and
-// never touches a plugin of the same name from elsewhere.
+// TestEnsureBundled checks installing and upgrading the host's own plugin.
 func TestEnsureBundled(t *testing.T) {
 	t.Parallel()
 	bundle := t.TempDir()
@@ -41,7 +39,7 @@ func TestEnsureBundled(t *testing.T) {
 	if p := ensure("1.10.0"); p.Version != "1.10.0" || p.Enabled || p.Trusted {
 		t.Errorf("update = %+v; want 1.10.0, still disabled and not trusted", p)
 	}
-	// An older host starting later does not take the plugin back.
+	// An older host does not take the plugin back.
 	if p := ensure("1.9.0"); p.Version != "1.10.0" {
 		t.Errorf("after an older host = %+v; want 1.10.0 kept", p)
 	}

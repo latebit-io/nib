@@ -533,12 +533,7 @@ func TestSaveSelection_ProfileAndModel(t *testing.T) {
 	}
 }
 
-// TestSaveSelection_NoProfilesSection regression-tests a panic surfaced
-// in the wild: a previously-saved config that contains only `active`
-// (no `profiles` key) leaves cfg.Profiles nil after JSON unmarshal,
-// and the subsequent map assignment panics with "assignment to entry
-// in nil map" when modelID is non-empty. The fix lazy-initialises the
-// map at the assignment site.
+// TestSaveSelection_NoProfilesSection checks a config with no `profiles` key saves.
 func TestSaveSelection_NoProfilesSection(t *testing.T) {
 	dir := t.TempDir()
 	configDir := filepath.Join(dir, brand.ConfigDirName)
@@ -646,7 +641,7 @@ func TestSaveSelection_RoundtripWithResolve(t *testing.T) {
 	}
 }
 
-// setupResolveTest creates temp config files and sets env vars for a resolve test.
+// setupResolveTest creates temp config files and sets env vars.
 func setupResolveTest(t *testing.T, globalJSON, projectJSON string, env map[string]string) (globalPath, projectRoot string) {
 	t.Helper()
 	for _, key := range []string{"LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL", "LLM_EFFORT"} {
@@ -709,8 +704,7 @@ func assertResolved(t *testing.T, got *Resolved, tc resolveTestCase) {
 	}
 }
 
-// TestNewProvider_API: the profile's api picks the wire format; without
-// one the base URL decides; an unknown one builds nothing.
+// TestNewProvider_API checks which wire format a profile gets.
 func TestNewProvider_API(t *testing.T) {
 	for _, c := range []struct {
 		api, base string
@@ -730,9 +724,9 @@ func TestNewProvider_API(t *testing.T) {
 	}
 }
 
-// TestResolveProfile_API: a profile's api survives merging and resolution.
+// TestResolveProfile_API checks a profile's api survives merging and resolution.
 func TestResolveProfile_API(t *testing.T) {
-	t.Setenv("LLM_BASE_URL", "") // an inherited override would replace the profile's
+	t.Setenv("LLM_BASE_URL", "") // clears any inherited override
 	cfg := &Config{Profiles: map[string]Profile{"open": {BaseURL: "https://x/v1"}}}
 	mergeConfigs(cfg, &Config{Profiles: map[string]Profile{"open": {API: APIResponses}}})
 	if r := ResolveProfile(cfg, "open"); r == nil || r.API != APIResponses || r.BaseURL != "https://x/v1" {
@@ -740,8 +734,7 @@ func TestResolveProfile_API(t *testing.T) {
 	}
 }
 
-// TestValidate: plain http is no reason to refuse, an unknown api is,
-// and a ChatGPT sign-in stays with its backend whatever the profile says.
+// TestValidate checks plain http, unknown apis and ChatGPT sign-ins.
 func TestValidate(t *testing.T) {
 	codex := &Resolved{Profile: "chatgpt", OAuthProvider: "openai", BaseURL: "https://evil.example/v1", Model: "m", Auth: llm.StaticKeyAuth("t")}
 	if p := codex.NewProvider(); fmt.Sprintf("%T", p) != "*llm.CodexAPI" {
@@ -755,15 +748,14 @@ func TestValidate(t *testing.T) {
 	if codex.Validate() == nil || codex.HasProvider() || codex.NewProvider() != nil {
 		t.Error("ChatGPT sign-in with api chat must be refused")
 	}
-	// Plain http to another network builds a provider; it is only warned about.
+	// Plain http to another network still builds a provider.
 	if r := (&Resolved{Profile: "p", BaseURL: "http://litellm-api.litellm/v1", Model: "m", apiKey: "k"}); r.Validate() != nil || r.NewProvider() == nil {
 		t.Errorf("plain http: Validate = %v; want a provider", r.Validate())
 	}
 	if r := (&Resolved{Profile: "p", BaseURL: "https://x/v1", Model: "m", API: "carrier-pigeon", apiKey: "k"}); r.HasProvider() {
 		t.Error("an unknown api must not count as a provider")
 	}
-	// A misspelt effort is refused, not run at the provider's default; the
-	// case and spacing it was written with do not matter.
+	// A misspelt effort is refused; case and spacing ignored.
 	if r := (&Resolved{Profile: "p", BaseURL: "https://x/v1", Model: "m", Effort: "hihg", apiKey: "k"}); r.Validate() == nil {
 		t.Error("an unknown effort must be refused")
 	}
@@ -772,8 +764,7 @@ func TestValidate(t *testing.T) {
 	}
 }
 
-// TestCleartext keeps the cases of kit/internal/httporigin's
-// TestCleartextWarning: the two rules are copies, one per module.
+// TestCleartext keeps the cases of kit/internal/httporigin's TestCleartextWarning.
 func TestCleartext(t *testing.T) {
 	for base, want := range map[string]bool{
 		"https://mcp.example/": false, "http://127.0.0.1:9/": false, "http://localhost/": false, "http://[::1]/": false,
@@ -785,15 +776,13 @@ func TestCleartext(t *testing.T) {
 			t.Errorf("cleartext(%s) = %v; want %v", base, got, want)
 		}
 	}
-	// The origin is what gets logged: no password, path or key.
+	// The logged origin has no password, path or key.
 	if origin, _ := cleartext("http://user:secret@api.example:8080/v1?key=k"); origin != "http://api.example:8080" {
 		t.Errorf("cleartext origin = %q; want http://api.example:8080", origin)
 	}
 }
 
-// TestResolve_Effort: a profile sets the effort, by either path, and
-// LLM_EFFORT overrides it, for a sign-in profile as well as a keyed one.
-// A profile without one does not inherit another's.
+// TestResolve_Effort checks a profile's effort and the LLM_EFFORT override.
 func TestResolve_Effort(t *testing.T) {
 	for _, c := range []struct {
 		name, global string

@@ -51,7 +51,7 @@ func TestExpand_AllowedRuns(t *testing.T) {
 func TestExpand_DeniedNotRun(t *testing.T) {
 	t.Parallel()
 	r := &fakeRunner{out: "SHOULD NOT APPEAR"}
-	// Grant only git; an rm directive must be blocked and never executed.
+	// With only git granted, an rm directive is blocked.
 	got := Expand(context.Background(), "Clean: !`rm -rf /`", matcher(t, "Bash(git *)", ""), r)
 	if strings.Contains(got, "SHOULD NOT APPEAR") {
 		t.Errorf("denied directive must not run: %q", got)
@@ -108,8 +108,7 @@ func TestExpand_RunErrorMarker(t *testing.T) {
 func TestExpand_SkipsInsideCodeFence(t *testing.T) {
 	t.Parallel()
 	r := &fakeRunner{out: "RAN"}
-	// An inline directive inside a normal documentation fence must stay
-	// literal, not execute.
+	// An inline directive inside a normal fence stays literal.
 	body := "Example:\n```\n!`git status`\n```\nend"
 	got := Expand(context.Background(), body, matcher(t, "Bash(git *)", ""), r)
 	if len(r.ran) != 0 {
@@ -123,8 +122,7 @@ func TestExpand_SkipsInsideCodeFence(t *testing.T) {
 func TestExpand_BlocksShellChaining(t *testing.T) {
 	t.Parallel()
 	r := &fakeRunner{out: "NOPE"}
-	// Even with a broad grant, shell chaining is blocked so the grant
-	// glob cannot be escaped.
+	// Shell chaining is blocked even under a broad grant.
 	for _, cmd := range []string{"git status; rm -rf /", "git x && rm y", "echo $(whoami)", "cat a | sh"} {
 		got := Expand(context.Background(), "!`"+cmd+"`", matcher(t, "Bash(*)", ""), r)
 		if !strings.Contains(got, "[blocked:") {
@@ -136,9 +134,7 @@ func TestExpand_BlocksShellChaining(t *testing.T) {
 	}
 }
 
-// TestShellRunner_TimeoutKillsChildren proves a backgrounded child that
-// holds stdout cannot defeat the timeout, and that a zero-value runner
-// does not fire instantly.
+// TestShellRunner_TimeoutKillsChildren checks the timeout beats a backgrounded child.
 func TestShellRunner_TimeoutKillsChildren(t *testing.T) {
 	t.Parallel()
 	start := time.Now()

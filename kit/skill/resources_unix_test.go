@@ -10,8 +10,7 @@ import (
 	"time"
 )
 
-// TestReadResource_FIFO: a FIFO with no writer is neither listed nor
-// allowed to block a read.
+// TestReadResource_FIFO checks a FIFO is neither listed nor blocking.
 func TestReadResource_FIFO(t *testing.T) {
 	root := t.TempDir()
 	s := bundle(t, root, "pdf")

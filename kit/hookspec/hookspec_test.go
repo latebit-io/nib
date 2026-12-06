@@ -77,8 +77,7 @@ func TestGroup_Matches(t *testing.T) {
 	}
 }
 
-// TestGroup_MatchesWithoutParse guards against a Group built by literal
-// or json.Unmarshal (no compiled regex) silently matching every tool.
+// TestGroup_MatchesWithoutParse checks an unparsed Group still honors its matcher.
 func TestGroup_MatchesWithoutParse(t *testing.T) {
 	t.Parallel()
 	var g Group
@@ -107,8 +106,7 @@ func TestParse_Unsupported(t *testing.T) {
 		t.Fatal(err)
 	}
 	un := cfg.Unsupported()
-	// http hook (SessionStart) + unknown event (WeirdEvent) are reported;
-	// the WeirdEvent's command hook is also flagged via its event.
+	// The http hook and the unknown event are reported.
 	hasHTTP := slices.ContainsFunc(un, func(u Unsupported) bool {
 		return u.Event == SessionStart && u.Reason == `"http" hook type not yet runnable`
 	})
@@ -171,7 +169,7 @@ func TestParse_RejectsEmptyCommand(t *testing.T) {
 	if _, err := Parse([]byte(`{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":[]}]}]}}`)); err == nil {
 		t.Errorf("command hook with empty array should be rejected")
 	}
-	// An empty-string command unmarshals to a single blank part; reject it too.
+	// An empty-string command, one blank part, is rejected.
 	if _, err := Parse([]byte(`{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":""}]}]}}`)); err == nil {
 		t.Errorf("command hook with empty string should be rejected")
 	}

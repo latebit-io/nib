@@ -10,9 +10,7 @@ import (
 	"testing"
 )
 
-// fakeInvalidatableAuth records whether Invalidate was called, so tests
-// can assert the 401 self-heal fired. It satisfies both Auth and
-// CredentialInvalidator.
+// fakeInvalidatableAuth records whether Invalidate was called.
 type fakeInvalidatableAuth struct{ invalidated bool }
 
 func (f *fakeInvalidatableAuth) Authenticate(context.Context, *http.Request) error { return nil }
@@ -35,8 +33,7 @@ func TestCodexAPI_AuthFailureInvalidatesAndReturnsTypedError(t *testing.T) {
 	}
 }
 
-// staticAuth satisfies Auth but NOT CredentialInvalidator — a 401 against
-// API-key auth must not panic and must still return a typed AuthError.
+// staticAuth satisfies Auth but not CredentialInvalidator.
 type staticAuth struct{}
 
 func (staticAuth) Authenticate(context.Context, *http.Request) error { return nil }
@@ -89,8 +86,7 @@ const (
 	codexToolAdded = `{"type":"response.output_item.added","output_index":1,"item":{"type":"function_call","call_id":"c1","name":"f"}}`
 	codexToolDone  = `{"type":"response.output_item.done","output_index":1,"item":{"type":"function_call","call_id":"c1","name":"f","arguments":"{}"}}`
 	codexCompleted = `{"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":10,"output_tokens":2}}}`
-	// codexSchemaError is the frame reported in issue #226: an invalid
-	// tool schema rejected inside an HTTP-200 stream.
+	// codexSchemaError is an HTTP-200 stream's invalid-tool-schema error frame.
 	codexSchemaError     = `{"type":"error","error":{"type":"invalid_request_error","code":"invalid_function_parameters","param":"tools","message":"Invalid schema for function application_settings"}}`
 	codexSchemaErrorWant = "chatgpt: stream error: invalid_function_parameters (param tools): Invalid schema for function application_settings"
 	codexStreamEndedWant = "chatgpt: stream ended before completion"
@@ -115,8 +111,7 @@ func collectStream(ch <-chan StreamEvent) []StreamEvent {
 	return evs
 }
 
-// codexStream runs frames through the public CodexAPI.Stream behind an
-// HTTP-200 event-stream response and returns every event emitted.
+// codexStream runs frames through CodexAPI.Stream and returns every event.
 func codexStream(t *testing.T, frames ...string) []StreamEvent {
 	t.Helper()
 	var sse strings.Builder
@@ -138,8 +133,7 @@ func codexStream(t *testing.T, frames ...string) []StreamEvent {
 	return collectStream(ch)
 }
 
-// terminalOf asserts evs ends with exactly one Done event and returns it,
-// with the number of text tokens streamed before it.
+// terminalOf asserts one final Done event and returns it.
 func terminalOf(t *testing.T, evs []StreamEvent) (last StreamEvent, tokens int) {
 	t.Helper()
 	if len(evs) == 0 || !evs[len(evs)-1].Done {
@@ -156,10 +150,7 @@ func terminalOf(t *testing.T, evs []StreamEvent) (last StreamEvent, tokens int) 
 	return evs[len(evs)-1], tokens
 }
 
-// TestCodexAPI_StreamSurfacesProviderErrors: failures the provider reports
-// inside an HTTP-200 stream, and streams cut before a terminal response
-// event, end in a terminal Err rather than an empty successful completion,
-// even after a text or tool-call prefix (issue #226).
+// TestCodexAPI_StreamSurfacesProviderErrors checks in-stream failures and cut streams yield Err.
 func TestCodexAPI_StreamSurfacesProviderErrors(t *testing.T) {
 	cases := []struct {
 		name       string
@@ -197,8 +188,7 @@ func TestCodexAPI_StreamSurfacesProviderErrors(t *testing.T) {
 	}
 }
 
-// TestCodexAPI_StreamValidCompletions: text, tool-call, and output-cap
-// completions keep their successful terminal events.
+// TestCodexAPI_StreamValidCompletions checks valid completions keep their successful terminal events.
 func TestCodexAPI_StreamValidCompletions(t *testing.T) {
 	t.Run("text", func(t *testing.T) {
 		last, tokens := terminalOf(t, codexStream(t, codexTextDelta, codexCompleted))

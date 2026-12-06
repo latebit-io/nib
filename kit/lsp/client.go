@@ -30,21 +30,18 @@ const (
 	maxResults = 200
 )
 
-// Position is a place in a document: a 0-based line, and a 0-based
-// column counted in runes.
+// Position is a place in a document.
 type Position struct {
 	Line, Column int
 }
 
-// Location is a Position in a file. Its column is exact for a file the
-// client has synced, and in the server's own units otherwise.
+// Location is a Position in a file.
 type Location struct {
 	Path string
 	Position
 }
 
-// Symbol is a named thing in a document or the workspace. Depth is its
-// nesting in a document's outline.
+// Symbol names a thing in a document or workspace.
 type Symbol struct {
 	Name, Kind, Container string
 	Location
@@ -61,8 +58,7 @@ type Diagnostic struct {
 // severities names the protocol's DiagnosticSeverity values.
 var severities = [...]string{"", "error", "warning", "info", "hint"}
 
-// severityName returns a DiagnosticSeverity's name; a missing one, the
-// protocol leaves to the client, is an error.
+// severityName names a DiagnosticSeverity; a missing one is "error".
 func severityName(sev int) string {
 	if sev > 0 && sev < len(severities) {
 		return severities[sev]
@@ -70,12 +66,11 @@ func severityName(sev int) string {
 	return "error"
 }
 
-// Client serves one project's files from the servers that can. Its
-// methods are safe to call at once; Close ends every server.
+// Client serves one project's files from its language servers.
 type Client struct {
 	root    string
 	servers []Server
-	ctx     context.Context // ended by Close, so a start that hangs ends too
+	ctx     context.Context // ended by Close; a hanging start ends too
 	cancel  context.CancelFunc
 
 	mu      sync.Mutex
@@ -83,11 +78,10 @@ type Client struct {
 	closed  bool
 }
 
-// maxOpen is how many files a server keeps open: each one costs it work
-// at every change, so the least recently used are closed.
+// maxOpen is how many files a server keeps open.
 const maxOpen = 20
 
-// session is one server, once ready is closed: running, or err.
+// session is one server; ready closes once start ends.
 type session struct {
 	ready  chan struct{}
 	err    error
@@ -106,14 +100,13 @@ type session struct {
 	pub      chan struct{}  // closed and replaced at each publish
 }
 
-// document is a file as the server was last told it.
+// document is the file state the server last received.
 type document struct {
 	version int
 	text    string
 }
 
-// New returns a client for the project at root, using the first of
-// servers that serves a file's extension. No server starts until used.
+// New returns a client for the project at root.
 func New(root string, servers []Server) *Client {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Client{root: root, servers: servers, ctx: ctx, cancel: cancel, running: map[string]*session{}}
@@ -125,8 +118,7 @@ func (c *Client) Serves(path string) bool {
 	return ok
 }
 
-// session returns the server for path's language, started on first use.
-// A caller whose ctx ends stops waiting; the start goes on for the others.
+// session returns path's language server, started on first use.
 func (c *Client) session(ctx context.Context, path string) (*session, error) {
 	conf, ok := serverFor(c.servers, path)
 	if !ok {
@@ -144,7 +136,7 @@ func (c *Client) session(ctx context.Context, path string) (*session, error) {
 	}
 	c.mu.Unlock()
 	if !started {
-		// One start per language, on its own deadline, whoever asked first.
+		// One start per language, independent of the caller's ctx.
 		go func() {
 			s.err = s.start(c.ctx, c.root)
 			close(s.ready)
@@ -214,13 +206,12 @@ func (s *session) start(stop context.Context, root string) (err error) {
 // maxStderr bounds the server output a start error carries.
 const maxStderr = 500
 
-// folders is the workspace a server is told about: the root alone.
+// folders is the workspace folder list: the root alone.
 func folders(root string) []map[string]string {
 	return []map[string]string{{"uri": fileURI(root), "name": filepath.Base(root)}}
 }
 
-// answer sets the replies to what servers ask a client. Without one a
-// server may wait, or stop using a feature.
+// answer registers replies to the requests servers send clients.
 func (s *session) answer(root string) {
 	nothing := func(context.Context, json.RawMessage) (any, error) { return nil, nil }
 	s.conn.OnRequest("client/registerCapability", nothing)
@@ -260,8 +251,7 @@ func initializeParams(root string) map[string]any {
 	}
 }
 
-// published keeps a file's diagnostics and wakes whoever waits for them.
-// Diagnostics for text the client has since changed are dropped.
+// published keeps a file's fresh diagnostics and wakes waiters.
 func (s *session) published(raw json.RawMessage) {
 	var p publishParams
 	if err := json.Unmarshal(raw, &p); err != nil {
@@ -285,16 +275,13 @@ func (s *session) published(raw json.RawMessage) {
 	s.pub = make(chan struct{})
 }
 
-// Sync tells path's server its text, starting the server if needed: a
-// change made known before its diagnostics are waited for lets servers
-// check several files together.
+// Sync gives path's server text, starting it if needed.
 func (c *Client) Sync(ctx context.Context, path, text string) error {
 	_, _, err := c.open(ctx, path, text)
 	return err
 }
 
-// Drop tells the server that has path open that it is gone, deleted or
-// moved. A server not running, or without the file open, has nothing to drop.
+// Drop tells path's server the file is gone.
 func (c *Client) Drop(path string) error {
 	conf, ok := serverFor(c.servers, path)
 	if !ok {
@@ -322,7 +309,7 @@ func (c *Client) Drop(path string) error {
 	return s.closeDoc(fileURI(path))
 }
 
-// open tells path's server its text and returns the version it has.
+// open syncs path's text and returns its version.
 func (c *Client) open(ctx context.Context, path, text string) (*session, int, error) {
 	s, err := c.session(ctx, path)
 	if err != nil {
@@ -334,17 +321,14 @@ func (c *Client) open(ctx context.Context, path, text string) (*session, int, er
 	return s, v, err
 }
 
-// sync, with s.mu held, opens or changes path to text, closing the least
-// recently used first so no more than maxOpen are open. State changes only
-// once a notice is queued, so a send that failed is tried again later.
+// sync opens or changes path's text; caller holds s.mu.
 func (s *session) sync(path, text string) (int, error) {
 	uri := fileURI(path)
-	// Versions only grow, past a close too: a wait for one text must not
-	// take the diagnostics of another opened since under the same number.
+	// Versions only grow, past a close too.
 	next := s.last[uri] + 1
 	switch d := s.docs[uri]; {
 	case d == nil:
-		// Room first: a file opened past the limit would stay past it.
+		// Closes the least recently used until there is room.
 		for len(s.used) >= maxOpen {
 			if err := s.closeDoc(s.used[0]); err != nil {
 				return 0, err
@@ -400,9 +384,7 @@ func line(text string, n int) string {
 	return ""
 }
 
-// request syncs path's text and queues method with the params built for
-// its server, together: no other text for path comes between them. The
-// response is waited for after.
+// request syncs text, queues method, then awaits the response.
 func (c *Client) request(ctx context.Context, path, text, method string, params func(*session) any) (*session, json.RawMessage, error) {
 	s, err := c.session(ctx, path)
 	if err != nil {
@@ -421,7 +403,7 @@ func (c *Client) request(ctx context.Context, path, text, method string, params 
 	return s, raw, err
 }
 
-// Definition returns where the symbol at p in path is defined.
+// Definition returns where path's symbol at p is defined.
 func (c *Client) Definition(ctx context.Context, path, text string, p Position) ([]Location, error) {
 	s, raw, err := c.request(ctx, path, text, "textDocument/definition", func(s *session) any { return s.at(path, text, p) })
 	if err != nil {
@@ -430,8 +412,7 @@ func (c *Client) Definition(ctx context.Context, path, text string, p Position) 
 	return s.locations(raw)
 }
 
-// References returns where the symbol at p in path is used, its
-// declaration included.
+// References returns where path's symbol at p is used.
 func (c *Client) References(ctx context.Context, path, text string, p Position) ([]Location, error) {
 	s, raw, err := c.request(ctx, path, text, "textDocument/references", func(s *session) any {
 		at := s.at(path, text, p)
@@ -443,7 +424,7 @@ func (c *Client) References(ctx context.Context, path, text string, p Position) 
 	return s.locations(raw)
 }
 
-// Hover returns what the server says about the symbol at p in path.
+// Hover returns server text about the symbol at p.
 func (c *Client) Hover(ctx context.Context, path, text string, p Position) (string, error) {
 	_, raw, err := c.request(ctx, path, text, "textDocument/hover", func(s *session) any { return s.at(path, text, p) })
 	if err != nil {
@@ -498,8 +479,7 @@ func (c *Client) Symbols(ctx context.Context, path, text string) ([]Symbol, erro
 	return out, nil
 }
 
-// WorkspaceSymbols returns symbols matching query from the server for
-// path's language, or from every running server when path is "".
+// WorkspaceSymbols returns symbols matching query from path's language server.
 func (c *Client) WorkspaceSymbols(ctx context.Context, query, path string) ([]Symbol, error) {
 	var sessions []*session
 	if path != "" {
@@ -547,9 +527,7 @@ func (c *Client) WorkspaceSymbols(ctx context.Context, query, path string) ([]Sy
 	return out[:min(len(out), maxResults)], nil
 }
 
-// Diagnostics returns path's problems once the server has looked at text,
-// waiting at most wait. settled means they are for this text; otherwise on
-// a timeout the last reported, and none if path changed or closed meanwhile.
+// Diagnostics returns path's problems for text within wait.
 func (c *Client) Diagnostics(ctx context.Context, path, text string, wait time.Duration) (_ []Diagnostic, settled bool, _ error) {
 	s, version, err := c.open(ctx, path, text)
 	if err != nil {
@@ -592,8 +570,7 @@ func (s *session) diagnostics(text string, ds []diagnostic) []Diagnostic {
 	return out
 }
 
-// locations decodes a definition or references answer: null, one
-// location, a list of them, or a list of location links.
+// locations decodes a definition or references answer.
 func (s *session) locations(raw json.RawMessage) ([]Location, error) {
 	if string(raw) == "null" || len(raw) == 0 {
 		return nil, nil
@@ -619,13 +596,12 @@ func (s *session) locations(raw json.RawMessage) ([]Location, error) {
 	return out, nil
 }
 
-// location converts a server's location, its column exact when the
-// client has the file's text.
+// location converts a server's location to a Location.
 func (s *session) location(l location) Location {
 	s.mu.Lock()
 	text, synced := "", false
 	if d := s.docs[l.URI]; d != nil {
-		text, synced = d.text, true // copied under the lock: a sync may replace it
+		text, synced = d.text, true // copied under the lock
 	}
 	s.mu.Unlock()
 	col := l.Range.Start.Character

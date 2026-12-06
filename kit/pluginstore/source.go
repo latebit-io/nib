@@ -6,36 +6,25 @@ import (
 	"strings"
 )
 
-// SourceType enumerates the ways a plugin (or marketplace) can be
-// located. It mirrors the source kinds Claude Code marketplaces use so
-// an imported marketplace.json maps onto nib's model without loss.
+// SourceType is how a plugin or marketplace is located.
 type SourceType string
 
 const (
-	// SourceLocal is a path on the local filesystem. Copied verbatim;
-	// the resolved pin is empty (local sources are not version-tracked).
+	// SourceLocal is a path on the local filesystem.
 	SourceLocal SourceType = "local"
-	// SourceGit is a clone-able git repository (any transport git
-	// understands). Ref selects a branch/tag/commit; the resolved pin is
-	// the checked-out commit SHA.
+	// SourceGit is a clone-able git repository.
 	SourceGit SourceType = "git"
-	// SourceGitHub is shorthand for a github.com repository named
-	// "owner/repo". Expanded to an HTTPS git URL at fetch time.
+	// SourceGitHub is a github.com repository named "owner/repo".
 	SourceGitHub SourceType = "github"
-	// SourceNPM is an npm package. Not implemented in M0 — recorded so a
-	// marketplace listing one round-trips, and resolved in M5.
+	// SourceNPM is an npm package.
 	SourceNPM SourceType = "npm"
-	// SourceBundled is a plugin the host program carries in itself. No
-	// field locates it: the host's [Fetcher] supplies it.
+	// SourceBundled is a plugin the host program carries.
 	SourceBundled SourceType = "bundled"
-	// SourceClaudeCode is a plugin Claude Code has installed on this
-	// machine, copied from its store. The pin is the version it has there.
+	// SourceClaudeCode is a plugin copied from Claude Code's store.
 	SourceClaudeCode SourceType = "claude-code"
 )
 
-// Source locates a plugin or marketplace. Only the fields relevant to
-// Type are populated; the rest stay zero. It is a value type and JSON
-// round-trips for the registry ledger.
+// Source locates a plugin or marketplace.
 type Source struct {
 	// Type selects which of the remaining fields are meaningful.
 	Type SourceType `json:"type"`
@@ -45,11 +34,9 @@ type Source struct {
 	Repo string `json:"repo,omitempty"`
 	// URL is the clone URL for [SourceGit].
 	URL string `json:"url,omitempty"`
-	// Subdir restricts the plugin to a subdirectory within a git
-	// repository (CC's git-subdir source). Empty means the repo root.
+	// Subdir restricts the plugin to a git repository's subdirectory.
 	Subdir string `json:"subdir,omitempty"`
-	// Ref is the branch, tag, or commit to check out for git sources.
-	// Empty means the remote's default branch.
+	// Ref is the branch, tag or commit checked out.
 	Ref string `json:"ref,omitempty"`
 	// Package is the npm package name for [SourceNPM].
 	Package string `json:"package,omitempty"`
@@ -62,8 +49,7 @@ type Source struct {
 // LocalSource returns a [SourceLocal] for path.
 func LocalSource(path string) Source { return Source{Type: SourceLocal, Path: path} }
 
-// GitSource returns a [SourceGit] for url at the given ref (ref may be
-// empty for the default branch).
+// GitSource returns a [SourceGit] for url at ref.
 func GitSource(url, ref string) Source { return Source{Type: SourceGit, URL: url, Ref: ref} }
 
 // GitHubSource returns a [SourceGitHub] for "owner/repo" at ref.
@@ -71,9 +57,7 @@ func GitHubSource(repo, ref string) Source {
 	return Source{Type: SourceGitHub, Repo: repo, Ref: ref}
 }
 
-// Validate reports whether the Source is internally consistent — the
-// fields its Type requires are present. It does not touch the network or
-// filesystem.
+// Validate checks that the fields Type requires are present.
 func (s Source) Validate() error {
 	switch s.Type {
 	case SourceLocal:
@@ -88,9 +72,7 @@ func (s Source) Validate() error {
 		if s.Repo == "" {
 			return fmt.Errorf("pluginstore: github source missing repo")
 		}
-		// Require exactly two non-empty segments: "owner/repo". A bare
-		// Contains("/") would accept "/repo", "owner/", and
-		// "owner/repo/extra", which only fail later at clone time.
+		// Repo must be exactly two non-empty segments, "owner/repo".
 		parts := strings.Split(s.Repo, "/")
 		if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
 			return fmt.Errorf("pluginstore: github source repo %q must be owner/repo", s.Repo)
@@ -109,8 +91,7 @@ func (s Source) Validate() error {
 	default:
 		return fmt.Errorf("pluginstore: unknown source type %q", s.Type)
 	}
-	// A leading dash would be parsed as a git option even behind "--"
-	// for some subcommands; reject up front rather than trust argv order.
+	// A URL with a leading dash is rejected.
 	if strings.HasPrefix(s.URL, "-") {
 		return fmt.Errorf("pluginstore: source url %q must not start with '-'", s.URL)
 	}
@@ -120,8 +101,7 @@ func (s Source) Validate() error {
 	return nil
 }
 
-// gitURL returns the clone URL for git-flavoured sources, expanding the
-// github "owner/repo" shorthand. Returns an error for non-git types.
+// gitURL returns the clone URL; a non-git type errors.
 func (s Source) gitURL() (string, error) {
 	switch s.Type {
 	case SourceGit:
@@ -133,8 +113,7 @@ func (s Source) gitURL() (string, error) {
 	}
 }
 
-// String renders a short human-readable description for logs and the
-// `/plugin` listing.
+// String returns a short description for logs and `/plugin`.
 func (s Source) String() string {
 	switch s.Type {
 	case SourceLocal:
@@ -162,9 +141,7 @@ func gitRefString(base, ref string) string {
 	return base + "@" + ref
 }
 
-// ParseSource reads a plugin source from one command-line word: an
-// existing path (~ and $VARS expanded), a git URL ("://", "git@"), a
-// path starting with . or /, or a GitHub "owner/repo".
+// ParseSource reads a plugin source from one command-line word.
 func ParseSource(s string) (Source, error) {
 	if s == "~" || strings.HasPrefix(s, "~/") {
 		home, err := os.UserHomeDir()
@@ -174,7 +151,7 @@ func ParseSource(s string) (Source, error) {
 		s = home + strings.TrimPrefix(s, "~")
 	}
 	s = os.ExpandEnv(s)
-	// An existing path wins: a relative dir can look like owner/repo.
+	// An existing path wins over the other forms.
 	if _, err := os.Stat(s); err == nil {
 		return LocalSource(s), nil
 	}

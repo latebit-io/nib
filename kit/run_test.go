@@ -12,9 +12,7 @@ import (
 	"github.com/latebit-io/nib/kit/event"
 )
 
-// TestAgentDone_SuccessFollowsReason: Success is derived from the reason
-// the loop ended, so the two cannot disagree. The turn cap and a completed
-// run are covered by TestMaxTurns_… and TestRun_….
+// TestAgentDone_SuccessFollowsReason checks Success follows the loop's end reason.
 func TestAgentDone_SuccessFollowsReason(t *testing.T) {
 	t.Parallel()
 
@@ -23,7 +21,7 @@ func TestAgentDone_SuccessFollowsReason(t *testing.T) {
 		name     string
 		provider llm.Provider
 		hooks    kit.Hooks
-		// atWait ends a run that parked; nil means it must end on its own.
+		// atWait ends a parked run; nil: it ends unaided.
 		atWait      func(a *kit.Agent, cancelCaller context.CancelFunc)
 		want        event.EndReason
 		wantSuccess bool
@@ -47,7 +45,7 @@ func TestAgentDone_SuccessFollowsReason(t *testing.T) {
 			wantErr:  kit.ErrAborted,
 		},
 		{
-			// No kit.Cancel involved: the foundation still knows it was aborted.
+			// Aborted by the caller's ctx, with no kit.Cancel.
 			name:     "caller ctx cancelled while waiting",
 			provider: llmtest.NewScripted(llmtest.Text("hi")),
 			atWait:   func(_ *kit.Agent, cancelCaller context.CancelFunc) { cancelCaller() },
@@ -61,7 +59,7 @@ func TestAgentDone_SuccessFollowsReason(t *testing.T) {
 			wantErr:  boom,
 		},
 		{
-			// No AgentError is published here, yet the run did not succeed.
+			// No AgentError is published; the run still fails.
 			name:     "truncated, hook declines retry",
 			provider: llmtest.NewScripted([]llm.StreamEvent{{Done: true, Truncated: true}}),
 			hooks: kit.Hooks{OnTruncated: func(context.Context, kit.TruncationInput) (kit.TruncationResult, error) {
@@ -107,7 +105,7 @@ func TestAgentDone_SuccessFollowsReason(t *testing.T) {
 			if !errors.Is(done.Err, tc.wantErr) {
 				t.Errorf("AgentDone.Err = %v; want %v", done.Err, tc.wantErr)
 			}
-			// Only a run stopped by Cancel names it as the cause.
+			// Only a run stopped by Cancel has Err ErrAborted.
 			if errors.Is(done.Err, kit.ErrAborted) != (tc.wantErr == kit.ErrAborted) {
 				t.Errorf("AgentDone.Err = %v; matches ErrAborted on the wrong row", done.Err)
 			}
@@ -115,8 +113,7 @@ func TestAgentDone_SuccessFollowsReason(t *testing.T) {
 	}
 }
 
-// TestRun_ReturnsResultAndPublishesDone: Run hands back the run's result
-// and subscribers see the same outcome on AgentDone.
+// TestRun_ReturnsResultAndPublishesDone checks Run's result matches the published AgentDone.
 func TestRun_ReturnsResultAndPublishesDone(t *testing.T) {
 	t.Parallel()
 
@@ -150,8 +147,7 @@ func TestRun_ReturnsResultAndPublishesDone(t *testing.T) {
 	}
 }
 
-// lateProvider records a turn requested after the test marked the agent
-// closed.
+// lateProvider records a turn requested after closed is set.
 type lateProvider struct{ closed, late atomic.Bool }
 
 func (p *lateProvider) Stream(context.Context, []llm.Message, []llm.ToolDef) (<-chan llm.StreamEvent, error) {
@@ -164,8 +160,7 @@ func (p *lateProvider) Stream(context.Context, []llm.Message, []llm.ToolDef) (<-
 	return ch, nil
 }
 
-// TestClose_NoRunStartsBehindIt races Run against Close. Whichever wins,
-// no turn may be requested once Close has returned.
+// TestClose_NoRunStartsBehindIt checks no turn starts after Close returns.
 func TestClose_NoRunStartsBehindIt(t *testing.T) {
 	t.Parallel()
 
@@ -178,7 +173,7 @@ func TestClose_NoRunStartsBehindIt(t *testing.T) {
 		ran := make(chan struct{})
 		go func() {
 			defer close(ran)
-			// Either outcome is fine: a finished run or ErrClosed.
+			// result dropped: a finished run or ErrClosed
 			_, _ = a.Run(context.Background(), []llm.Message{{Role: "user", Content: "go"}})
 		}()
 		a.Close()

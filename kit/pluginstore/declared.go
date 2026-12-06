@@ -11,12 +11,9 @@ import (
 	"strings"
 )
 
-// A manifest may declare a component beside or in place of its default
-// location, as Claude Code reads it: hooks and mcpServers are loaded with
-// the default file, skills are added, commands and agents replace.
+// Declared hooks, mcpServers, skills join defaults; commands, agents replace.
 
-// declaredItems splits what a manifest declares for a component into
-// its items: the one thing, or each of a list.
+// declaredItems splits declared into one item or a list's.
 func declaredItems(declared json.RawMessage) []json.RawMessage {
 	if len(declared) == 0 {
 		return nil
@@ -28,8 +25,7 @@ func declaredItems(declared json.RawMessage) []json.RawMessage {
 	return []json.RawMessage{declared}
 }
 
-// pluginPath resolves a path a manifest names to something that exists
-// inside the plugin. Anything else is reported under kind, and "" returned.
+// pluginPath resolves rel inside the plugin, or reports it.
 func pluginPath(src, kind, rel string, report *ConvertReport) string {
 	clean := filepath.Clean(filepath.FromSlash(rel))
 	full := filepath.Join(src, clean)
@@ -44,9 +40,7 @@ func pluginPath(src, kind, rel string, report *ConvertReport) string {
 	return full
 }
 
-// componentPaths returns where a component's files are read from: the
-// directory named for its kind, and the paths the manifest declares,
-// which stand beside that default (adds) or in its stead.
+// componentPaths returns the default directory, declared paths, or both.
 func componentPaths(src, kind string, declared json.RawMessage, adds bool, report *ConvertReport) []string {
 	items := declaredItems(declared)
 	var paths []string
@@ -66,17 +60,13 @@ func componentPaths(src, kind string, declared json.RawMessage, adds bool, repor
 	return paths
 }
 
-// markdownFile is one .md file of a component. within is where it sits
-// under the directory it was found in, as a name prefix: "db-" for
-// db/migrate.md, as Claude Code makes a subdirectory part of the name.
+// markdownFile is a component's .md file and name prefix.
 type markdownFile struct {
 	path   string
 	within string
 }
 
-// markdownFiles returns the .md files of paths: a file itself, and every
-// one under a directory. A path that is not there is passed over: the
-// default place is optional, and a declared one was checked.
+// markdownFiles returns .md files under paths, skipping missing paths.
 func markdownFiles(paths []string) ([]markdownFile, error) {
 	var files []markdownFile
 	for _, root := range paths {
@@ -84,7 +74,7 @@ func markdownFiles(paths []string) ([]markdownFile, error) {
 			if err != nil || d.IsDir() || !strings.HasSuffix(path, ".md") {
 				return err
 			}
-			// A file named by itself has no directory to be within.
+			// A file named by itself gets no within prefix.
 			rel := "."
 			if path != root {
 				if rel, err = filepath.Rel(root, filepath.Dir(path)); err != nil {
@@ -105,8 +95,7 @@ func markdownFiles(paths []string) ([]markdownFile, error) {
 	return files, nil
 }
 
-// skillDirs returns the skill directories of paths: a path that holds a
-// SKILL.md is one itself, any other is a directory of them.
+// skillDirs returns each path holding SKILL.md, or its subdirectories.
 func skillDirs(paths []string) ([]string, error) {
 	var dirs []string
 	for _, path := range paths {
@@ -130,17 +119,14 @@ func skillDirs(paths []string) ([]string, error) {
 	return dirs, nil
 }
 
-// configSource is one JSON config of a component: a file's bytes, or an
-// object written into the manifest (inline).
+// configSource is a component's JSON, from file or manifest.
 type configSource struct {
 	name   string
 	data   []byte
 	inline bool
 }
 
-// configSources returns the configs loaded together for a component:
-// def, its default file, when it is there, then each object or file the
-// manifest declares. What cannot be used is reported under kind.
+// configSources returns def when present, then each declared config.
 func configSources(src, kind, def string, declared json.RawMessage, report *ConvertReport) ([]configSource, error) {
 	var out []configSource
 	var read []string

@@ -17,7 +17,7 @@ func newModelServer(t *testing.T, status int, body, wantAuth string) *AgentAPI {
 			t.Errorf("Authorization = %q, want %q", got, wantAuth)
 		}
 		w.WriteHeader(status)
-		_, _ = w.Write([]byte(body)) // test server, error irrelevant
+		_, _ = w.Write([]byte(body)) // write result dropped
 	}))
 	t.Cleanup(srv.Close)
 	var auth Auth

@@ -27,9 +27,7 @@ func (f *flakyProvider) Stream(context.Context, []Message, []ToolDef) (<-chan St
 	return ch, nil
 }
 
-// TestWithRetry covers which errors are retried, how long each wait is and
-// what OnRetry is told. The inner provider fails twice, then succeeds.
-// Waits run on a fake clock.
+// TestWithRetry checks retried errors, wait lengths and OnRetry's arguments.
 func TestWithRetry(t *testing.T) {
 	type retry struct {
 		attempt int
@@ -157,7 +155,7 @@ func TestWithRetry(t *testing.T) {
 	}
 }
 
-// TestWithRetry_CancelDuringWait: a cancelled ctx ends the wait at once.
+// TestWithRetry_CancelDuringWait checks a cancelled ctx ends the wait.
 func TestWithRetry_CancelDuringWait(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		inner := &flakyProvider{failUntil: 99, errFail: &StatusError{StatusCode: 503}}
@@ -173,8 +171,7 @@ func TestWithRetry_CancelDuringWait(t *testing.T) {
 	})
 }
 
-// TestWithRetry_CancelWithoutWait: with no delay to interrupt, a ctx
-// cancelled between attempts still stops the retries.
+// TestWithRetry_CancelWithoutWait checks cancelling between zero-delay attempts stops retries.
 func TestWithRetry_CancelWithoutWait(t *testing.T) {
 	inner := &flakyProvider{failUntil: 99, errFail: context.Canceled}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -214,8 +211,7 @@ type escalatingProvider struct {
 func (e *escalatingProvider) MaxTokens() int     { return e.cap }
 func (e *escalatingProvider) SetMaxTokens(v int) { e.cap = v }
 
-// TestWithRetry_ForwardsOutputCapEscalator: the wrapper must not hide the
-// inner provider's output cap, nor claim one the inner provider lacks.
+// TestWithRetry_ForwardsOutputCapEscalator checks the wrapper mirrors inner's output-cap capability.
 func TestWithRetry_ForwardsOutputCapEscalator(t *testing.T) {
 	policy := RetryPolicy{MaxAttempts: 1}
 

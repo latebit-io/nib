@@ -8,30 +8,21 @@ import (
 	"time"
 )
 
-// RetryPolicy configures [WithRetry]. Only MaxAttempts is required: the
-// zero value of every other field is a usable default. To test a policy's
-// waits, run the test in testing/synctest: they then cost no real time.
+// RetryPolicy configures [WithRetry].
 type RetryPolicy struct {
-	// MaxAttempts is the maximum number of Stream calls including the
-	// first. Must be >= 1; a value of 1 means "no retries."
+	// MaxAttempts caps the Stream calls, the first included.
 	MaxAttempts int
 
-	// BaseDelay is the wait before the first retry; each further retry
-	// doubles it, up to MaxDelay. Zero or negative retries immediately.
+	// BaseDelay is the wait before the first retry.
 	BaseDelay time.Duration
 
-	// MaxDelay caps a single wait; zero means uncapped. When a provider
-	// asks for longer through Retry-After, the error is returned instead:
-	// retrying sooner would only be refused again.
+	// MaxDelay caps a single wait; zero means uncapped.
 	MaxDelay time.Duration
 
-	// IsRetryable decides whether an error is worth another attempt. Nil
-	// means [IsTemporary]: timeouts, rate limits and provider-side failures.
+	// IsRetryable decides whether an error is worth another attempt.
 	IsRetryable func(error) bool
 
-	// OnRetry, when set, is called before each wait with the Stream call's
-	// ctx, the attempt that failed (1-based), the wait ahead and the error.
-	// It lets a host say "rate limited, retrying in 4s" into the right run.
+	// OnRetry, when set, is called before each wait.
 	OnRetry func(ctx context.Context, attempt int, wait time.Duration, err error)
 }
 
@@ -43,9 +34,7 @@ func (p RetryPolicy) Validate() error {
 	return nil
 }
 
-// IsTemporary reports whether err is a provider answer that may succeed
-// if the request is sent again: a temporary [StatusError] or [StreamError].
-// A transport failure is not one: the caller's own deadline looks the same.
+// IsTemporary reports whether err may succeed if sent again.
 func IsTemporary(err error) bool {
 	if status, ok := errors.AsType[*StatusError](err); ok {
 		return status.Temporary()
@@ -54,10 +43,7 @@ func IsTemporary(err error) bool {
 	return ok && reported.Temporary()
 }
 
-// WithRetry retries, under policy, a failure before any event is forwarded:
-// an error from Stream, or one its first event carries. So Stream returns at
-// that event, the last one for a turn of tool calls alone. Streamed thinking
-// is an event too: a failure after it is not retried. Panics on an invalid policy.
+// WithRetry retries, under policy, a failure before any event.
 func WithRetry(inner Provider, policy RetryPolicy) Provider {
 	if err := policy.Validate(); err != nil {
 		panic(err)
@@ -70,30 +56,26 @@ func WithRetry(inner Provider, policy RetryPolicy) Provider {
 		policy.MaxDelay = math.MaxInt64
 	}
 	rp := &retryProvider{inner: inner, policy: policy}
-	// Claim the output-cap capability only when the wrapped provider has it.
+	// Expose OutputCapEscalator only when inner implements it.
 	if esc, ok := inner.(OutputCapEscalator); ok {
 		return &escalatingRetryProvider{retryProvider: rp, OutputCapEscalator: esc}
 	}
 	return rp
 }
 
-// retryProvider re-calls its inner provider's Stream per the policy. It
-// holds no mutable state, so concurrent Stream calls are safe.
+// retryProvider retries inner's Stream per the policy; concurrency-safe.
 type retryProvider struct {
 	inner  Provider
 	policy RetryPolicy
 }
 
-// escalatingRetryProvider is a retryProvider over an inner provider that
-// also implements [OutputCapEscalator].
+// escalatingRetryProvider is a retryProvider whose inner provider implements [OutputCapEscalator].
 type escalatingRetryProvider struct {
 	*retryProvider
 	OutputCapEscalator
 }
 
-// Stream opens a stream, retrying per the policy, and returns once its
-// first event is in. It waits the longer of the backoff and the provider's
-// Retry-After, and returns ctx.Err() when ctx ends before the next attempt.
+// Stream retries per policy, returning at the first event.
 func (r *retryProvider) Stream(ctx context.Context, messages []Message, tools []ToolDef) (<-chan StreamEvent, error) {
 	limit := r.policy.MaxDelay
 	delay := r.policy.BaseDelay
@@ -107,8 +89,7 @@ func (r *retryProvider) Stream(ctx context.Context, messages []Message, tools []
 			wait = max(wait, status.RetryAfter)
 		}
 		if attempt == r.policy.MaxAttempts || !r.policy.IsRetryable(err) || wait > limit {
-			// A stream that failed at its first event is handed on as it
-			// came: its consumer reads the error where the provider put it.
+			// A stream failing at its first event is returned.
 			if stream != nil {
 				return stream, nil
 			}
@@ -123,18 +104,16 @@ func (r *retryProvider) Stream(ctx context.Context, messages []Message, tools []
 			case <-ctx.Done():
 			}
 		}
-		// Checked after every wait, a zero one included: OnRetry may cancel.
+		// ctx is checked after every wait, zero included.
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		// Doubling stops at the cap, which also keeps it from overflowing.
+		// Doubling stops at the cap.
 		delay = min(delay, limit/2) * 2
 	}
 }
 
-// attempt opens one stream and reads its first event. err is why the
-// attempt failed: what Stream returned, or what that first event carries,
-// in which case the returned stream still yields the event.
+// attempt opens one stream and reads its first event.
 func (r *retryProvider) attempt(ctx context.Context, messages []Message, tools []ToolDef) (<-chan StreamEvent, error) {
 	ch, err := r.inner.Stream(ctx, messages, tools)
 	if err != nil {
@@ -147,14 +126,12 @@ func (r *retryProvider) attempt(ctx context.Context, messages []Message, tools [
 		}
 		return prepend(ctx, first, ch), first.Err
 	case <-ctx.Done():
-		// The provider closes ch on its own; the consumer sees that.
+		// The provider closes ch on its own.
 		return ch, nil
 	}
 }
 
-// prepend returns a stream of first followed by rest. It may be dropped
-// unread, as a failed attempt is: the copying ends when rest closes or
-// ctx does.
+// prepend returns a stream of first followed by rest.
 func prepend(ctx context.Context, first StreamEvent, rest <-chan StreamEvent) <-chan StreamEvent {
 	out := make(chan StreamEvent, 1)
 	out <- first

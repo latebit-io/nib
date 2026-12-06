@@ -14,7 +14,7 @@ func usage(prompt, completion int) *llm.Usage {
 	return &llm.Usage{PromptTokens: prompt, CompletionTokens: completion}
 }
 
-// drain reads a stream to its end and returns the text.
+// drain reads the whole stream and returns its text.
 func drain(t *testing.T, ch <-chan llm.StreamEvent) string {
 	t.Helper()
 	text := ""
@@ -24,9 +24,7 @@ func drain(t *testing.T, ch <-chan llm.StreamEvent) string {
 	return text
 }
 
-// TestProvider_CountsAndStopsAtTheBudget: usage is counted by the time
-// the stream ends, and the request after the budget is used is refused
-// without reaching the provider.
+// TestProvider_CountsAndStopsAtTheBudget checks usage counting and refusal past the budget.
 func TestProvider_CountsAndStopsAtTheBudget(t *testing.T) {
 	inner := llmtest.NewScripted(llmtest.TextUsage(usage(40, 20), "one"), llmtest.TextUsage(usage(30, 20), "two"), llmtest.Text("never"))
 	m := New(100)
@@ -58,8 +56,7 @@ type capped struct {
 func (c *capped) MaxTokens() int     { return c.max }
 func (c *capped) SetMaxTokens(n int) { c.max = n }
 
-// TestProvider_SetSwapsTheModel: the next request goes to the new
-// provider, whose output limit the meter passes through.
+// TestProvider_SetSwapsTheModel checks the next request uses the new provider.
 func TestProvider_SetSwapsTheModel(t *testing.T) {
 	m := New(0)
 	if _, err := m.Stream(context.Background(), nil, nil); err == nil {
@@ -87,7 +84,7 @@ func TestProvider_SetSwapsTheModel(t *testing.T) {
 	}
 }
 
-// held streams a token, then waits for release before its final event.
+// held streams a token, then awaits release before finishing.
 type held struct {
 	release chan struct{}
 	usage   *llm.Usage
@@ -99,15 +96,13 @@ func (h held) Stream(ctx context.Context, _ []llm.Message, _ []llm.ToolDef) (<-c
 		defer close(ch)
 		ch <- llm.StreamEvent{Token: "partial"}
 		<-h.release
-		// Sent after the consumer has gone, as a provider winding down does.
+		// Sends the final event after the consumer has gone.
 		ch <- llm.StreamEvent{Done: true, Usage: h.usage}
 	}()
 	return ch, nil
 }
 
-// TestProvider_CountsAStoppedRequest: usage a provider reports after
-// the consumer stopped reading still counts, so stopping requests
-// cannot get around the budget.
+// TestProvider_CountsAStoppedRequest checks usage reported after reading stopped still counts.
 func TestProvider_CountsAStoppedRequest(t *testing.T) {
 	inner := held{release: make(chan struct{}), usage: usage(40, 20)}
 	m := New(50)
@@ -119,7 +114,7 @@ func TestProvider_CountsAStoppedRequest(t *testing.T) {
 	}
 	cancel() // the consumer stops before reading anything
 	close(inner.release)
-	// Not reading ch leaves the meter only the cancelled path to take.
+	// ch stays unread: the meter takes the cancelled path.
 	deadline := time.Now().Add(5 * time.Second)
 	for m.Usage().Total() != 60 {
 		if time.Now().After(deadline) {

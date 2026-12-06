@@ -20,7 +20,7 @@ import (
 	"github.com/latebit-io/nib/kit/permission"
 )
 
-// wire is any JSON-RPC message, as the test's editor reads it.
+// wire is any JSON-RPC message the test's editor reads.
 type wire struct {
 	ID     json.RawMessage `json:"id,omitempty"`
 	Method string          `json:"method,omitempty"`
@@ -32,8 +32,7 @@ type wire struct {
 	} `json:"error,omitempty"`
 }
 
-// acpEditor is a small editor on the other end of `nib acp`: it keeps
-// the updates, writes files into a map, and allows what it is asked.
+// acpEditor is a test editor recording updates and files.
 type acpEditor struct {
 	t  *testing.T
 	to io.Writer
@@ -133,7 +132,7 @@ func (e *acpEditor) call(method string, params any) wire {
 	}
 }
 
-// prompt sends text to the session and returns the stop reason.
+// prompt sends text and returns the stop reason.
 func (e *acpEditor) prompt(session, text string) string {
 	e.t.Helper()
 	m := e.call("session/prompt", map[string]any{"sessionId": session, "prompt": []map[string]string{{"type": "text", "text": text}}})
@@ -154,9 +153,7 @@ func (e *acpEditor) seen() string {
 	return strings.Join(e.updates, "\n")
 }
 
-// TestACP_Session: an edit reads and writes the editor's buffer; a
-// question shows every place it changes; the mode follows /approve and
-// the editor's choice alike; nib's own commands answer in the conversation.
+// TestACP_Session checks edits, questions, modes and commands over ACP.
 func TestACP_Session(t *testing.T) {
 	isolate(t)
 	root := t.TempDir()
@@ -252,9 +249,7 @@ func TestACP_Session(t *testing.T) {
 	}
 }
 
-// TestACP_Setup: `nib acp` refuses stray arguments; a project with no
-// credentials asks the editor for a sign-in, which is offered for each
-// profile that takes one; the editor's servers become the person's own.
+// TestACP_Setup checks arguments, the sign-in request and editor servers.
 func TestACP_Setup(t *testing.T) {
 	isolate(t)
 	for _, env := range []string{"LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"} {
@@ -266,8 +261,7 @@ func TestACP_Setup(t *testing.T) {
 	if _, err := openACP(t.Context(), acp.OpenRequest{Dir: t.TempDir()}, choices{}); !errors.Is(err, acp.ErrAuthRequired) || !strings.Contains(err.Error(), "no LLM credentials") {
 		t.Errorf("a session without credentials: %v; want a sign-in asked for", err)
 	}
-	// A project's own sign-in profile: the answer names the project,
-	// since the editor's sign-in was offered for another directory.
+	// A project-owned sign-in profile: the answer names the project.
 	project := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(project, ".project"), 0o755); err != nil {
 		t.Fatal(err)

@@ -26,8 +26,7 @@ func TestParseAuthError_TokenRevoked(t *testing.T) {
 }
 
 func TestParseAuthError_MalformedBodyDegradesGracefully(t *testing.T) {
-	// A non-JSON body must not panic or error — Code/Message stay empty
-	// and the status code remains the only detail.
+	// A non-JSON body leaves Code/Message empty.
 	e := parseAuthError("chatgpt", 401, []byte("Service Unavailable"))
 	if e.Code != "" || e.Message != "" {
 		t.Errorf("expected empty Code/Message for non-JSON body, got code=%q message=%q", e.Code, e.Message)
@@ -72,9 +71,7 @@ func TestAuthError_ErrorIsActionable(t *testing.T) {
 }
 
 func TestAuthError_ErrorsAsThroughWrapping(t *testing.T) {
-	// The provider/proxy layers wrap Stream errors (e.g.
-	// "provider.Stream: %w"), so callers must still recover the typed
-	// error via errors.As to drive token invalidation / actionable UI.
+	// errors.As recovers the typed error through wrapping.
 	chain := fmt.Errorf("provider.Stream: %w", &AuthError{Provider: "chatgpt", StatusCode: 401, Code: "token_revoked"})
 	var ae *AuthError
 	if !errors.As(chain, &ae) {

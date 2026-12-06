@@ -1,6 +1,4 @@
-// Package command is the slash-command framework: a [HandlerCommand] is Go
-// code with the [Session]; a [PromptCommand] is a text template and the only
-// kind a markdown loader can build, so the trust boundary is the type.
+// Package command registers and dispatches slash commands.
 package command
 
 import (
@@ -9,48 +7,29 @@ import (
 	"github.com/latebit-io/nib/kit/toolperm"
 )
 
-// Definition is the descriptive surface every command shares. It
-// drives /help rendering, registration-time conflict resolution,
-// and diagnostics.
+// Definition describes a command for /help, registration and diagnostics.
 type Definition struct {
-	// Name is the canonical lowercase command name without the
-	// leading slash. It must match [a-z0-9_-]+.
+	// Name is the canonical lowercase name, without the slash.
 	Name string
 
-	// Aliases are optional alternate names. Each must satisfy the
-	// same character class as Name. The registry resolves aliases
-	// to the canonical Name on lookup.
+	// Aliases are alternate names the registry resolves to Name.
 	Aliases []string
 
-	// OptionalAliases are names the command also answers to while no
-	// other command or alias has them: one that is taken, or claimed
-	// later, is left out without an error.
+	// OptionalAliases are names the command answers to while unclaimed.
 	OptionalAliases []string
 
 	// Description is the one-line text shown by /help.
 	Description string
 
-	// Source describes where this command came from — built-in,
-	// project-local, user-global, or MCP-provided. Drives
-	// shadowing precedence at registration time and is surfaced
-	// in /help.
+	// Source says where the command came from.
 	Source Source
 
-	// AllowedTools / DisallowedTools are the command's tool-permission
-	// grants (the `allowed-tools` / `disallowed-tools` frontmatter).
-	// Carried so an imported plugin command's grants survive; enforcement
-	// of a per-command permission scope is a later milestone. Build a
-	// matcher via [Definition.Permissions].
+	// AllowedTools and DisallowedTools are the command's tool-permission grants.
 	AllowedTools    []string
 	DisallowedTools []string
 }
 
-// Permissions compiles the command's allowed/disallowed tool grants into
-// a [toolperm.Matcher]. It fails CLOSED: if either grant field is
-// malformed the matcher permits nothing ([toolperm.DenyAll]), so a
-// dropped disallowed-tools rule can never leave a broad allowed-tools
-// rule active. A command with no allowed-tools yields a matcher that
-// permits nothing.
+// Permissions compiles the tool grants into a [toolperm.Matcher].
 func (d Definition) Permissions() *toolperm.Matcher {
 	allow, aerr := toolperm.ParseField(d.AllowedTools)
 	deny, derr := toolperm.ParseField(d.DisallowedTools)
@@ -60,52 +39,36 @@ func (d Definition) Permissions() *toolperm.Matcher {
 	return toolperm.New(allow, deny)
 }
 
-// Source identifies where a command originated. The kind drives
-// shadowing precedence (builtin, then project > global > plugin > MCP);
-// the path points at the origin for diagnostics.
+// Source identifies where a command originated.
 type Source struct {
 	// Kind classifies the origin for shadowing precedence.
 	Kind SourceKind
 
-	// Path is a human-readable pointer to the origin — package path
-	// for builtins, file path for markdown, server name for MCP.
-	// Free-form; intended for diagnostics, not for programmatic
-	// dispatch.
+	// Path names the origin: a package, file or server.
 	Path string
 }
 
-// SourceKind classifies a command's origin. Higher-precedence kinds
-// shadow lower-precedence kinds at registration time without error;
-// collisions within the same kind error.
+// SourceKind classifies a command's origin.
 type SourceKind int
 
 const (
-	// SourceBuiltin is for commands compiled into a binary. Nothing
-	// shadows one: a file or server taking its name is [ErrReserved].
+	// SourceBuiltin is for commands compiled into a binary.
 	SourceBuiltin SourceKind = iota
 
-	// SourceMCP is for commands exposed by an MCP server. Lowest
-	// precedence: the person authored the markdown kinds directly.
+	// SourceMCP is for commands exposed by an MCP server.
 	SourceMCP
 
-	// SourceGlobal is for commands authored as markdown under the
-	// user's global config directory (e.g. ~/.config/nib/commands/).
+	// SourceGlobal marks markdown commands from the user's config directory.
 	SourceGlobal
 
-	// SourceProject is for commands authored as markdown under the
-	// project root (.project/commands/). It shadows every kind but
-	// builtin.
+	// SourceProject marks markdown commands from the project root.
 	SourceProject
 
-	// SourcePlugin is for commands imported from a managed plugin's
-	// converted tree: above MCP, below the person's own markdown. Its
-	// rank is set in precedenceOrder, not by its iota position.
+	// SourcePlugin marks commands imported from a managed plugin.
 	SourcePlugin
 )
 
-// String returns the short lowercase label for the kind ("builtin",
-// "mcp", "global", "project", "plugin"); unknown values render as
-// "unknown". Shared by /help tags and plugin introspection.
+// String returns the kind's short lowercase label.
 func (k SourceKind) String() string {
 	switch k {
 	case SourceBuiltin:
@@ -123,48 +86,29 @@ func (k SourceKind) String() string {
 	}
 }
 
-// Command is the marker every registered command implements.
-// Concrete commands implement [HandlerCommand] (Go code) or
-// [PromptCommand] (text template). The dispatcher type-switches on
-// the concrete type — there is no discriminator field on Definition.
+// Command is the interface every registered command implements.
 type Command interface {
-	// Definition returns the command's descriptive surface. It must
-	// return a stable value across calls.
+	// Definition returns the command's name, aliases, description and source.
 	Definition() Definition
 }
 
-// HandlerCommand is a command implemented in Go. Handle gets a [Session]
-// for kit-level effects and the raw argument string; a handler that
-// needs more takes that dependency when it is constructed.
+// HandlerCommand is a command implemented in Go.
 type HandlerCommand interface {
 	Command
 
-	// Handle runs the command. Errors are wrapped in [CommandError]
-	// by the dispatcher and surfaced to the frontend; the handler
-	// itself need not wrap.
+	// Handle runs the command with the raw argument string.
 	Handle(ctx context.Context, sess Session, args string) error
 }
 
-// PromptCommand is a command whose body is a text template. The
-// dispatcher calls [Render] with the user's argument string; the
-// returned prompt is submitted to the agent through
-// [Session.SubmitPrompt] as if the user had typed it. A
-// PromptCommand has no access to Session — that is the
-// architectural firewall that keeps markdown-loadable commands from
-// silently inheriting session-mutation power.
+// PromptCommand is a command rendered from a text template.
 type PromptCommand interface {
 	Command
 
-	// Render expands the template against args and returns the text
-	// to submit. Template engines that fail (e.g. unbalanced
-	// substitutions) return a non-nil error; the dispatcher wraps
-	// it in [CommandError].
+	// Render expands the template with args into the prompt.
 	Render(args string) (prompt string, err error)
 }
 
-// Poster is an optional [Session] that runs work later on its own loop.
-// A command that waits on something outside hands the rest back this
-// way, so the frontend stays free to ask the person meanwhile.
+// Poster is an optional [Session] that runs work later.
 type Poster interface {
 	Post(fn func())
 }

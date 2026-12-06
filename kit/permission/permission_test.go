@@ -11,8 +11,7 @@ import (
 	"github.com/latebit-io/nib/kit"
 )
 
-// answers is an asker that gives the next prepared decision and keeps
-// what it was asked.
+// answers is an asker replaying prepared decisions, recording requests.
 type answers struct {
 	next []Decision
 	seen []Request
@@ -34,12 +33,12 @@ func call(t *testing.T, g *Gate, id, tool, args string) kit.BeforeToolCallResult
 	return res
 }
 
-// tc is the tool call the agent would hand the tool.
+// tc builds the tool call an agent would send.
 func tc(id, tool, args string) llm.ToolCall {
 	return llm.ToolCall{ID: id, Function: llm.FunctionCall{Name: tool, Arguments: args}}
 }
 
-// shell is a policy like a shell's: always-allow covers the exact command.
+// shell is a policy scoped to the exact command.
 func shell(args string) Check {
 	if args == "rm" {
 		return Check{Detail: args, Reason: "destructive", Scope: args}
@@ -47,8 +46,7 @@ func shell(args string) Check {
 	return Check{Detail: args, Scope: args}
 }
 
-// TestGate_Autonomous: nothing is asked and nothing is refused here;
-// a tool keeps its own refusals, and no call counts as approved.
+// TestGate_Autonomous checks nothing is asked, refused or counted approved.
 func TestGate_Autonomous(t *testing.T) {
 	a := &answers{}
 	g := New()
@@ -62,8 +60,7 @@ func TestGate_Autonomous(t *testing.T) {
 	}
 }
 
-// TestGate_Approve: every call is asked about unless its policy says it
-// only reads; the answer decides; always-allow covers one scope.
+// TestGate_Approve checks asking, exempt policies, answers and always-allow scope.
 func TestGate_Approve(t *testing.T) {
 	a := &answers{next: []Decision{Allow, Deny, AllowAlways, Allow}}
 	g := New()
@@ -99,8 +96,7 @@ func TestGate_Approve(t *testing.T) {
 	}
 }
 
-// TestGate_NobodyToAsk: without a frontend the approve mode refuses
-// instead of waiting, and an asker's error ends the call.
+// TestGate_NobodyToAsk checks refusal without a frontend, and asker errors.
 func TestGate_NobodyToAsk(t *testing.T) {
 	g := New()
 	g.Register("bash", shell)
@@ -114,9 +110,7 @@ func TestGate_NobodyToAsk(t *testing.T) {
 	}
 }
 
-// TestGate_ApprovalCoversOneCallOnly: an approval lifts a refusal for
-// the call that was asked about, and for nothing else: not another tool
-// or other arguments under the same ID, and not after the call ended.
+// TestGate_ApprovalCoversOneCallOnly checks an approval covers only its own call.
 func TestGate_ApprovalCoversOneCallOnly(t *testing.T) {
 	a := &answers{next: []Decision{Allow, Allow, Allow}}
 	g := New()
@@ -130,8 +124,7 @@ func TestGate_ApprovalCoversOneCallOnly(t *testing.T) {
 		}
 	}
 
-	// The write never asks whether it was approved; its call then ends.
-	// Probed exactly as approved, so only the cleanup can make it false.
+	// An unused approval ends with its call.
 	approve("1", "write_file", `{"path":"a"}`)
 	if _, err := g.Hooks().AfterToolCall(context.Background(), kit.AfterToolCallInput{CallID: "1", Name: "write_file"}); err != nil {
 		t.Fatal(err)
@@ -140,7 +133,7 @@ func TestGate_ApprovalCoversOneCallOnly(t *testing.T) {
 		t.Error("an approval must end with its call, claimed or not")
 	}
 
-	// One approval per probe: a probe consumes the approval it checks.
+	// Each probe consumes the approval it checks.
 	approve("2", "bash", "make")
 	if g.Approved(tc("2", "bash", "rm")) {
 		t.Error("an approval must not cover other arguments")
@@ -151,8 +144,7 @@ func TestGate_ApprovalCoversOneCallOnly(t *testing.T) {
 	}
 }
 
-// TestGate_Overlay: an overlay's policies are its own; the mode, the
-// person asked and what was allowed always are the session's.
+// TestGate_Overlay checks overlay policies are separate, session state shared.
 func TestGate_Overlay(t *testing.T) {
 	g := New()
 	g.Register("read", func(string) Check { return Check{Skip: true} })
@@ -178,8 +170,7 @@ func TestGate_Overlay(t *testing.T) {
 	}
 }
 
-// TestGate_Ask: a question from outside the gate reaches the person in
-// the autonomous mode too, and a session with nobody says so.
+// TestGate_Ask checks Ask in autonomous mode and with nobody.
 func TestGate_Ask(t *testing.T) {
 	g := New()
 	if _, asked, err := g.Ask(context.Background(), Request{Tool: "bash"}); asked || err != nil {
@@ -197,7 +188,7 @@ func TestGate_Ask(t *testing.T) {
 	if got.Detail != `{"command":"ls"}` || got.Reason != "a hook asks" {
 		t.Errorf("request = %+v; want the arguments as the detail and the reason kept", got)
 	}
-	// A tool the gate knows is shown as its own question would show it.
+	// A registered tool's question shows its policy's detail.
 	g.Register("bash", func(string) Check {
 		return Check{Detail: "rm x", Reason: "deletes files", Preview: func() string { return "- x" }}
 	})
@@ -207,7 +198,7 @@ func TestGate_Ask(t *testing.T) {
 	if got.Detail != "rm x" || got.Reason != "a hook asks; deletes files" || got.Preview != "- x" {
 		t.Errorf("request = %+v; want the command, both reasons and the preview", got)
 	}
-	// A yes is a grant for the call as it was asked about, and no other.
+	// A yes grants the asked call and no other.
 	call := llm.ToolCall{ID: "7", Function: llm.FunctionCall{Name: "bash", Arguments: `{"command":"rm x"}`}}
 	if _, _, err := g.Ask(context.Background(), Request{Tool: "bash", CallID: "7", Args: `{"command":"rm x"}`}); err != nil {
 		t.Fatal(err)
@@ -222,8 +213,7 @@ func TestGate_Ask(t *testing.T) {
 	}
 }
 
-// TestGate_OnAsk: the watcher hears of each question while it waits,
-// the gate's own and one put through Ask, and of nothing answered unasked.
+// TestGate_OnAsk checks the watcher hears each waiting question only.
 func TestGate_OnAsk(t *testing.T) {
 	g := New()
 	g.SetMode(Approve)

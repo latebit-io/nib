@@ -24,9 +24,7 @@ func (c clear) Handle(_ context.Context, sess command.Session, _ string) error {
 	return nil
 }
 
-// Commands returns the session's own command, /clear, for the host to
-// register beside [command.NewHelp] and its own. Ending a session is
-// the editor's to do.
+// Commands returns the session's own command, /clear.
 func Commands(s *Session) []command.Command {
 	return []command.Command{clear{s}}
 }

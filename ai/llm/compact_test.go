@@ -92,7 +92,7 @@ func TestCompactMessages_PreservesSmallToolResults(t *testing.T) {
 	if changed {
 		t.Error("expected changed=false when no tool results exceed minBytes")
 	}
-	// Small tool result (19 bytes < 100) should not be truncated.
+	// Small tool result (19 bytes < 100) stays intact.
 	if got[3].Content != "navigated to line 5" {
 		t.Errorf("small tool result should be preserved, got %q", got[3].Content)
 	}
@@ -239,8 +239,7 @@ func TestTruncateToolResult_UnknownTool(t *testing.T) {
 	}
 }
 
-// TestCompactMessages_Images: an old tool result loses its pictures, short
-// text or not, and says so; a recent one keeps them.
+// TestCompactMessages_Images checks only old tool results lose their pictures.
 func TestCompactMessages_Images(t *testing.T) {
 	shot := []Image{{MediaType: "image/png", Data: []byte("PNG")}}
 	msgs := []Message{

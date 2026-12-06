@@ -9,8 +9,7 @@ import (
 	"testing"
 )
 
-// TestRead_FIFOIsRefused: a pipe with no writer is refused at once; a
-// blocking open would wait for a writer that never comes.
+// TestRead_FIFOIsRefused checks a writerless pipe is refused immediately.
 func TestRead_FIFOIsRefused(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "pipe")
 	if err := syscall.Mkfifo(path, 0o644); err != nil {

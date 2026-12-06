@@ -1,6 +1,4 @@
-// Package mcp connects an agent to Model Context Protocol servers. It
-// wraps the official Go SDK, which speaks revision 2026-07-28 and falls
-// back to 2024-11-05 through 2025-11-25, over stdio or Streamable HTTP.
+// Package mcp connects agents to Model Context Protocol servers.
 package mcp
 
 import (
@@ -26,12 +24,10 @@ import (
 // legacyVersion is the newest revision that starts with initialize.
 const legacyVersion = "2025-11-25"
 
-// closeGrace bounds each wait in Close: for the session to end, and for
-// a stdio server to exit before it is killed. A variable for tests.
+// closeGrace bounds each of Close's waits; tests change it.
 var closeGrace = 5 * time.Second
 
-// ErrClientClosed is returned by [Client] methods once the connection
-// is gone: after [Client.Close], or when a server process has exited.
+// ErrClientClosed is what [Client] methods return once disconnected.
 var ErrClientClosed = errors.New("mcp: client closed")
 
 // ToolInfo describes a tool exposed by an MCP server.
@@ -42,21 +38,18 @@ type ToolInfo struct {
 	Description string
 	// InputSchema is the JSON Schema for the tool's parameters.
 	InputSchema json.RawMessage
-	// ReadOnly is the server's word that the tool changes nothing (its
-	// readOnlyHint). Unset means it may.
+	// ReadOnly is the server's readOnlyHint: the tool changes nothing.
 	ReadOnly bool
 }
 
-// ToolResult is the outcome of a tool invocation. Text is the content
-// rendered as text and Images the pictures in it; IsError is the server's
-// isError flag, set when the tool reports a failure the transport did not have.
+// ToolResult is the outcome of a tool invocation.
 type ToolResult struct {
 	Text    string
 	Images  []llm.Image
 	IsError bool
 }
 
-// ServerInfo is what a server said about itself when the client connected.
+// ServerInfo is a server's self-description, given on connect.
 type ServerInfo struct {
 	// Protocol is the revision in use.
 	Protocol string
@@ -76,11 +69,9 @@ const (
 	PromptsChanged
 )
 
-// Client is a connection to one MCP server. Create it with
-// [NewStdioClient] or [NewHTTPClient], then call [Client.Initialize].
+// Client is a connection to one MCP server.
 type Client struct {
-	// transport returns a new transport; a stdio server is started
-	// again when it fails the probe for the newest revision.
+	// transport returns a new transport per connection attempt.
 	transport func() sdk.Transport
 	stdio     bool
 
@@ -93,8 +84,7 @@ type Client struct {
 	missed   []Change // changes announced before anyone watched
 }
 
-// NewStdioClient prepares a server subprocess, started by
-// [Client.Initialize]. A command that cannot be found fails here.
+// NewStdioClient prepares a server subprocess, started by [Client.Initialize].
 func NewStdioClient(command string, args []string, env []string) (*Client, error) {
 	if _, err := exec.LookPath(command); err != nil {
 		return nil, fmt.Errorf("mcp: start %q: %w", command, err)
@@ -113,9 +103,7 @@ func NewStdioClient(command string, args []string, env []string) (*Client, error
 	return c, nil
 }
 
-// Initialize connects: newest revision first, the earlier handshake when
-// the answer shows an earlier server. A stdio server that exits on the
-// first question, as some earlier ones do, gets a new process and the handshake.
+// Initialize connects, newest revision first, then the earlier handshake.
 func (c *Client) Initialize(ctx context.Context) error {
 	c.mu.Lock()
 	closed := c.closed
@@ -135,7 +123,7 @@ func (c *Client) Initialize(ctx context.Context) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
-		// Closed while connecting: nobody will close this session otherwise.
+		// Closed while connecting: the new session is closed.
 		return errors.Join(ErrClientClosed, session.Close())
 	}
 	c.session = session
@@ -145,13 +133,12 @@ func (c *Client) Initialize(ctx context.Context) error {
 // sdkClient builds the SDK client with this Client's handlers.
 func (c *Client) sdkClient() *sdk.Client {
 	return sdk.NewClient(&sdk.Implementation{Name: brand.Name, Version: version()}, &sdk.ClientOptions{
-		// Set, so the SDK does not offer roots; both elicitation modes are
-		// offered, and with nobody to ask the answer is "cancel".
+		// Both elicitation modes are offered; roots are not.
 		Capabilities: &sdk.ClientCapabilities{Elicitation: &sdk.ElicitationCapabilities{
 			Form: &sdk.FormElicitationCapabilities{}, URL: &sdk.URLElicitationCapabilities{},
 		}},
 		ElicitationHandler: c.handleElicit,
-		// No resource handler: the resource tools list live, so there is nothing to follow.
+		// Tool and prompt list changes are followed, not resources.
 		ToolListChangedHandler:   func(context.Context, *sdk.ToolListChangedRequest) { c.changed(ToolsChanged) },
 		PromptListChangedHandler: func(context.Context, *sdk.PromptListChangedRequest) { c.changed(PromptsChanged) },
 	})
@@ -190,8 +177,7 @@ func wrap(err error) error {
 	return err
 }
 
-// Server returns what the server said about itself. It is empty before
-// [Client.Initialize].
+// Server returns what the server said about itself.
 func (c *Client) Server() ServerInfo {
 	session, err := c.active()
 	if err != nil {
@@ -208,9 +194,7 @@ func (c *Client) Server() ServerInfo {
 	return info
 }
 
-// Watch sets what is called when the server says a list changed. It is
-// called on the SDK's goroutine and must not block. Changes announced
-// before Watch are passed to it at once.
+// Watch sets the callback for the server's list changes.
 func (c *Client) Watch(onChange func(Change)) {
 	c.mu.Lock()
 	c.onChange = onChange
@@ -222,7 +206,7 @@ func (c *Client) Watch(onChange func(Change)) {
 	}
 }
 
-// changed passes a change to the watcher, or keeps it for one.
+// changed gives the watcher a change, or keeps it.
 func (c *Client) changed(change Change) {
 	c.mu.Lock()
 	onChange := c.onChange
@@ -250,8 +234,7 @@ func (c *Client) ListTools(ctx context.Context) ([]ToolInfo, error) {
 	})
 }
 
-// collect walks one of the session's paginated listings and converts
-// each item; limit, when above zero, stops it early.
+// collect converts a paginated listing's items, up to limit.
 func collect[P, T, U any](ctx context.Context, c *Client, list func(*sdk.ClientSession, context.Context, P) iter.Seq2[T, error], limit int, convert func(T) (U, error)) ([]U, error) {
 	session, err := c.active()
 	if err != nil {
@@ -274,9 +257,7 @@ func collect[P, T, U any](ctx context.Context, c *Client, list func(*sdk.ClientS
 	return out, nil
 }
 
-// CallTool invokes a tool and returns its text. The isError flag is
-// dropped and images are only named in the text; callers that need
-// either use [Client.CallToolResult].
+// CallTool invokes a tool and returns its text.
 func (c *Client) CallTool(ctx context.Context, name string, args map[string]any) (string, error) {
 	r, err := c.CallToolResult(ctx, name, args)
 	if err != nil {
@@ -285,9 +266,7 @@ func (c *Client) CallTool(ctx context.Context, name string, args map[string]any)
 	return r.Text, nil
 }
 
-// CallToolResult invokes a tool and returns its text, images and isError flag.
-// isError means the tool reported a failure; err means the call failed.
-// A question the server asks on the way goes to the asker ([Client.SetAsker]).
+// CallToolResult invokes a tool, returning text, images and isError.
 func (c *Client) CallToolResult(ctx context.Context, name string, args map[string]any) (ToolResult, error) {
 	session, err := c.active()
 	if err != nil {
@@ -308,9 +287,7 @@ func (c *Client) CallToolResult(ctx context.Context, name string, args map[strin
 	return ToolResult{Text: text, Images: images, IsError: res.IsError}, nil
 }
 
-// Close ends the connection: a stdio server is stopped (killed after a
-// grace period), an HTTP session is ended. Further calls return
-// [ErrClientClosed]. Calling it again does nothing.
+// Close ends the connection, stopping a stdio server.
 func (c *Client) Close() error {
 	c.mu.Lock()
 	session, process := c.session, c.process
@@ -320,8 +297,7 @@ func (c *Client) Close() error {
 	if already || session == nil {
 		return nil
 	}
-	// The SDK waits for calls in flight before it closes the transport,
-	// so a server that stopped answering would hold Close forever.
+	// The wait for session.Close is bounded by closeGrace.
 	done := make(chan error, 1)
 	go func() { done <- session.Close() }()
 	select {

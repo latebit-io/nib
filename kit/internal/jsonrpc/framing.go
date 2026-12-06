@@ -21,11 +21,10 @@ type Framing interface {
 	frame(body []byte) []byte
 }
 
-// Headers is LSP's base protocol: a Content-Length header, a blank
-// line, the body.
+// Headers is LSP's framing: Content-Length header, blank line, body.
 var Headers Framing = headers{}
 
-// Lines is one message per line, as ACP and MCP have it over stdio.
+// Lines frames one message per line.
 var Lines Framing = lines{}
 
 type headers struct{}
@@ -37,8 +36,7 @@ func (headers) frame(body []byte) []byte {
 func (headers) read(r *bufio.Reader, max int) ([]byte, error) {
 	length, header := -1, 0
 	for {
-		// ReadSlice stops at the buffer's size, so a line with no end
-		// cannot grow past the cap the way ReadString would.
+		// A header line is capped at the buffer's size.
 		raw, err := r.ReadSlice('\n')
 		if errors.Is(err, bufio.ErrBufferFull) {
 			return nil, fmt.Errorf("a header line over %d bytes", r.Size())
@@ -79,11 +77,10 @@ func (lines) read(r *bufio.Reader, max int) ([]byte, error) {
 	for {
 		var line []byte
 		for {
-			// ReadSlice returns what fits its buffer: a long line comes in
-			// parts, counted against the cap as they are joined.
+			// A long line comes in parts, joined and counted.
 			part, err := r.ReadSlice('\n')
 			line = append(line, part...)
-			// Room for the line's own end, CRLF at most: it is not the message.
+			// The cap excludes the line's end, CRLF at most.
 			if len(line) > max+len("\r\n") {
 				return nil, fmt.Errorf("a line over %d bytes", max)
 			}

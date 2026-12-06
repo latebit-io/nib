@@ -167,8 +167,7 @@ func TestRegister_AliasResolves(t *testing.T) {
 }
 
 func TestRegister_AliasMatchesCanonical(t *testing.T) {
-	// Alias matching the command's own canonical name is silently
-	// deduped — registration succeeds.
+	// An alias equal to the command's name is dropped.
 	r := NewRegistry()
 	def := builtinDef("foo")
 	def.Aliases = []string{"foo"}
@@ -203,9 +202,7 @@ func TestRegister_AliasCollidesWithAlias(t *testing.T) {
 	}
 }
 
-// TestRegister_NameCollidesWithAlias: the alias-collision check must be
-// symmetric — a canonical name equal to an existing alias would
-// otherwise silently shadow that alias in lookup.
+// TestRegister_NameCollidesWithAlias checks a name matching another's alias fails.
 func TestRegister_NameCollidesWithAlias(t *testing.T) {
 	r := NewRegistry()
 	def1 := builtinDef("foo")
@@ -268,8 +265,7 @@ func TestRegister_LowerKindShadowed(t *testing.T) {
 	}
 }
 
-// TestRegister_BuiltinReserved: no file or server command replaces a
-// builtin, and a builtin registered later replaces one.
+// TestRegister_BuiltinReserved checks no loaded command replaces a builtin.
 func TestRegister_BuiltinReserved(t *testing.T) {
 	r := NewRegistry()
 	bIn := &fakeHandler{def: sourceDef("foo", SourceBuiltin)}
@@ -295,8 +291,7 @@ func TestRegister_BuiltinReserved(t *testing.T) {
 	}
 }
 
-// TestRegisterAll: builtins go in first whatever the order; a loaded
-// command that fails is skipped, a builtin that fails is the error.
+// TestRegisterAll checks builtin-first order, skipped loads and builtin errors.
 func TestRegisterAll(t *testing.T) {
 	r := NewRegistry()
 	skipped, err := r.RegisterAll(
@@ -343,10 +338,7 @@ func TestRegister_ReplaceClearsAliases(t *testing.T) {
 	}
 }
 
-// TestRegister_ReplaceAliasCollisionPreservesExisting guards against
-// registry corruption when a higher-precedence replacement fails alias
-// validation: the previously-registered entry must remain intact, not
-// be deleted alongside the rejected replacement.
+// TestRegister_ReplaceAliasCollisionPreservesExisting checks a rejected replacement leaves the existing entry.
 func TestRegister_ReplaceAliasCollisionPreservesExisting(t *testing.T) {
 	r := NewRegistry()
 
@@ -366,8 +358,7 @@ func TestRegister_ReplaceAliasCollisionPreservesExisting(t *testing.T) {
 		t.Fatalf("register global: %v", err)
 	}
 
-	// Higher-precedence project replacement whose alias "x" collides
-	// with the third command — must error.
+	// A project replacement whose alias "x" collides must error.
 	pd := sourceDef("foo", SourceProject)
 	pd.Aliases = []string{"x"}
 	pCmd := &fakeHandler{def: pd}
@@ -375,8 +366,7 @@ func TestRegister_ReplaceAliasCollisionPreservesExisting(t *testing.T) {
 		t.Fatalf("register project with colliding alias should error")
 	}
 
-	// Existing global "foo" and its alias "f" must still resolve;
-	// the failed replacement must not have deleted them.
+	// Global "foo" and its alias "f" must still resolve.
 	got, ok := r.lookup("foo")
 	if !ok || got != gCmd {
 		t.Errorf("lookup(foo) after failed replacement = (%v, %v), want global, true", got, ok)
@@ -541,8 +531,7 @@ func TestDispatch_NotBusyDispatches(t *testing.T) {
 }
 
 func TestDispatch_UnknownTakesPrecedenceOverBusy(t *testing.T) {
-	// An unknown command will never become known by retrying; report
-	// ErrUnknownCommand even when busy check would fail.
+	// An unknown command reports ErrUnknownCommand even while busy.
 	r := NewRegistry()
 	matched, err := r.Dispatch(
 		context.Background(), &fakeSession{}, "/nope",
@@ -556,11 +545,7 @@ func TestDispatch_UnknownTakesPrecedenceOverBusy(t *testing.T) {
 	}
 }
 
-// TestDispatch_AliasErrorsCarryCanonicalName verifies the
-// CommandError.Name contract for post-lookup errors: when the user
-// invokes a command via alias, every post-lookup error must report the
-// canonical name, not the alias the user typed. ErrUnknownCommand is
-// the documented exception (no canonical to substitute).
+// TestDispatch_AliasErrorsCarryCanonicalName checks errors after lookup report the canonical name.
 func TestDispatch_AliasErrorsCarryCanonicalName(t *testing.T) {
 	const canon = "compact"
 	const alias = "c"
@@ -643,8 +628,7 @@ func TestDispatch_AliasErrorsCarryCanonicalName(t *testing.T) {
 	})
 
 	t.Run("unknown command keeps user input", func(t *testing.T) {
-		// Documented exception: ErrUnknownCommand carries what the
-		// user typed because there is no canonical to substitute.
+		// ErrUnknownCommand carries the name the user typed.
 		r := NewRegistry()
 		_, err := r.Dispatch(context.Background(), &fakeSession{}, "/nope")
 		var ce *CommandError
@@ -684,9 +668,7 @@ func TestCommandError_FormatAndUnwrap(t *testing.T) {
 	}
 }
 
-// TestRegistry_OptionalAliases: an optional alias answers while nothing
-// else has the name, and gives way without an error to whatever claims
-// it, earlier or later.
+// TestRegistry_OptionalAliases checks an optional alias answers only while unclaimed.
 func TestRegistry_OptionalAliases(t *testing.T) {
 	t.Parallel()
 	plugin := func(name string, optional ...string) Command {

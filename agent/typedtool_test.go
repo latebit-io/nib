@@ -16,7 +16,7 @@ type findArgs struct {
 	Limit *int   `json:"limit,omitempty" min:"1" max:"25"`
 }
 
-// TestNewTool covers what reaches run and what the model is told instead.
+// TestNewTool checks run's decoded arguments and the tool's result.
 func TestNewTool(t *testing.T) {
 	tests := []struct {
 		name      string

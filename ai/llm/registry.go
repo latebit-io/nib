@@ -26,8 +26,7 @@ const (
 	registryCacheFile = "models_cache.json"
 )
 
-// registryClient bounds the models.dev fetch so a hung registry cannot
-// stall startup; the response is a small JSON document, not a stream.
+// registryClient bounds the models.dev fetch to 30 seconds.
 var registryClient = &http.Client{Timeout: 30 * time.Second}
 
 // RegistryModel describes a model from the models.dev registry.
@@ -50,8 +49,7 @@ type registryCache struct {
 	Providers map[string][]RegistryModel `json:"providers"`
 }
 
-// ModelRegistry fetches and caches model metadata from the models.dev registry.
-// It provides a dynamic model list that updates without code changes.
+// ModelRegistry fetches and caches model metadata from models.dev.
 type ModelRegistry struct {
 	cacheDir string
 	ttl      time.Duration
@@ -61,9 +59,7 @@ type ModelRegistry struct {
 	cache *registryCache
 }
 
-// NewModelRegistry creates a registry that caches to the given directory.
-// The TTL controls how often the cache is refreshed from the network.
-// A zero TTL means the cache never expires (manual refresh only).
+// NewModelRegistry creates a registry that caches to cacheDir.
 func NewModelRegistry(cacheDir string, ttl time.Duration) *ModelRegistry {
 	return &ModelRegistry{
 		cacheDir: cacheDir,
@@ -72,8 +68,7 @@ func NewModelRegistry(cacheDir string, ttl time.Duration) *ModelRegistry {
 	}
 }
 
-// Models returns the cached models for a provider, refreshing if the cache
-// is stale or missing. Only models with tool_call support are returned.
+// Models returns a provider's models, refreshing a stale cache.
 func (r *ModelRegistry) Models(ctx context.Context, providerID string) ([]ModelInfo, error) {
 	cache := r.resolveCache(ctx)
 	if cache == nil {
@@ -87,7 +82,7 @@ func (r *ModelRegistry) Models(ctx context.Context, providerID string) ([]ModelI
 	return models, nil
 }
 
-// resolveCache returns the best available cache: memory, disk, network, or snapshot.
+// resolveCache returns the memory, disk, network or snapshot cache.
 func (r *ModelRegistry) resolveCache(ctx context.Context) *registryCache {
 	r.mu.RLock()
 	cache := r.cache
@@ -105,7 +100,7 @@ func (r *ModelRegistry) resolveCache(ctx context.Context) *registryCache {
 			r.cache = fetched
 			r.mu.Unlock()
 			cache = fetched
-			// Disk write outside the lock: readers must not stall on I/O.
+			// The disk write happens outside the lock.
 			if err := r.saveDiskCache(fetched); err != nil {
 				slog.Warn("model registry: cache write failed", "err", err)
 			}
@@ -134,8 +129,7 @@ func (r *ModelRegistry) tryLoadDiskCache() *registryCache {
 	return loaded
 }
 
-// Refresh forces a network fetch regardless of TTL. Returns an error if the
-// fetch fails; the existing cache is preserved on failure.
+// Refresh forces a network fetch regardless of TTL.
 func (r *ModelRegistry) Refresh(ctx context.Context) error {
 	fetched, err := r.fetch(ctx)
 	if err != nil {
@@ -171,8 +165,7 @@ func (r *ModelRegistry) filterModels(c *registryCache, providerID string) []Mode
 	return out
 }
 
-// modelsDevProvider is one provider in https://models.dev/api.json, whose
-// top level maps provider IDs to these.
+// modelsDevProvider is one provider entry in https://models.dev/api.json.
 type modelsDevProvider struct {
 	ID     string                    `json:"id"`
 	Name   string                    `json:"name"`
@@ -196,7 +189,7 @@ func (r *ModelRegistry) fetch(ctx context.Context) (*registryCache, error) {
 	if err != nil {
 		return nil, fmt.Errorf("fetch models.dev: %w", err)
 	}
-	defer func() { _ = resp.Body.Close() }() // body fully consumed by decoder; close error is not actionable
+	defer func() { _ = resp.Body.Close() }() // close error dropped
 
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("models.dev: HTTP %d", resp.StatusCode)
@@ -251,8 +244,7 @@ func (r *ModelRegistry) saveDiskCache(c *registryCache) error {
 	return atomicjson.Write(r.cachePath(), c, 0o700, 0o600)
 }
 
-// loadSnapshot parses the embedded models_snapshot.json as a registryCache.
-// Returns nil if the snapshot cannot be parsed.
+// loadSnapshot parses the embedded models_snapshot.json; nil on failure.
 func loadSnapshot() *registryCache {
 	var providers map[string][]RegistryModel
 	if err := json.Unmarshal(modelsSnapshot, &providers); err != nil {

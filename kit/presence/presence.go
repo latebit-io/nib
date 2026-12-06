@@ -1,6 +1,4 @@
-// Package presence tells the tools around a session, such as a terminal
-// multiplexer, whether its agent is working, blocked on the person or
-// idle: they implement [Reporter], and a [Tracker] reports to them.
+// Package presence reports an agent's state to surrounding tools.
 package presence
 
 import (
@@ -12,18 +10,17 @@ import (
 	"github.com/latebit-io/nib/kit/event"
 )
 
-// State is what the agent is doing. The zero value is no state yet; a
-// higher one needs the person sooner.
+// State is what the agent is doing.
 type State int
 
 const (
-	// Idle is an agent that has not yet run, waiting for a first message.
+	// Idle is an agent waiting for its first message.
 	Idle State = iota + 1
-	// Done is an agent whose run has ended, waiting for the next message.
+	// Done is an agent waiting after its run ended.
 	Done
 	// Working is an agent at work on a run.
 	Working
-	// Blocked is a run waiting on the person to answer a question.
+	// Blocked is a run waiting for the person's answer.
 	Blocked
 )
 
@@ -48,7 +45,7 @@ type Question int
 const (
 	// Permission is a tool call waiting for the person's approval.
 	Permission Question = iota + 1
-	// Input is a question from a server, such as a form to fill.
+	// Input is a server's question, such as a form.
 	Input
 )
 
@@ -57,36 +54,28 @@ type Status struct {
 	State State
 	// Question is what a Blocked agent waits on; zero otherwise.
 	Question Question
-	// Asked numbers a Blocked agent's question, a newer one higher: the
-	// same question told again keeps its number.
+	// Asked numbers a Blocked agent's question; newer is higher.
 	Asked uint64
-	// Message says what a Blocked agent waits on: one line, safe to show.
+	// Message says what a Blocked agent waits on.
 	Message string
 }
 
-// Reporter passes the status on. Its calls come one at a time, Report
-// with the latest status only: a slow one delays only itself.
+// Reporter receives the agent's status.
 type Reporter interface {
-	// Report says the agent's status is now s. ctx ends when the reporter
-	// is removed, and the call with it.
+	// Report says the agent's status is now s.
 	Report(ctx context.Context, s Status) error
-	// Release says the session is over: the agent is no longer there. The
-	// session waits for it, so it hands off what may hang, never waits on it.
+	// Release says the session is over.
 	Release() error
 }
 
-// AskReporter is a [Reporter] also told of each question put to the
-// person, once and in order, where Report keeps to the latest status.
-// One still untold when the reporter is removed is not: its session ends.
+// AskReporter is a [Reporter] also told of each question.
 type AskReporter interface {
 	Reporter
 	// Asked says the agent is blocked on s's question.
 	Asked(ctx context.Context, s Status) error
 }
 
-// Tracker works out the status and reports it to each reporter from a
-// goroutine of the reporter's own, once started. A nil Tracker tracks
-// nothing. Close it when the session ends.
+// Tracker works out the status and tells each reporter.
 type Tracker struct {
 	ctx    context.Context // ends at Close
 	cancel context.CancelFunc
@@ -115,8 +104,7 @@ func New() *Tracker {
 	return &Tracker{ctx: ctx, cancel: cancel, state: Idle}
 }
 
-// Add reports to r from now on, starting with the status as it is. The
-// func returned releases r and waits for that.
+// Add reports to r from now, current status first.
 func (t *Tracker) Add(r Reporter) (remove func()) {
 	if t == nil {
 		return func() {}
@@ -141,14 +129,10 @@ func (t *Tracker) Add(r Reporter) (remove func()) {
 	}
 }
 
-// Start begins reporting: until then reporters are told nothing, and one
-// told nothing is not released. A session starts it once it has an agent.
+// Start begins reporting to reporters.
 func (t *Tracker) Start() { t.update(func() { t.started = true }) }
 
-// Follow returns what feeds the tracker an agent's events, in place of
-// the agent followed before: that one's late events change nothing. The
-// agent starts idle; a turn starting means working, a wait for a reply or
-// the run's end done.
+// Follow returns what feeds the tracker an agent's events.
 func (t *Tracker) Follow() (observe func(event.Event)) {
 	var mine uint64
 	t.update(func() {
@@ -172,8 +156,7 @@ func (t *Tracker) Follow() (observe func(event.Event)) {
 	}
 }
 
-// Ask marks the agent blocked on q until the func returned is called.
-// With several questions waiting, the newest is reported.
+// Ask marks the agent blocked on q until answered.
 func (t *Tracker) Ask(q Question, message string) (answered func()) {
 	var n uint64
 	t.update(func() {
@@ -192,20 +175,18 @@ func (t *Tracker) Ask(q Question, message string) (answered func()) {
 	}
 }
 
-// Close releases every reporter and waits for that. A second call does
-// nothing more.
+// Close releases every reporter and waits.
 func (t *Tracker) Close() {
 	if t == nil {
 		return
 	}
-	// Under the lock: an Add either finds the tracker closed or is waited for.
 	t.mu.Lock()
 	t.cancel()
 	t.mu.Unlock()
 	t.wg.Wait()
 }
 
-// update changes what the status is made of and wakes every reporter.
+// update applies change and wakes every reporter.
 func (t *Tracker) update(change func()) {
 	if t == nil {
 		return
@@ -221,8 +202,7 @@ func (t *Tracker) update(change func()) {
 	}
 }
 
-// questions takes the questions waiting to be told to e; before Start,
-// none, and they keep waiting.
+// questions takes e's untold questions; none before Start.
 func (t *Tracker) questions(e *entry) []Status {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -247,8 +227,7 @@ func (t *Tracker) status() Status {
 	return Status{State: t.state}
 }
 
-// serve tells e's reporter each question, then each status that differs
-// from the last it was told, until ctx ends, then releases it.
+// serve reports to e until ctx ends, then releases.
 func (t *Tracker) serve(ctx context.Context, e *entry) {
 	defer t.wg.Done()
 	defer close(e.gone)
@@ -271,13 +250,12 @@ func (t *Tracker) serve(ctx context.Context, e *entry) {
 				slog.Debug("presence: question", "err", err)
 			}
 		}
-		// After the questions: one may have been answered while told.
+		// The status is read after the questions are told.
 		now := t.status()
 		if now == sent {
 			continue
 		}
-		// Recorded either way: a failed status is not sent again, as the
-		// next change may already have made it stale.
+		// A failed status is not sent again.
 		if err := e.r.Report(ctx, now); err != nil {
 			slog.Debug("presence: report", "state", now.State, "err", err)
 		}

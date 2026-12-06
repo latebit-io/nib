@@ -21,8 +21,6 @@ const (
 )
 
 // CopilotTokenSource provides tokens for the GitHub Copilot API.
-// It stores the long-lived GitHub OAuth token and exchanges it for
-// short-lived Copilot session tokens as needed.
 type CopilotTokenSource struct {
 	store *Store
 	mu    sync.Mutex
@@ -37,8 +35,7 @@ func NewCopilotTokenSource(store *Store) *CopilotTokenSource {
 	return &CopilotTokenSource{store: store}
 }
 
-// Token returns a valid Copilot session token, exchanging the stored GitHub
-// token for a new session token if the current one is expired.
+// Token returns a valid Copilot session token.
 func (s *CopilotTokenSource) Token(ctx context.Context) (*Token, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -66,9 +63,7 @@ func (s *CopilotTokenSource) Token(ctx context.Context) (*Token, error) {
 	return &Token{AccessToken: session.token, ExpiresAt: session.expiresAt}, nil
 }
 
-// RequestCopilotDeviceCode initiates the GitHub device code flow and returns
-// the device code for display to the user. Call CompleteCopilotDeviceFlow
-// to poll for authorization and store the token.
+// RequestCopilotDeviceCode starts the GitHub device code flow.
 func RequestCopilotDeviceCode(ctx context.Context) (*DeviceCode, error) {
 	cfg := copilotdeviceFlowConfig()
 	dc, _, err := requestDeviceCode(ctx, cfg)
@@ -78,8 +73,7 @@ func RequestCopilotDeviceCode(ctx context.Context) (*DeviceCode, error) {
 	return dc, nil
 }
 
-// CompleteCopilotDeviceFlow polls for the user to authorize the device code,
-// exchanges the token, verifies Copilot access, and stores the result.
+// CompleteCopilotDeviceFlow awaits authorization, checks Copilot access, stores the token.
 func CompleteCopilotDeviceFlow(ctx context.Context, store *Store, dc *DeviceCode) error {
 	cfg := copilotdeviceFlowConfig()
 
@@ -89,8 +83,6 @@ func CompleteCopilotDeviceFlow(ctx context.Context, store *Store, dc *DeviceCode
 	}
 
 	// Verify the token works with Copilot before persisting.
-	// If the account has no Copilot access, we don't want a stored token
-	// that makes the profile appear connected while every request fails.
 	if _, err := exchangeCopilotToken(ctx, tr.AccessToken); err != nil {
 		slog.Warn("oauth: GitHub auth succeeded but Copilot token exchange failed", "err", err)
 		return fmt.Errorf("GitHub auth succeeded but Copilot access failed: %w (do you have a Copilot subscription?)", err)
@@ -125,7 +117,7 @@ type copilotSession struct {
 	expiresAt time.Time
 }
 
-// exchangeCopilotToken exchanges a GitHub OAuth token for a Copilot session token.
+// exchangeCopilotToken swaps a GitHub token for a Copilot session.
 func exchangeCopilotToken(ctx context.Context, githubToken string) (*copilotSession, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", copilotTokenURL, nil)
 	if err != nil {
@@ -138,7 +130,7 @@ func exchangeCopilotToken(ctx context.Context, githubToken string) (*copilotSess
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = resp.Body.Close() }() // body already read; close error is not actionable
+	defer func() { _ = resp.Body.Close() }() // close error dropped
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 8192))
 	if err != nil {

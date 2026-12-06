@@ -14,8 +14,7 @@ import (
 // maxIgnoreBytes caps one .gitignore file.
 const maxIgnoreBytes = 256 << 10
 
-// ignore is the .gitignore rules for one directory: its own file's,
-// then its parents' through parent. A nearer file decides first.
+// ignore is one directory's .gitignore rules, nearest file first.
 type ignore struct {
 	parent *ignore
 	depth  int // segments in the directory's path from the root
@@ -30,8 +29,7 @@ type rule struct {
 	anchored bool     // a slash before the end: matched from the file's directory
 }
 
-// ignoreIn returns the rules for dir, a child of the directory parent
-// is for: parent's, with dir's own .gitignore first when it has one.
+// ignoreIn returns dir's rules: its own .gitignore, then parent's.
 func (t *Tools) ignoreIn(parent *ignore, dir string, extra ...rule) *ignore {
 	rules := append(extra, t.readRules(path.Join(dir, ".gitignore"))...)
 	if len(rules) == 0 {
@@ -44,8 +42,7 @@ func (t *Tools) ignoreIn(parent *ignore, dir string, extra ...rule) *ignore {
 	return &ignore{parent: parent, depth: depth, rules: rules}
 }
 
-// readRules parses one ignore file; one that is missing has no rules,
-// and so has a link: git does not follow a linked .gitignore either.
+// readRules parses one ignore file, unless missing or linked.
 func (t *Tools) readRules(name string) []rule {
 	info, err := t.root.Lstat(name)
 	if err == nil && info.Mode()&fs.ModeSymlink != 0 {
@@ -84,7 +81,7 @@ func (t *Tools) readRules(name string) []rule {
 		if r.pattern, err = segments(strings.TrimPrefix(line, "/")); err != nil || line == "" {
 			continue // git skips a pattern it cannot read; so does this
 		}
-		// "dir/**" is what is inside dir, not dir: then "!dir/keep" can apply.
+		// "dir/**" matches what is inside dir, not dir.
 		if n := len(r.pattern); n > 1 && r.pattern[n-1] == "**" {
 			r.pattern = append(r.pattern[:n-1], "*", "**")
 		}
@@ -93,8 +90,7 @@ func (t *Tools) readRules(name string) []rule {
 	return rules
 }
 
-// ignored reports whether name, slash-separated from the root and below
-// the directory i is for, is left out. The last rule to match decides.
+// ignored reports whether name's last matching rule excludes it.
 func (i *ignore) ignored(name string, isDir bool) bool {
 	if i == nil {
 		return false
@@ -109,7 +105,7 @@ func (i *ignore) ignored(name string, isDir bool) bool {
 			if r.anchored {
 				hit = match(r.pattern, parts[s.depth:])
 			} else {
-				// A pattern without a slash matches the name, at any depth.
+				// A slashless pattern matches the name at any depth.
 				hit, _ = path.Match(r.pattern[0], parts[len(parts)-1])
 			}
 			if hit {
@@ -127,9 +123,7 @@ type walk struct {
 	dirs  map[string]*ignore
 }
 
-// walkFrom prepares for a walk from start, a directory relative to the
-// root: .git/info/exclude and the files of start and every directory
-// above it apply.
+// walkFrom loads the ignore rules applying at start.
 func (t *Tools) walkFrom(start string) *walk {
 	start = path.Clean(start)
 	rules := t.ignoreIn(nil, ".", t.readRules(".git/info/exclude")...)
@@ -143,14 +137,11 @@ func (t *Tools) walkFrom(start string) *walk {
 	return &walk{t: t, start: start, dirs: map[string]*ignore{start: rules}}
 }
 
-// skip reports whether the walk leaves name out: .git, node_modules and
-// what the ignore files exclude. The directory the walk starts from is
-// never left out: it was asked for by name.
+// skip reports whether the walk leaves name out.
 func (w *walk) skip(name string, d fs.DirEntry) bool {
 	if name == w.start {
 		return false
 	}
-	// Neither holds project files, and either can use up the walk.
 	if d.IsDir() && (d.Name() == ".git" || d.Name() == "node_modules") {
 		return true
 	}

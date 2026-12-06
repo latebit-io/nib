@@ -88,8 +88,7 @@ func TestNewSessionID_FallbackSlugForBlankMessage(t *testing.T) {
 func TestNewSessionID_EntropyCollisionResistance(t *testing.T) {
 	t.Parallel()
 
-	// Same timestamp + same message should still produce distinct IDs
-	// — that's the whole point of the entropy suffix.
+	// The same timestamp and message still produce distinct IDs.
 	now := time.Date(2026, 5, 4, 14, 30, 45, 0, time.UTC)
 	a := newSessionID(now, "same prompt")
 	b := newSessionID(now, "same prompt")

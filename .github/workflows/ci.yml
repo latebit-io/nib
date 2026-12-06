@@ -31,6 +31,8 @@ jobs:
           cache-dependency-path: "**/go.sum"
       - name: gofmt
         run: make fmt-check
+      - name: Comment length
+        run: make comment-check
       - name: Module tidy
         run: make mod-tidy-check
       - name: Build

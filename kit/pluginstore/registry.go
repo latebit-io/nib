@@ -10,49 +10,35 @@ import (
 	"github.com/latebit-io/nib/kit/internal/atomicfile"
 )
 
-// registryVersion is the schema version of registry.json. Bumped only
-// on a breaking change to the on-disk shape so a future loader can
-// migrate older files.
+// registryVersion is the schema version of registry.json.
 const registryVersion = 1
 
-// InstalledPlugin is one tracked plugin in the store ledger. It records
-// where the plugin came from and the exact commit it resolved to so a
-// re-sync can detect upstream changes, plus the user-controlled state
-// (enabled, trusted, config) that must survive updates.
+// InstalledPlugin is one tracked plugin in the store ledger.
 type InstalledPlugin struct {
-	// ID is the stable store key and on-disk directory name. Derived
-	// from the plugin name (and marketplace, when installed from one).
+	// ID is the store key and directory name.
 	ID string `json:"id"`
 	// Name is the plugin's manifest name.
 	Name string `json:"name"`
-	// Marketplace is the owning marketplace name, empty for a direct
-	// install.
+	// Marketplace is the owning marketplace; empty for direct installs.
 	Marketplace string `json:"marketplace,omitempty"`
 	// Source locates the upstream plugin for re-sync.
 	Source Source `json:"source"`
-	// Pin is the resolved commit SHA (git sources) at last fetch.
+	// Pin is a git source's last fetched commit SHA.
 	Pin string `json:"pin,omitempty"`
 	// Version is the manifest version at last fetch, if any.
 	Version string `json:"version,omitempty"`
-	// Renamed counts the mentions of Claude that became nib when a Claude
-	// Code plugin was last fetched. Zero for a plugin written for nib.
+	// Renamed counts mentions of Claude renamed at last fetch.
 	Renamed int `json:"renamed,omitempty"`
 	// Enabled reports whether the plugin's artifacts are active. Survives
 	// re-sync.
 	Enabled bool `json:"enabled"`
-	// Trusted records that the user approved this plugin to run shell /
-	// hooks (the per-plugin trust gate). Survives re-sync; re-prompted
-	// only when the source identity changes. Honored from M2 onward.
+	// Trusted records user approval to run shell and hooks.
 	Trusted bool `json:"trusted"`
-	// UserConfig holds resolved values for the plugin's userConfig
-	// fields. Survives re-sync. Consumed from M5 onward.
+	// UserConfig holds resolved values for the plugin's userConfig fields.
 	UserConfig map[string]string `json:"userConfig,omitempty"`
 }
 
-// Registry is the persisted store ledger: which marketplaces are known
-// and which plugins are installed. It is nib's first durable settings
-// file. Not safe for concurrent mutation; the owning [Store] serializes
-// access.
+// Registry is the persisted ledger of marketplaces and plugins.
 type Registry struct {
 	// Version is the on-disk schema version.
 	Version int `json:"version"`
@@ -68,12 +54,11 @@ type MarketplaceRef struct {
 	Name string `json:"name"`
 	// Source locates the marketplace repository/directory.
 	Source Source `json:"source"`
-	// Pin is the resolved commit SHA (git sources) at last fetch.
+	// Pin is a git source's last fetched commit SHA.
 	Pin string `json:"pin,omitempty"`
 }
 
-// loadRegistry reads registry.json from path. A missing file yields a
-// fresh empty registry — first run is not an error.
+// loadRegistry reads path, returning an empty registry when missing.
 func loadRegistry(path string) (*Registry, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -89,17 +74,14 @@ func loadRegistry(path string) (*Registry, error) {
 	if r.Version == 0 {
 		r.Version = registryVersion
 	}
-	// Refuse a registry written by a newer nib: loading then save()-ing it
-	// would silently rewrite it as the older schema and could drop fields
-	// the newer version added.
+	// A registry from a newer nib is refused.
 	if r.Version > registryVersion {
 		return nil, fmt.Errorf("pluginstore: registry %s is version %d, newer than supported %d; upgrade nib", path, r.Version, registryVersion)
 	}
 	return &r, nil
 }
 
-// save writes the registry to path atomically (temp file + rename) so a
-// crash mid-write cannot corrupt the ledger.
+// save writes the registry to path atomically.
 func (r *Registry) save(path string) error {
 	r.Version = registryVersion
 	data, err := json.MarshalIndent(r, "", "  ")
@@ -112,18 +94,17 @@ func (r *Registry) save(path string) error {
 	return nil
 }
 
-// pluginIndex returns the index of the plugin with id, or -1.
+// pluginIndex returns the index of plugin id, or -1.
 func (r *Registry) pluginIndex(id string) int {
 	return slices.IndexFunc(r.Plugins, func(p InstalledPlugin) bool { return p.ID == id })
 }
 
-// marketplaceIndex returns the index of the marketplace named n, or -1.
+// marketplaceIndex returns the index of marketplace n, or -1.
 func (r *Registry) marketplaceIndex(n string) int {
 	return slices.IndexFunc(r.Marketplaces, func(m MarketplaceRef) bool { return m.Name == n })
 }
 
-// upsertPlugin inserts or replaces p by ID, preserving nothing — callers
-// carry forward survive-on-update fields before calling.
+// upsertPlugin inserts p or wholly replaces its ID's entry.
 func (r *Registry) upsertPlugin(p InstalledPlugin) {
 	if i := r.pluginIndex(p.ID); i >= 0 {
 		r.Plugins[i] = p

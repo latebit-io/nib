@@ -14,7 +14,7 @@ import (
 	"github.com/latebit-io/nib/kit/event"
 )
 
-// untilDone follows the run until it ends or waits for the person.
+// untilDone observes events until the run ends or waits.
 func untilDone(t *testing.T, c *Conversation) event.AgentDone {
 	t.Helper()
 	deadline := time.After(5 * time.Second)
@@ -34,9 +34,7 @@ func untilDone(t *testing.T, c *Conversation) event.AgentDone {
 	}
 }
 
-// TestSend_RefusedImagesAreNotKept: after a model refused a request, its
-// pictures leave the transcript, where they would fail every later turn;
-// what was said about them stays.
+// TestSend_RefusedImagesAreNotKept checks a refusal drops the transcript's images.
 func TestSend_RefusedImagesAreNotKept(t *testing.T) {
 	after := llmtest.NewScripted(llmtest.Text("ok"))
 	refusal := &llm.StatusError{Provider: "test", StatusCode: 400, Detail: "this model takes no images"}
@@ -75,8 +73,7 @@ func TestSend_RefusedImagesAreNotKept(t *testing.T) {
 	}
 }
 
-// TestSend_ImagesSurviveOtherFailures: a failure that is not a refusal of
-// the request, such as a lost connection or a quota, keeps the pictures.
+// TestSend_ImagesSurviveOtherFailures checks other failures keep the images.
 func TestSend_ImagesSurviveOtherFailures(t *testing.T) {
 	for name, failure := range map[string]error{
 		"connection": errors.New("connection reset"),
@@ -87,7 +84,7 @@ func TestSend_ImagesSurviveOtherFailures(t *testing.T) {
 	}
 }
 
-// imagesKeptAfter checks that a run failing on failure keeps its picture.
+// imagesKeptAfter checks a run failing with failure keeps images.
 func imagesKeptAfter(t *testing.T, failure error) {
 	t.Helper()
 	after := llmtest.NewScripted(llmtest.Text("ok"))
@@ -115,8 +112,7 @@ func imagesKeptAfter(t *testing.T, failure error) {
 	}
 }
 
-// TestSend_ImagesFromAnEarlierTurnAreDropped: a refusal on a turn that
-// brought no image still takes out the images an earlier turn kept.
+// TestSend_ImagesFromAnEarlierTurnAreDropped checks a refusal drops earlier turns' images.
 func TestSend_ImagesFromAnEarlierTurnAreDropped(t *testing.T) {
 	after := llmtest.NewScripted(llmtest.Text("ok"))
 	quota := &llm.StatusError{StatusCode: 429}

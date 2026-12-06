@@ -17,15 +17,14 @@ import (
 	"github.com/latebit-io/nib/kit/internal/userconfig"
 )
 
-// UserConfigName is the file of the person's own server lists, in nib's
-// directory: one for every project, and one for each project by itself.
+// UserConfigName is the file holding the person's server lists.
 const UserConfigName = "mcp.json"
 
-// Scope names a list a server is kept in, as Claude Code names them.
+// Scope names a list a server is kept in.
 type Scope string
 
 const (
-	// ScopeLocal is the person's list for one project, kept outside it.
+	// ScopeLocal is the person's one-project list, kept outside it.
 	ScopeLocal Scope = "local"
 	// ScopeUser is the person's list for every project.
 	ScopeUser Scope = "user"
@@ -33,7 +32,7 @@ const (
 	ScopeProject Scope = "project"
 )
 
-// scopes are every list, in the order a name is looked for.
+// scopes are every list, in name-lookup order.
 var scopes = []Scope{ScopeLocal, ScopeUser, ScopeProject}
 
 // DefaultUserConfigPath returns where the person's own lists are kept.
@@ -43,12 +42,11 @@ func DefaultUserConfigPath() (string, error) { return userconfig.Path(UserConfig
 type Lists struct {
 	// UserFile holds the person's own lists ([DefaultUserConfigPath]).
 	UserFile string
-	// ProjectDir is the project the local and project lists belong to.
+	// ProjectDir is the project for local and project lists.
 	ProjectDir string
 }
 
-// Add keeps s in the list scope names and returns the file written. A
-// server a session would refuse, or a name the list has, is an error.
+// Add keeps s in scope's list, returning the file.
 func (l Lists) Add(scope Scope, s Server) (string, error) {
 	// The name becomes part of its tools' names.
 	if s.Name == "" || sanitize(s.Name) != s.Name {
@@ -63,7 +61,7 @@ func (l Lists) Add(scope Scope, s Server) (string, error) {
 	if scope == ScopeProject {
 		s.Origin = OriginProject
 	}
-	// The checks a session makes, made now: what it would refuse is not kept.
+	// A server a session would refuse is not kept.
 	err := refusal(s, nil, true)
 	if err == nil {
 		_, err = expandHeaders(s.Headers, s.Origin)
@@ -80,8 +78,7 @@ func (l Lists) Add(scope Scope, s Server) (string, error) {
 	})
 }
 
-// Remove takes the server called name out of the list scope names, or,
-// with no scope, out of the one list that has it. It returns that list.
+// Remove deletes name from a list, returning that scope.
 func (l Lists) Remove(scope Scope, name string) (Scope, error) {
 	if scope == "" {
 		var in []string
@@ -112,14 +109,13 @@ func (l Lists) Remove(scope Scope, name string) (Scope, error) {
 	return scope, err
 }
 
-// edit changes one list under the file's lock and writes the file back,
-// keeping what else it holds. It returns the file's path.
+// edit changes one list under lock, rewriting its file.
 func (l Lists) edit(scope Scope, change func(servers map[string]any) error) (string, error) {
 	path, _, err := l.locate(scope)
 	if err != nil {
 		return "", err
 	}
-	// The project's file is not locked: a lock file would sit in the repository.
+	// The project's file is not locked.
 	if scope != ScopeProject {
 		unlock, err := filelock.Lock(path + ".lock")
 		if err != nil {
@@ -134,7 +130,7 @@ func (l Lists) edit(scope Scope, change func(servers map[string]any) error) (str
 	if err := change(servers); err != nil {
 		return "", err
 	}
-	// Written as a person would: & and < in a command stay themselves.
+	// & and < in a command are written unescaped.
 	var data bytes.Buffer
 	enc := json.NewEncoder(&data)
 	enc.SetEscapeHTML(false)
@@ -142,7 +138,7 @@ func (l Lists) edit(scope Scope, change func(servers map[string]any) error) (str
 	if err := enc.Encode(doc); err != nil {
 		return "", fmt.Errorf("mcp: %s: %w", path, err)
 	}
-	// A file over the size that is read would lose every server in it.
+	// A file over maxConfigBytes is not written.
 	if data.Len() > maxConfigBytes {
 		return "", fmt.Errorf("mcp: %s would be over %d bytes; nothing was changed", path, maxConfigBytes)
 	}
@@ -152,8 +148,7 @@ func (l Lists) edit(scope Scope, change func(servers map[string]any) error) (str
 	return path, nil
 }
 
-// locate returns the file of a scope's list and the keys that lead to
-// the object holding its "mcpServers".
+// locate returns scope's file and the keys to "mcpServers".
 func (l Lists) locate(scope Scope) (path string, keys []string, err error) {
 	if scope == ScopeUser {
 		return l.UserFile, nil, nil
@@ -170,9 +165,7 @@ func (l Lists) locate(scope Scope) (path string, keys []string, err error) {
 	return "", nil, fmt.Errorf("mcp: unknown scope %q (local, user or project)", scope)
 }
 
-// load reads a scope's file into doc and returns its servers, a map
-// inside doc that is made when absent. perm is the mode to write with:
-// private for the person's file, the project's own for the project's.
+// load reads scope's file into doc, servers and perm.
 func (l Lists) load(scope Scope) (doc, servers map[string]any, perm os.FileMode, err error) {
 	path, keys, err := l.locate(scope)
 	if err != nil {
@@ -189,7 +182,7 @@ func (l Lists) load(scope Scope) (doc, servers map[string]any, perm os.FileMode,
 	case err != nil:
 		return nil, nil, 0, fmt.Errorf("mcp: %w", err)
 	default:
-		// Numbers are kept as written: this file is only passed through.
+		// Numbers are kept as written.
 		dec := json.NewDecoder(bytes.NewReader(data))
 		dec.UseNumber()
 		if err := dec.Decode(&doc); err != nil {
@@ -198,7 +191,7 @@ func (l Lists) load(scope Scope) (doc, servers map[string]any, perm os.FileMode,
 		if doc == nil {
 			doc = map[string]any{}
 		}
-		// The project's file keeps its mode; the person's is made private.
+		// The project's file keeps its own mode.
 		if info, err := os.Stat(path); err == nil && scope == ScopeProject {
 			perm = info.Mode().Perm()
 		}
@@ -218,8 +211,7 @@ func (l Lists) load(scope Scope) (doc, servers map[string]any, perm os.FileMode,
 	return doc, at, perm, nil
 }
 
-// readUser reads the person's own lists: the one for projectDir, which
-// wins a name, then the one for every project.
+// readUser reads the person's lists, projectDir's before every project's.
 func readUser(path, projectDir string) ([]Server, []Refusal, error) {
 	data, err := filecap.Read(path, maxConfigBytes, "MCP config")
 	if errors.Is(err, fs.ErrNotExist) {
@@ -238,7 +230,7 @@ func readUser(path, projectDir string) ([]Server, []Refusal, error) {
 	var refused []Refusal
 	read := func(data []byte, scope Scope) error {
 		found, bad, err := parseConfig(data, path, OriginUser, scope, "")
-		// A name the project's own list has is that list's: not a clash.
+		// Names the projectDir list already has are dropped.
 		found = slices.DeleteFunc(found, func(s Server) bool {
 			return slices.ContainsFunc(servers, func(have Server) bool { return have.Name == s.Name })
 		})

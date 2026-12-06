@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// kept lists the servers of cfg with the list each is kept in.
+// kept lists each server's name with its scope.
 func kept(servers []Server) string {
 	var out []string
 	for _, s := range servers {
@@ -16,13 +16,12 @@ func kept(servers []Server) string {
 	return strings.Join(out, " ")
 }
 
-// TestLists: a server kept in each list is found by a session of that
-// project, the local one only there, and what else a file holds stays.
+// TestLists checks sessions find servers kept in each list.
 func TestLists(t *testing.T) {
 	project, other := t.TempDir(), t.TempDir()
 	file := filepath.Join(t.TempDir(), "nib", UserConfigName)
 	lists := Lists{UserFile: file, ProjectDir: project}
-	// A file left readable by others, holding null, is taken over as empty.
+	// A world-readable file holding null is taken as empty.
 	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -70,8 +69,7 @@ func TestLists(t *testing.T) {
 	}
 }
 
-// TestLists_Refusals: a taken name, a bad name and a server a session
-// would refuse are not written.
+// TestLists_Refusals checks taken, bad and refused servers stay unwritten.
 func TestLists_Refusals(t *testing.T) {
 	file := filepath.Join(t.TempDir(), UserConfigName)
 	lists := Lists{UserFile: file, ProjectDir: t.TempDir()}
@@ -101,8 +99,7 @@ func TestLists_Refusals(t *testing.T) {
 	}
 }
 
-// TestLists_Remove: without a scope the one list that has the name
-// loses it; a name in two lists must be told apart.
+// TestLists_Remove checks removal without a scope, ambiguous names included.
 func TestLists_Remove(t *testing.T) {
 	file := filepath.Join(t.TempDir(), UserConfigName)
 	lists := Lists{UserFile: file, ProjectDir: t.TempDir()}

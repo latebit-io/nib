@@ -10,9 +10,7 @@ import (
 	"syscall"
 )
 
-// Lock blocks until it holds an exclusive flock on path (created 0600,
-// parent 0700, if missing) and returns the release func. The kernel drops
-// the lock if the process dies, so a crash never wedges other processes.
+// Lock blocks until it holds path's exclusive flock.
 func Lock(path string) (unlock func(), err error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, fmt.Errorf("filelock: create dir: %w", err)
@@ -22,7 +20,7 @@ func Lock(path string) (unlock func(), err error) {
 		return nil, fmt.Errorf("filelock: open: %w", err)
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
-		_ = f.Close() // the flock error is the one worth reporting
+		_ = f.Close() // close error dropped
 		return nil, fmt.Errorf("filelock: flock %s: %w", path, err)
 	}
 	return func() {

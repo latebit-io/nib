@@ -12,9 +12,7 @@ import (
 // loginUsage is `nib login`'s help line.
 const loginUsage = "usage: nib login [--root <path>] <profile>   sign in to a model profile's provider (chatgpt, copilot)"
 
-// runLogin is `nib login`: it signs the person in to the named model
-// profile's provider and keeps the sign-in, which later sessions use
-// and refresh.
+// runLogin is `nib login`: it stores a provider sign-in.
 func runLogin(args []string) error {
 	root, rest, err := parseRooted("login", loginUsage, args)
 	if err != nil {

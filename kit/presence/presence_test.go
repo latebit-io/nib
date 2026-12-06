@@ -59,7 +59,7 @@ func started() (*Tracker, func(event.Event)) {
 }
 
 // TestTracker_Status: turns mean working, a question blocked (the newest
-// one while several wait), a reply or the end idle; nothing is said twice.
+// one while several wait), a reply or the end done; nothing is said twice.
 func TestTracker_Status(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tr, observe := started()
@@ -86,7 +86,7 @@ func TestTracker_Status(t *testing.T) {
 		observe(event.AgentWaiting{})
 		synctest.Wait()
 		observe(event.AgentDone{})
-		check(t, r, "idle", "working", "blocked approve bash", "blocked a form", "blocked approve bash", "working", "idle")
+		check(t, r, "idle", "working", "blocked approve bash", "blocked a form", "blocked approve bash", "working", "done")
 	})
 }
 
@@ -281,7 +281,7 @@ func TestTracker_Nil(t *testing.T) {
 
 // TestState_String: the names a log shows.
 func TestState_String(t *testing.T) {
-	for s, want := range map[State]string{0: "unknown", Idle: "idle", Working: "working", Blocked: "blocked"} {
+	for s, want := range map[State]string{0: "unknown", Idle: "idle", Done: "done", Working: "working", Blocked: "blocked"} {
 		if got := s.String(); got != want {
 			t.Errorf("%d.String() = %q; want %q", s, got, want)
 		}

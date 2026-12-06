@@ -62,11 +62,13 @@ func open(context.Context, extension.Env) (extension.Extension, error) {
 	bin, pane := os.Getenv("HERDR_BIN_PATH"), os.Getenv("HERDR_PANE_ID")
 	var r presence.Reporter
 	switch {
+	// Herdr Core sets none of these, so with both the multiplexer runs
+	// inside its terminal, and nib's tty is the multiplexer's pane.
+	case os.Getenv("HERDR_ENV") == "1" && bin != "" && pane != "":
+		r = &reporter{bin: bin, pane: pane, in: here}
 	// Windows has no /dev/tty for the terminal's escape sequences.
 	case os.Getenv("HC_TERMINAL_ID") != "" && runtime.GOOS != "windows":
 		r = &terminal{path: tty, in: here}
-	case os.Getenv("HERDR_ENV") == "1" && bin != "" && pane != "":
-		r = &reporter{bin: bin, pane: pane, in: here}
 	default:
 		return extension.Extension{}, nil
 	}

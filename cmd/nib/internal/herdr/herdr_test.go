@@ -70,13 +70,18 @@ func TestUnshow(t *testing.T) {
 }
 
 // TestOpen_Core: in a Herdr Core terminal the extension brings the
-// terminal's reporter, even where the multiplexer's variables are set too.
+// terminal's reporter; in a multiplexer pane inside one, the pane's.
 func TestOpen_Core(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("no /dev/tty")
 	}
 	inHerdr(t, "t9")
 	ext, err := open(context.Background(), extension.Env{})
+	if _, ok := ext.Reporter.(*reporter); err != nil || !ok {
+		t.Errorf("multiplexer inside Herdr Core: %+v, %v; want the pane's reporter", ext, err)
+	}
+	t.Setenv("HERDR_ENV", "")
+	ext, err = open(context.Background(), extension.Env{})
 	if r, ok := ext.Reporter.(*terminal); err != nil || !ok || r.path != tty || r.in != here {
 		t.Errorf("in Herdr Core: %+v, %v; want the terminal's reporter", ext, err)
 	}

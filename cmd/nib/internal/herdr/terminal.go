@@ -36,8 +36,9 @@ type terminal struct {
 	in   *sessions
 }
 
-// Report implements [presence.Reporter]. It writes under the lock, so
-// the terminal gets the sessions' records in the order they are made.
+// Report implements [presence.Reporter], under the lock so records keep
+// their order. It waits for a terminal that stops reading, as nib's own
+// output there does: macOS cannot cancel a write to /dev/tty.
 func (r *terminal) Report(_ context.Context, s presence.Status) error {
 	if _, ok := codes[s.State]; !ok {
 		return fmt.Errorf("herdr: no state for %v", s.State)

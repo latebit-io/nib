@@ -208,6 +208,9 @@ func (s *session) switchTo(profile, model string, fresh bool) (saved string, err
 	if profile == "" && s.signedOut() && named(s.resolved) {
 		profile = s.resolved.Profile
 	}
+	if profile != "" && profile != s.resolved.Profile && projectSet(s.root, profile) {
+		return "", projectSetError(profile)
+	}
 	if profile != "" && (fresh || profile != s.resolved.Profile || s.signedOut()) {
 		r, err := nib.UseProfile(s.root, profile)
 		if err != nil {
@@ -243,9 +246,14 @@ func saveChoice(root string, chosen *llmconfig.Resolved, model string) string {
 	if !named(chosen) {
 		return "It is not saved: with no profile chosen, sessions take the model from LLM_MODEL."
 	}
-	// Only a profile every project has is saved for all.
-	if global, _ := llmconfig.Resolve(""); !slices.Contains(global.ProfileNames(), profile) {
+	// Only a profile every project shares unchanged is saved.
+	global, _ := llmconfig.Resolve("")
+	here, _ := llmconfig.Resolve(root)
+	switch own, ok := global.Profiles[profile]; {
+	case !ok:
 		return "It is this project's profile, so the choice is not saved."
+	case !sameProvider(own, here.Profiles[profile]):
+		return "This project's llm.json gives it another address, key or sign-in, so the choice is not saved."
 	}
 	if err := llmconfig.SaveSelection(profile, model); err != nil {
 		return notSaved + err.Error()
@@ -257,11 +265,45 @@ func saveChoice(root string, chosen *llmconfig.Resolved, model string) string {
 	case start.Profile != profile || start.Model != chosen.Model:
 		return "It is saved, but the environment or this project's llm.json sets what sessions here start with."
 	case !start.HasProvider() && savedKeyHidden(root, profile):
-		return "It is saved; sessions start with it once LLM_BASE_URL is unset."
+		return "It is saved, but sessions here start signed out: LLM_BASE_URL points elsewhere, so a saved key is not used."
 	case !start.HasProvider():
 		return "It is saved, but its credentials are gone: a new session would start signed out."
 	}
 	return savedForLater
+}
+
+// projectSet reports a profile whose credentials' destination root's project chose.
+func projectSet(root, profile string) bool {
+	global, _ := llmconfig.Resolve("")
+	here, _ := llmconfig.Resolve(root)
+	return projectLocked(global, here, profile)
+}
+
+// projectLocked is projectSet for configurations already read.
+func projectLocked(global, here *llmconfig.Config, profile string) bool {
+	// An unknown name, or the start-up profile, is not locked.
+	if _, known := here.Profiles[profile]; !known || here.Active == profile {
+		return false
+	}
+	own, ok := global.Profiles[profile]
+	return !ok || !sameProvider(own, here.Profiles[profile])
+}
+
+// projectSetNote describes a project-set profile in lists.
+const projectSetNote = "set by this project's llm.json: start a session on it to use it"
+
+// projectSetError refuses a mid-session switch to a project-set profile.
+func projectSetError(profile string) error {
+	return fmt.Errorf("%s gets its address, key or sign-in from this project's llm.json, so it is not switched to "+
+		"mid-session: to use it, name it as \"active\" there and start a new session", profile)
+}
+
+// sameProvider reports a and b sharing address, key and sign-in.
+func sameProvider(a, b llmconfig.Profile) bool {
+	address := func(p llmconfig.Profile) string {
+		return strings.TrimRight(cmp.Or(p.BaseURL, llmconfig.DefaultBaseURL), "/")
+	}
+	return address(a) == address(b) && a.APIKeyEnv == b.APIKeyEnv && a.OAuthProvider == b.OAuthProvider && a.API == b.API
 }
 
 // where names the profile a session runs on.
@@ -472,6 +514,8 @@ func inUse(root string, p nib.ProfileState, inSession bool) string {
 func profileTable(root string, states []nib.ProfileState, current string, inSession bool) string {
 	var b strings.Builder
 	w := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
+	global, _ := llmconfig.Resolve("")
+	here, _ := llmconfig.Resolve(root)
 	for _, p := range states {
 		mark, state := " ", "ready"
 		if p.Name == current {
@@ -481,6 +525,8 @@ func profileTable(root string, states []nib.ProfileState, current string, inSess
 		switch {
 		case p.Name == current && inSession:
 			state = inUse(root, p, inSession)
+		case inSession && projectLocked(global, here, p.Name):
+			state = projectSetNote
 		case !p.Ready:
 			state = waiting(root, p, inSession)
 		}
@@ -520,6 +566,8 @@ func (c loginCommand) Handle(ctx context.Context, sess command.Session, args str
 		return errors.New("an empty name is not a profile")
 	case reserved(name):
 		return fmt.Errorf("%q is not a name a profile can be set up under: rename the profile", name)
+	case name != s.resolved.Profile && projectSet(s.root, name):
+		return projectSetError(name)
 	}
 	r, err := nib.UseProfile(s.root, name)
 	if err != nil {
@@ -553,6 +601,8 @@ func (c loginCommand) Handle(ctx context.Context, sess command.Session, args str
 func (s *session) modelSetting() acp.Option {
 	opt := acp.Option{ID: modelOption, Name: "Model", Category: "model", Current: s.resolved.Profile}
 	listed := false
+	global, _ := llmconfig.Resolve("")
+	here, _ := llmconfig.Resolve(s.root)
 	for _, p := range nib.Profiles(s.root) {
 		// These two values name no profile in the setting.
 		if reserved(p.Name) {
@@ -564,6 +614,8 @@ func (s *session) modelSetting() acp.Option {
 			listed = true
 			choice.Name = p.Name + ": " + s.resolved.Model
 			choice.Description = inUse(s.root, p, true)
+		case projectLocked(global, here, p.Name):
+			choice.Description = projectSetNote
 		case !p.Ready:
 			choice.Description = waiting(s.root, p, true)
 		}

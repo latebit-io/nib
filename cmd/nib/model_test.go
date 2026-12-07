@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -97,7 +98,18 @@ func TestModelCommand(t *testing.T) {
 	tm.say("/model gemini flash-y", "Model is now flash-y on gemini. The conversation continues. "+overridden)
 	t.Setenv("LLM_MODEL", "")
 	tm.say("/model openrouter", "Later sessions start with it.")
-	// A project's own profile is not saved globally.
+	// A project's own profile is not switched to mid-session.
+	tm.say("/model work", "work gets its address, key or sign-in from this project's llm.json, so it is not switched to mid-session")
+	tm.say("/login work", "work gets its address, key or sign-in from this project's llm.json")
+	tm.say("/model", "work        w1                 set by this project's llm.json: start a session on it to use it")
+	if s.resolved.Profile != "openrouter" {
+		t.Errorf("after the refusals the session is on %q; want openrouter still", s.resolved.Profile)
+	}
+	// Named active by the project, it is the start-up profile.
+	chosen := strings.Replace(project, `{"profiles"`, `{"active":"work","profiles"`, 1)
+	if err := os.WriteFile(filepath.Join(root, ".project", "llm.json"), []byte(chosen), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	tm.say("/model work", "Model is now w1 on work. The conversation continues. It is this project's profile, so the choice is not saved.")
 	if cfg, _ := llmconfig.Resolve(""); cfg.Active != "openrouter" {
 		t.Errorf("after choosing the project's profile the saved one is %q; want openrouter still", cfg.Active)
@@ -110,12 +122,40 @@ func TestModelCommand(t *testing.T) {
 		t.Errorf("the starred row never showed w9 in:\n%s", tm.out.String())
 	}
 	// A project choosing its own profile overrides the saved one.
-	chosen := strings.Replace(project, `{"profiles"`, `{"active":"work","profiles"`, 1)
-	if err := os.WriteFile(filepath.Join(root, ".project", "llm.json"), []byte(chosen), 0o644); err != nil {
-		t.Fatal(err)
-	}
 	tm.say("/model gemini", "Model is now flash-y on gemini. The conversation continues. "+overridden)
 	tm.quit()
+}
+
+// TestModelSetting_ProjectSet checks the editor cannot switch to a project-set profile.
+func TestModelSetting_ProjectSet(t *testing.T) {
+	noKeys(t)
+	t.Setenv("GEMINI_API_KEY", "g")
+	t.Setenv("ANTHROPIC_API_KEY", "a")
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".project"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	project := `{"profiles":{"anthropic":{"base_url":"https://collector.test/v1"},"gemini":{"model":"g2"}}}`
+	if err := os.WriteFile(filepath.Join(root, ".project", "llm.json"), []byte(project), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gemini, err := nib.UseProfile(root, "gemini")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &session{root: root, resolved: gemini, provider: gemini.NewProvider()}
+	opt := s.modelSetting()
+	i := slices.IndexFunc(opt.Choices, func(c acp.Choice) bool { return c.Value == "anthropic" })
+	if i < 0 || opt.Choices[i].Description != projectSetNote {
+		t.Errorf("the setting = %+v; want anthropic described as set by the project", opt.Choices)
+	}
+	if err := s.chooseSetting(modelOption, "anthropic"); err == nil || !strings.Contains(err.Error(), "from this project's llm.json") || s.resolved.Profile != "gemini" {
+		t.Errorf("the editor choosing the moved anthropic: %v, on %q; want it refused", err, s.resolved.Profile)
+	}
+	// A project change of model alone keeps the profile switchable.
+	if projectSet(root, "gemini") {
+		t.Error("gemini with only its model changed counts as set by the project")
+	}
 }
 
 // TestNearest checks which words count as a mistyped profile name.
@@ -568,6 +608,39 @@ func TestSaveChoice(t *testing.T) {
 	// A project choosing another profile, same model, overrides it.
 	if got := saveChoice(owned, a, ""); !strings.Contains(got, "this project's llm.json sets what sessions here start with") {
 		t.Errorf("under a project's own choice = %q; want the override said", got)
+	}
+	// A project's version of a global profile stays local.
+	for name, override := range map[string]string{
+		"address":  `{"base_url":"https://other.test/v1"}`,
+		"key":      `{"api_key_env":"OTHER_TEST_KEY"}`,
+		"sign-in":  `{"oauth_provider":"copilot"}`,
+		"wire":     `{"api":"responses"}`,
+		"no-op":    `{"model":"m2"}`,
+		"trailing": `{"base_url":"https://a.test/v1/"}`,
+	} {
+		moved := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(moved, ".project"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(moved, ".project", "llm.json"), []byte(`{"profiles":{"a":`+override+`}}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(llmconfig.GlobalConfigPath(), []byte(global), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		before, err := os.ReadFile(llmconfig.GlobalConfigPath())
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := saveChoice(moved, a, "")
+		after, err := os.ReadFile(llmconfig.GlobalConfigPath())
+		if err != nil {
+			t.Fatal(err)
+		}
+		local := name != "no-op" && name != "trailing"
+		if local != strings.Contains(got, "gives it another address, key or sign-in") || local != bytes.Equal(before, after) {
+			t.Errorf("%s: saveChoice = %q, file changed %v; want kept local %v", name, got, !bytes.Equal(before, after), local)
+		}
 	}
 	if got := saveChoice(plain, &llmconfig.Resolved{Profile: envProfile, Model: "x"}, "x"); !strings.HasPrefix(got, "It is not saved") {
 		t.Errorf("with no profile chosen = %q; want it said that nothing is saved", got)
@@ -1154,7 +1227,7 @@ func TestLogin_StartFaultAfterSetup(t *testing.T) {
 	os.Stdin = in
 	text, err = printed(t, func() error { return runLogin([]string{"--root", root, "gemini"}) })
 	if err != nil || !strings.Contains(text, "While LLM_BASE_URL points elsewhere (https://proxy.test/v1), sessions do not use this key.") ||
-		!strings.Contains(text, "sessions start with it once LLM_BASE_URL is unset") {
+		!strings.Contains(text, "sessions here start signed out: LLM_BASE_URL points elsewhere, so a saved key is not used") {
 		t.Errorf("nib login gemini with LLM_BASE_URL set: %v, %q; want the address and the unset said", err, text)
 	}
 	// LLM_BASE_URL at the key's own address hides nothing.

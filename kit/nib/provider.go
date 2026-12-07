@@ -262,6 +262,9 @@ func Login(ctx context.Context, dir, profile string, opts LoginOptions) error {
 	if err := r.Validate(); err != nil {
 		return fmt.Errorf("nib: %w", err)
 	}
+	if err := signInDestination(r); err != nil {
+		return err
+	}
 	store, err := oauthStore()
 	if err != nil {
 		return err

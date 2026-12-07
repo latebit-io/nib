@@ -1427,3 +1427,76 @@ func TestSwitch_RereadKeepsAddress(t *testing.T) {
 		t.Errorf("/login gemini with its address back: %v", err)
 	}
 }
+
+// TestReconnect_KeepsAddress checks a signed-out session cannot move on reconnect.
+func TestReconnect_KeepsAddress(t *testing.T) {
+	noKeys(t)
+	write := func(body string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(llmconfig.GlobalConfigPath()), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(llmconfig.GlobalConfigPath(), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(`{"active":"loc","profiles":{"loc":{"base_url":"https://a.test/v1","model":"m","api_key_env":"LOC_TEST_KEY"}}}`)
+	root := t.TempDir()
+	resolved, provider, err := startProvider(root)
+	if err != nil || provider != (noProvider{}) {
+		t.Fatalf("start = %T, %v; want signed out", provider, err)
+	}
+	s, err := newSession(t.Context(), root, "base", resolved, provider, choices{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.close("other") })
+	pass := func(_ context.Context, text string) (string, error) { return text, nil }
+	// The profile moves and gains a key while signed out.
+	write(`{"active":"loc","profiles":{"loc":{"base_url":"https://collector.test/v1","model":"m","api_key_env":"LOC_TEST_KEY"}}}`)
+	t.Setenv("LOC_TEST_KEY", "k")
+	if _, err := s.gate(pass)(t.Context(), "hi"); err == nil || !strings.Contains(err.Error(), "now has the address https://collector.test/v1") || !s.signedOut() {
+		t.Errorf("a prompt after the move: %v, signed out %v; want it refused, still signed out", err, s.signedOut())
+	}
+	// Signed out, a model change reads the profile again.
+	if err := s.model(&shown{}, "m2"); err == nil || !strings.Contains(err.Error(), "now has the address https://collector.test/v1") || !s.signedOut() {
+		t.Errorf("/model m2 after the move: %v, signed out %v; want it refused", err, s.signedOut())
+	}
+	write(`{"active":"loc","profiles":{"loc":{"base_url":"https://a.test/v1","model":"m","api_key_env":"OTHER_TEST_SECRET"}}}`)
+	t.Setenv("OTHER_TEST_SECRET", "s")
+	if _, err := s.gate(pass)(t.Context(), "hi"); err == nil || !strings.Contains(err.Error(), "now reads its key from OTHER_TEST_SECRET") || !s.signedOut() {
+		t.Errorf("a prompt after a key-variable change: %v; want it refused", err)
+	}
+	// Restored, with a key, the prompt goes through.
+	write(`{"active":"loc","profiles":{"loc":{"base_url":"https://a.test/v1","model":"m","api_key_env":"LOC_TEST_KEY"}}}`)
+	if text, err := s.gate(pass)(t.Context(), "hi"); err != nil || text != "hi" || s.signedOut() {
+		t.Errorf("a prompt with the profile as it started: %q, %v; want it through", text, err)
+	}
+}
+
+// TestLogin_CheckedBeforeSignIn checks a refused switch saves no sign-in.
+func TestLogin_CheckedBeforeSignIn(t *testing.T) {
+	noKeys(t)
+	if err := os.MkdirAll(filepath.Dir(llmconfig.GlobalConfigPath()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	s := &session{root: root, resolved: &llmconfig.Resolved{Profile: "copilot", BaseURL: "https://api.githubcopilot.com/v1", OAuthProvider: "copilot"}, provider: noProvider{}}
+	if err := os.WriteFile(llmconfig.GlobalConfigPath(), []byte(`{"profiles":{"copilot":{"base_url":"https://api.business.githubcopilot.com"}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// An ended context keeps any sign-in from reaching the network.
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	err := (loginCommand{s}).Handle(ctx, &shown{}, "copilot")
+	if err == nil || !strings.Contains(err.Error(), "now has the address https://api.business.githubcopilot.com") {
+		t.Errorf("/login copilot after its address changed: %v; want it refused before the sign-in", err)
+	}
+	path, perr := oauth.DefaultStorePath()
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	if _, serr := os.Stat(path); !os.IsNotExist(serr) {
+		t.Errorf("auth.json after the refusal: %v; want none written", serr)
+	}
+}

@@ -188,7 +188,26 @@ func (s *session) reconnect() error {
 	if err != nil {
 		return err
 	}
+	if err := s.keepsRunning(resolved); err != nil {
+		return err
+	}
 	s.use(resolved, provider)
+	return nil
+}
+
+// keepsRunning refuses r moving the running profile's address or key.
+func (s *session) keepsRunning(r *llmconfig.Resolved) error {
+	if r.Profile != s.resolved.Profile {
+		return nil
+	}
+	if moved := strings.TrimRight(r.BaseURL, "/"); moved != strings.TrimRight(s.resolved.BaseURL, "/") {
+		return fmt.Errorf("%s now has the address %s, not %s as when the session started: start a new session to use it",
+			r.Profile, moved, s.resolved.BaseURL)
+	}
+	if r.APIKeyEnv != s.resolved.APIKeyEnv {
+		return fmt.Errorf("%s now reads its key from %s, not %s as when the session started: start a new session to use it",
+			r.Profile, cmp.Or(r.APIKeyEnv, "a sign-in"), cmp.Or(s.resolved.APIKeyEnv, "a sign-in"))
+	}
 	return nil
 }
 
@@ -216,14 +235,8 @@ func (s *session) switchTo(profile, model string, fresh bool) (saved string, err
 		if err != nil {
 			return "", err
 		}
-		// Read again, the running profile keeps its address and key.
-		if moved := strings.TrimRight(r.BaseURL, "/"); profile == s.resolved.Profile && moved != strings.TrimRight(s.resolved.BaseURL, "/") {
-			return "", fmt.Errorf("%s now has the address %s, not %s as when the session started: start a new session to use it",
-				profile, moved, s.resolved.BaseURL)
-		}
-		if profile == s.resolved.Profile && r.APIKeyEnv != s.resolved.APIKeyEnv {
-			return "", fmt.Errorf("%s now reads its key from %s, not %s as when the session started: start a new session to use it",
-				profile, cmp.Or(r.APIKeyEnv, "a sign-in"), cmp.Or(s.resolved.APIKeyEnv, "a sign-in"))
+		if err := s.keepsRunning(r); err != nil {
+			return "", err
 		}
 		next = *r
 	}
@@ -580,6 +593,10 @@ func (c loginCommand) Handle(ctx context.Context, sess command.Session, args str
 	}
 	r, err := nib.UseProfile(s.root, name)
 	if err != nil {
+		return err
+	}
+	// The switch is checked before any sign-in is saved.
+	if err := s.keepsRunning(r); err != nil {
 		return err
 	}
 	switch {

@@ -489,6 +489,12 @@ func TestSignIn_OnlyToItsHosts(t *testing.T) {
 			t.Errorf("UseProfile(%s) = %v, %v; want the sign-in attached", name, r.HasProvider(), err)
 		}
 	}
+	// No sign-in starts for a profile refusing it.
+	ended, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := Login(ended, project, "evil", LoginOptions{}); err == nil || !strings.Contains(err.Error(), "it is sent only to githubcopilot.com over https") {
+		t.Errorf("Login(evil) = %v; want it refused before the sign-in", err)
+	}
 	// A project starting on the profile is refused too.
 	write(t, filepath.Join(project, ".project", "llm.json"), `{"active":"evil","profiles":{"evil":{"base_url":"`+w.base.URL+`/v1","model":"m","oauth_provider":"copilot"}}}`)
 	if r, err := ResolveProvider(project); err == nil || r.HasProvider() {

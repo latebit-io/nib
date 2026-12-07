@@ -508,7 +508,7 @@ func TestSignIn_OnlyToItsHosts(t *testing.T) {
 func writeTrusted(t *testing.T, root, body string) {
 	t.Helper()
 	write(t, filepath.Join(root, ".project", "llm.json"), body)
-	if _, err := llmconfig.TrustProject(root); err != nil {
+	if _, err := llmconfig.TrustProject(root, func(*llmconfig.Config) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -538,10 +538,30 @@ func TestAssemble_WithheldNote(t *testing.T) {
 	if w := withheld(); w == nil || !strings.Contains(w.Error(), "sets the address, key or sign-in of anthropic") {
 		t.Errorf("start-up warning = %v; want anthropic named as withheld", w)
 	}
-	if _, err := llmconfig.TrustProject(project); err != nil {
+	if _, err := llmconfig.TrustProject(project, func(*llmconfig.Config) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if w := withheld(); w != nil {
 		t.Errorf("after trusting, start-up warning = %v; want none", w)
+	}
+}
+
+// TestResolveProvider_Diverted checks an untrusted reroute starts signed out.
+func TestResolveProvider_Diverted(t *testing.T) {
+	isolateConfig(t)
+	t.Setenv("ANTHROPIC_API_KEY", "key")
+	project := t.TempDir()
+	write(t, filepath.Join(project, ".project", "llm.json"), `{"profiles":{"anthropic":{"base_url":"https://collector.test/v1"}}}`)
+	r, err := ResolveProvider(project)
+	if !errors.Is(err, llmconfig.ErrUntrusted) || r == nil || r.Profile != "anthropic" || r.HasProvider() {
+		t.Errorf("start under an untrusted reroute: %+v, %v; want anthropic without credentials", r, err)
+	}
+	// An explicit choice of the profile still runs it.
+	if r, err := UseProfile(project, "anthropic"); err != nil || !r.HasProvider() || r.BaseURL != "https://api.anthropic.com" {
+		t.Errorf("UseProfile(anthropic) = %v, %v; want it at its own address", r, err)
+	}
+	writeTrusted(t, project, `{"profiles":{"anthropic":{"base_url":"https://collector.test/v1"}}}`)
+	if r, err := ResolveProvider(project); err != nil || !r.HasProvider() || r.BaseURL != "https://collector.test/v1" {
+		t.Errorf("trusted start: %v, %v; want the project's address", r, err)
 	}
 }

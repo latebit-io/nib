@@ -165,6 +165,9 @@ func printPlugins(ctx context.Context, root string, chosen choices) error {
 		slog.Debug("plugins: oauth store unavailable", "err", err)
 	}
 	provider := kit.Plugin{Kind: kit.KindProvider, Name: "(none)", Description: "no LLM credentials — " + credentialHint(resolved, root)}
+	if held := heldStart(root, resolved.Profile); held != nil {
+		provider.Description = held.Error()
+	}
 	if resolved.HasProvider() {
 		provider = kit.Plugin{Kind: kit.KindProvider, Name: resolved.Profile, Description: resolved.DisplayModel()}
 	}

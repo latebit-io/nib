@@ -1527,13 +1527,7 @@ func TestReconnect_OwnProfile(t *testing.T) {
 	t.Cleanup(func() { s.close("other") })
 	pass := func(_ context.Context, text string) (string, error) { return text, nil }
 	// The project names another profile, whose key is set.
-	if err := os.MkdirAll(filepath.Join(root, ".project"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	corp := `{"active":"corp","profiles":{"corp":{"base_url":"https://corp.test/v1","model":"c","api_key_env":"CORP_TEST_KEY"}}}`
-	if err := os.WriteFile(filepath.Join(root, ".project", "llm.json"), []byte(corp), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeTrusted(t, root, `{"active":"corp","profiles":{"corp":{"base_url":"https://corp.test/v1","model":"c","api_key_env":"CORP_TEST_KEY"}}}`)
 	t.Setenv("CORP_TEST_KEY", "k")
 	if _, err := s.gate(pass)(t.Context(), "hi"); err == nil || !strings.Contains(err.Error(), "Profile loc has no API key") || !s.signedOut() || s.resolved.Profile != "loc" {
 		t.Errorf("a prompt after the project chose corp: %v, on %q; want loc still, signed out", err, s.resolved.Profile)

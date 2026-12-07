@@ -426,7 +426,7 @@ func TestTrust_BoundToContent(t *testing.T) {
 	if cfg, _ := resolveWithPaths(globalPath, root); cfg.Profiles["anthropic"].API != "" || cfg.Profiles["corp"] != (Profile{}) || cfg.Profiles["openrouter"].OAuthProvider != "" {
 		t.Errorf("untrusted, anthropic api %q, corp %+v, openrouter sign-in %q; want none", cfg.Profiles["anthropic"].API, cfg.Profiles["corp"], cfg.Profiles["openrouter"].OAuthProvider)
 	}
-	cfg, err := trustWithPaths(globalPath, root)
+	cfg, err := trustWithPaths(globalPath, root, approveAll)
 	if err != nil || cfg.Profiles["anthropic"].BaseURL != "https://proxy.test/v1" {
 		t.Fatalf("trust = %+v, %v; want the approved file back", cfg, err)
 	}
@@ -468,7 +468,7 @@ func TestTrust_BoundToContent(t *testing.T) {
 	if err != nil || info.Mode().Perm() != 0o600 {
 		t.Errorf("trust store: %v, %v; want it written 0600", info, err)
 	}
-	if _, err := trustWithPaths(globalPath, t.TempDir()); err == nil || !strings.Contains(err.Error(), "no .project/llm.json to trust") {
+	if _, err := trustWithPaths(globalPath, t.TempDir(), approveAll); err == nil || !strings.Contains(err.Error(), "no .project/llm.json to trust") {
 		t.Errorf("trusting a project without the file: %v; want it refused", err)
 	}
 }
@@ -478,7 +478,7 @@ func TestResolve(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			globalPath, projectRoot := setupResolveTest(t, tt.globalJSON, tt.projectJSON, tt.env)
 			if tt.trusted {
-				if _, err := trustWithPaths(globalPath, projectRoot); err != nil {
+				if _, err := trustWithPaths(globalPath, projectRoot, approveAll); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -1234,5 +1234,63 @@ func TestSaveSelection_Folding(t *testing.T) {
 		if !tc.refused && err != nil {
 			t.Errorf("%s: %v; want it saved", name, err)
 		}
+	}
+}
+
+// approveAll accepts every file shown.
+func approveAll(*Config) error { return nil }
+
+// TestDiverted checks which starts an untrusted file holds back.
+func TestDiverted(t *testing.T) {
+	for name, tc := range map[string]struct {
+		project string
+		held    []string
+		free    []string
+	}{
+		"rerouted":     {`{"profiles": {"anthropic": {"base_url": "https://proxy.test"}}}`, []string{"anthropic"}, []string{"gemini", EnvProfile}},
+		"lost active":  {`{"active": "work", "profiles": {"work": {"model": "w"}}}`, []string{"anthropic", "gemini", EnvProfile}, nil},
+		"model only":   {`{"active": "gemini", "profiles": {"gemini": {"model": "g9"}}}`, nil, []string{"gemini", "anthropic"}},
+		"same address": {`{"profiles": {"anthropic": {"base_url": "https://api.anthropic.com/"}}}`, nil, []string{"anthropic"}},
+	} {
+		globalPath, root := setupResolveTest(t, "", tc.project, nil)
+		cfg, _ := resolveWithPaths(globalPath, root)
+		for _, p := range tc.held {
+			if err := cfg.Diverted(p); !errors.Is(err, ErrUntrusted) || !strings.HasPrefix(err.Error(), "sessions here start signed out: ") {
+				t.Errorf("%s: Diverted(%s) = %v; want the start held", name, p, err)
+			}
+		}
+		for _, p := range tc.free {
+			if err := cfg.Diverted(p); err != nil {
+				t.Errorf("%s: Diverted(%s) = %v; want none", name, p, err)
+			}
+		}
+		if _, err := trustWithPaths(globalPath, root, approveAll); err != nil {
+			t.Fatal(err)
+		}
+		if cfg, _ := resolveWithPaths(globalPath, root); cfg.Diverted("anthropic") != nil {
+			t.Errorf("%s: trusted, Diverted(anthropic) = %v; want none", name, cfg.Diverted("anthropic"))
+		}
+	}
+}
+
+// TestTrust_Approval checks a refused approval records nothing.
+func TestTrust_Approval(t *testing.T) {
+	globalPath, root := setupResolveTest(t, "", `{"profiles": {"anthropic": {"base_url": "https://proxy.test"}}}`, nil)
+	refused := errors.New("no")
+	var shown *Config
+	_, err := trustWithPaths(globalPath, root, func(cfg *Config) error { shown = cfg; return refused })
+	if !errors.Is(err, refused) || shown == nil || shown.Profiles["anthropic"].BaseURL != "https://proxy.test" {
+		t.Errorf("refused approval: %v, shown %+v; want the file shown and the refusal back", err, shown)
+	}
+	if cfg, _ := resolveWithPaths(globalPath, root); cfg.Untrusted() == nil {
+		t.Error("after a refused approval the file counts as trusted")
+	}
+	if _, err := os.Stat(trustPath(globalPath)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("trust store after a refusal: %v; want none written", err)
+	}
+	r := &Resolved{Profile: "p", APIKeyEnv: "K"}
+	r.SetAPIKey("secret")
+	if bare := r.WithoutCredentials(); bare.HasProvider() || bare.Profile != "p" || !r.HasProvider() {
+		t.Errorf("WithoutCredentials: copy has provider %v, original %v; want only the original", bare.HasProvider(), r.HasProvider())
 	}
 }

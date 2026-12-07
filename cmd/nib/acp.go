@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/latebit-io/nib/ai/brand"
+	"github.com/latebit-io/nib/ai/llmconfig"
 	"github.com/latebit-io/nib/kit/acp"
 	"github.com/latebit-io/nib/kit/mcp"
 	"github.com/latebit-io/nib/kit/nib"
@@ -143,7 +144,7 @@ func openACP(ctx context.Context, req acp.OpenRequest, chosen choices) (*acp.Ses
 	// The sign-in command names the project's folder.
 	case errors.Is(err, errNoCredentials) && req.SignIn && resolved.OAuthProvider != "" && !misnamed(resolved):
 		return nil, fmt.Errorf("%w: %w — run %s", acp.ErrAuthRequired, errNoCredentials, otherTerminal(root, resolved.Profile))
-	case errors.Is(err, errNoCredentials) && resolved != nil:
+	case (errors.Is(err, errNoCredentials) || errors.Is(err, llmconfig.ErrUntrusted)) && resolved != nil:
 		provider = noProvider{}
 	case err != nil:
 		return nil, err

@@ -522,7 +522,7 @@ The base agent is the default set of kit blocks (skills, AGENTS.md, MCP, plugins
 - `Assembly.Refresh`: An agent built before must be rebuilt.
 - `Assembly.StartSession`: source is a value such as "startup". What the hooks add joins the system prompt of agents built after.
 - `Assembly.EndSession`: reason is a value such as "other". The reporters are released first, a question being told finished; no Notification hook runs after the plugins' cleanup.
-- `ResolveProvider`: The credentials are the OAuth token or saved API key it signs in with. The Resolved comes back even with an error. A profile chosen in llm.json is what it returns, with or without credentials. With none chosen, or one that does not exist, it returns the LLM_ variables' settings or the first built-in whose own variable is set.
+- `ResolveProvider`: The credentials are the OAuth token or saved API key it signs in with. The Resolved comes back even with an error. A start the untrusted project file reroutes ([llmconfig.Config.Diverted]) comes back without credentials and with that error, which wraps [llmconfig.ErrUntrusted]; [UseProfile] is not held back. A profile chosen in llm.json is what it returns, with or without credentials. With none chosen, or one that does not exist, it returns the LLM_ variables' settings or the first built-in whose own variable is set.
 - `LoginOptions.Notify`: It gives the address to open, or the code to enter. A code sign-in cannot run without it.
 - `SignIns`: These are the profiles that take a sign-in and not an API key.
 - `Login`: profile is resolved for dir. The token is kept where [ResolveProvider] finds it. A profile that uses an API key, or one a session would refuse, is an error.

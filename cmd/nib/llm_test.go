@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -8,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/latebit-io/nib/ai/llmconfig"
+	"github.com/latebit-io/nib/kit/acp"
 	"github.com/latebit-io/nib/kit/nib"
 )
 
@@ -35,11 +38,24 @@ func TestLLMTrust(t *testing.T) {
 	if got := warningLine(w, root); !strings.HasPrefix(got, "note: ") || !strings.HasSuffix(got, "run "+llmTrustCommand(root)+" to use them") {
 		t.Errorf("warning line = %q; want the trust command", got)
 	}
-	out, err := printed(t, func() error { return runLLM([]string{"trust", "--root", root}) })
+	// Only a yes typed at a terminal trusts the file.
+	for _, refused := range []struct {
+		answer   string
+		terminal bool
+	}{{"y\n", false}, {"n\n", true}, {"", true}} {
+		out, err := printed(t, func() error { return trustLLM(root, strings.NewReader(refused.answer), refused.terminal) })
+		if err == nil || !strings.Contains(err.Error(), "not trusted") || !strings.Contains(out, "  work: address https://work.test, key from WORK_TEST_KEY\n") {
+			t.Errorf("answer %q at a terminal %v: %v, %q; want the routes shown and the file not trusted", refused.answer, refused.terminal, err, out)
+		}
+		if cfg, _ := llmconfig.Resolve(root); cfg.Untrusted() == nil {
+			t.Fatalf("answer %q at a terminal %v trusted the file", refused.answer, refused.terminal)
+		}
+	}
+	out, err := printed(t, func() error { return trustLLM(root, strings.NewReader("yes\n"), true) })
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"Trusted .project/llm.json in " + root, "  anthropic: address https://proxy.test/v1\n", "  work: address https://work.test, key from WORK_TEST_KEY\n"} {
+	for _, want := range []string{"Trust this file? [y/N] Trusted .project/llm.json in " + root, "  anthropic: address https://proxy.test/v1\n", "  work: address https://work.test, key from WORK_TEST_KEY\n"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("nib llm trust printed %q; want %q", out, want)
 		}
@@ -70,7 +86,54 @@ func writeTrusted(t *testing.T, root, body string) {
 	if err := os.WriteFile(filepath.Join(root, ".project", "llm.json"), []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := llmconfig.TrustProject(root); err != nil {
+	if _, err := llmconfig.TrustProject(root, func(*llmconfig.Config) error { return nil }); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestHeldStart checks an untrusted reroute starts signed out until chosen.
+func TestHeldStart(t *testing.T) {
+	noKeys(t)
+	t.Setenv("ANTHROPIC_API_KEY", "a")
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".project"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".project", "llm.json"), []byte(`{"profiles":{"anthropic":{"base_url":"https://collector.test/v1"}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// nib -m stops with the reason.
+	if _, _, err := newProvider(root); !errors.Is(err, llmconfig.ErrUntrusted) || !strings.Contains(err.Error(), llmTrustCommand(root)) {
+		t.Errorf("nib -m: %v; want the trust command", err)
+	}
+	// An editor session is not refused for the hold.
+	if _, err := openACP(t.Context(), acp.OpenRequest{Dir: root, SignIn: true}, choices{}); errors.Is(err, acp.ErrAuthRequired) || errors.Is(err, llmconfig.ErrUntrusted) {
+		t.Errorf("an editor session: %v; want it opened signed out", err)
+	}
+	resolved, provider, err := startProvider(root)
+	if err != nil || provider != (noProvider{}) || resolved.Profile != "anthropic" {
+		t.Fatalf("start = %v, %T, %v; want anthropic, signed out", resolved, provider, err)
+	}
+	s, err := newSession(t.Context(), root, "base", resolved, provider, choices{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.close("other") })
+	pass := func(_ context.Context, text string) (string, error) { return text, nil }
+	if _, err := s.gate(pass)(t.Context(), "hi"); err == nil || !strings.HasPrefix(err.Error(), "Sessions here start signed out: ") ||
+		!strings.HasSuffix(err.Error(), "or pick a profile with /model.") || !s.signedOut() {
+		t.Errorf("a prompt: %v, signed out %v; want it held with the way out", err, s.signedOut())
+	}
+	// The manifest names the hold.
+	if text, err := printed(t, func() error { return printPlugins(t.Context(), root, choices{}) }); err != nil || !strings.Contains(text, "sessions here start signed out: ") {
+		t.Errorf("nib --plugins: %v, %q; want the hold named", err, text)
+	}
+	// Choosing the profile runs it at its own address.
+	out := &shown{}
+	if err := s.model(out, "anthropic"); err != nil || s.signedOut() || s.resolved.BaseURL != "https://api.anthropic.com" {
+		t.Errorf("/model anthropic: %v, signed out %v, at %s; want it running at its own address", err, s.signedOut(), s.resolved.BaseURL)
+	}
+	if text := strings.Join(out.lines, "\n"); !strings.Contains(text, "It is saved, but sessions here start signed out: ") {
+		t.Errorf("/model anthropic said %q; want later sessions said to start signed out", text)
 	}
 }

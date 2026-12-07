@@ -16,6 +16,10 @@ import (
 func ResolveProvider(dir string) (*llmconfig.Resolved, error) {
 	cfg, resolved := llmconfig.Resolve(dir)
 	r := start(cfg, resolved)
+	// A start the untrusted project file reroutes gets no credentials.
+	if err := cfg.Diverted(r.Profile); err != nil {
+		return r.WithoutCredentials(), fmt.Errorf("nib: %w", err)
+	}
 	return r, attach(cfg, r)
 }
 

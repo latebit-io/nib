@@ -114,10 +114,9 @@ func withhold(dst, src *Config) {
 		src.Profiles[name] = sp
 	}
 	// An active profile only the project defines is ignored.
-	if !slices.Contains(dst.dropped, src.Active) {
-		return
+	if slices.Contains(dst.dropped, src.Active) {
+		dst.lostActive, src.Active = true, ""
 	}
-	src.Active = ""
 }
 
 // Untrusted reports what an untrusted project file could not set.
@@ -134,13 +133,21 @@ func (c *Config) Dropped(name string) bool {
 	return slices.Contains(c.dropped, name)
 }
 
-// TrustProject approves projectRoot's current llm.json and returns it.
-func TrustProject(projectRoot string) (*Config, error) {
-	return trustWithPaths(GlobalConfigPath(), projectRoot)
+// Diverted refuses a start on profile the untrusted file reroutes.
+func (c *Config) Diverted(profile string) error {
+	if !c.lostActive && !slices.Contains(c.withheld, profile) {
+		return nil
+	}
+	return fmt.Errorf("sessions here start signed out: %w", c.Untrusted())
+}
+
+// TrustProject records projectRoot's llm.json once approve accepts it.
+func TrustProject(projectRoot string, approve func(*Config) error) (*Config, error) {
+	return trustWithPaths(GlobalConfigPath(), projectRoot, approve)
 }
 
 // trustWithPaths is TrustProject with an explicit global config path.
-func trustWithPaths(globalPath, projectRoot string) (*Config, error) {
+func trustWithPaths(globalPath, projectRoot string, approve func(*Config) error) (*Config, error) {
 	path := trustPath(globalPath)
 	if path == "" {
 		return nil, errors.New("llmconfig: no config directory for the trust store")
@@ -151,6 +158,10 @@ func trustWithPaths(globalPath, projectRoot string) (*Config, error) {
 	}
 	if project.cfg == nil {
 		return nil, fmt.Errorf("llmconfig: %s has no .project/llm.json to trust", projectRoot)
+	}
+	// The bytes shown are the bytes recorded.
+	if err := approve(project.cfg); err != nil {
+		return nil, err
 	}
 	unlock, err := filelock.Lock(path + ".lock")
 	if err != nil {

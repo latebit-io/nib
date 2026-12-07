@@ -450,7 +450,10 @@ func (s *session) compact(sess command.Session, _ string) error {
 // newProvider resolves root's model profile and builds its provider.
 func newProvider(root string) (*llmconfig.Resolved, llm.Provider, error) {
 	resolved, err := nib.ResolveProvider(root)
-	if err != nil {
+	switch {
+	case errors.Is(err, llmconfig.ErrUntrusted):
+		return resolved, nil, setupErr("%w", trustHint(root, err))
+	case err != nil:
 		return nil, nil, setupErr("%v", err)
 	}
 	return buildProvider(root, resolved)

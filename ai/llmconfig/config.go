@@ -55,6 +55,8 @@ type Config struct {
 	withheld []string
 	// dropped names profiles only an untrusted project file defines.
 	dropped []string
+	// lostActive marks an untrusted active choice of a dropped profile.
+	lostActive bool
 }
 
 // Route is where, and with which credentials, a profile connects.
@@ -181,6 +183,13 @@ func (r *Resolved) SetAPIKey(key string) {
 	if r.OAuthProvider == "" {
 		r.apiKey = key
 	}
+}
+
+// WithoutCredentials copies r without key or sign-in.
+func (r *Resolved) WithoutCredentials() *Resolved {
+	c := *r
+	c.apiKey, c.Auth = "", nil
+	return &c
 }
 
 // NewProvider creates an LLM provider from the resolved configuration.

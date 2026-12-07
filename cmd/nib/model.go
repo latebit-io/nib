@@ -43,10 +43,10 @@ func (noProvider) Stream(context.Context, []llm.Message, []llm.ToolDef) (<-chan 
 	return nil, errors.New("no model is set up: type /model to see the profiles")
 }
 
-// startProvider is newProvider, signed out when credentials are missing.
+// startProvider is newProvider, signed out when it cannot start.
 func startProvider(root string) (*llmconfig.Resolved, llm.Provider, error) {
 	resolved, provider, err := newProvider(root)
-	if errors.Is(err, errNoCredentials) && resolved != nil {
+	if (errors.Is(err, errNoCredentials) || errors.Is(err, llmconfig.ErrUntrusted)) && resolved != nil {
 		return resolved, noProvider{}, nil
 	}
 	return resolved, provider, err
@@ -60,6 +60,10 @@ func (s *session) signedOut() bool {
 
 // signedOutHelp says how to give the session a model.
 func (s *session) signedOutHelp() string {
+	if err := heldStart(s.root, s.resolved.Profile); err != nil {
+		text := err.Error()
+		return strings.ToUpper(text[:1]) + text[1:] + ", or pick a profile with /model."
+	}
 	switch r := s.resolved; {
 	case misnamed(r):
 		return fmt.Sprintf("Profile %s cannot be set up under that name: rename it in llm.json, or pick another profile with /model.", r.Profile)
@@ -190,7 +194,13 @@ func (s *session) reconnect() error {
 		read = func(root string) (*llmconfig.Resolved, error) { return nib.UseProfile(root, s.resolved.Profile) }
 	}
 	r, err := read(s.root)
-	if err != nil {
+	if err == nil {
+		err = heldStart(s.root, r.Profile)
+	}
+	switch {
+	case errors.Is(err, llmconfig.ErrUntrusted):
+		return fmt.Errorf("%w: %w", errNoCredentials, err)
+	case err != nil:
 		return setupErr("%v", err)
 	}
 	if err := s.keepsRunning(r); err != nil {
@@ -288,6 +298,8 @@ func saveChoice(root string, chosen *llmconfig.Resolved, model string) string {
 	}
 	// The answer says what a new session here would run.
 	switch start, err := nib.ResolveProvider(root); {
+	case errors.Is(err, llmconfig.ErrUntrusted):
+		return "It is saved, but " + heldStart(root, start.Profile).Error() + "."
 	case err != nil:
 		return "It is saved, but a new session could not read its credentials: " + err.Error()
 	case start.Profile != profile || start.Model != chosen.Model:

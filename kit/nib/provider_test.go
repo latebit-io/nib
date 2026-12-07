@@ -2,9 +2,13 @@ package nib
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/latebit-io/nib/ai/llm"
 	"github.com/latebit-io/nib/ai/llmconfig"
 	"github.com/latebit-io/nib/ai/oauth"
 )
@@ -13,8 +17,21 @@ import (
 func isolateConfig(t *testing.T) {
 	t.Helper()
 	isolateHome(t)
-	for _, k := range []string{llmconfig.DefaultKeyEnv, "LLM_BASE_URL", "LLM_MODEL", "LLM_EFFORT", "ANTHROPIC_API_KEY"} {
+	for _, k := range []string{
+		llmconfig.DefaultKeyEnv, "LLM_BASE_URL", "LLM_MODEL", "LLM_EFFORT", "ANTHROPIC_API_KEY", "OPENAI_API_KEY",
+		"GEMINI_API_KEY", "OPENROUTER_API_KEY", "MINIMAX_API_KEY", "SAKANA_API_KEY", "LOCAL_TEST_KEY",
+	} {
 		t.Setenv(k, "")
+	}
+}
+
+// TestIsolateConfig checks an exported config directory is not used.
+func TestIsolateConfig(t *testing.T) {
+	real := t.TempDir()
+	t.Setenv("NIB_CONFIG_DIR", real)
+	isolateConfig(t)
+	if path := llmconfig.GlobalConfigPath(); strings.HasPrefix(path, real) {
+		t.Errorf("config path %s is still under the exported directory", path)
 	}
 }
 
@@ -30,6 +47,12 @@ func TestLogin_Refuses(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("Login(%s) = %v, want it to say %q", profile, err, want)
 		}
+	}
+	// The variable named is the profile's own.
+	t.Setenv(llmconfig.DefaultKeyEnv, "shared")
+	t.Setenv("LLM_BASE_URL", "https://proxy.test/v1")
+	if err := Login(context.Background(), dir, "anthropic", LoginOptions{}); err == nil || !strings.Contains(err.Error(), "set ANTHROPIC_API_KEY") {
+		t.Errorf("Login(anthropic) with the shared variables set = %v; want its own variable named", err)
 	}
 	// An invalid profile is refused before the sign-in.
 	t.Setenv("LLM_EFFORT", "hihg")
@@ -60,5 +83,241 @@ func TestResolveProvider_SavedKey(t *testing.T) {
 	r, err := ResolveProvider(dir)
 	if err != nil || !r.HasProvider() {
 		t.Errorf("with a saved key: err %v, has provider %v; want the key used", err, r.HasProvider())
+	}
+}
+
+// listed returns dir's profiles by name.
+func listed(dir string) map[string]ProfileState {
+	by := map[string]ProfileState{}
+	for _, p := range Profiles(dir) {
+		by[p.Name] = p
+	}
+	return by
+}
+
+// starred returns the names listed as the start-up profile.
+func starred(dir string) string {
+	var names []string
+	for _, p := range Profiles(dir) {
+		if p.Active {
+			names = append(names, p.Name)
+		}
+	}
+	return strings.Join(names, ",")
+}
+
+// TestProfiles checks the listing, a saved key and the refusals.
+func TestProfiles(t *testing.T) {
+	isolateConfig(t)
+	t.Setenv("GEMINI_API_KEY", "g-key")
+	dir := t.TempDir()
+	// With nothing chosen, the fallback profile is the start.
+	if got := starred(dir); got != "gemini" {
+		t.Errorf("with nothing chosen, the start is %q; want gemini", got)
+	}
+	write(t, llmconfig.GlobalConfigPath(), `{"active":"openrouter","profiles":{
+		"bad":{"base_url":"https://bad.test/v1","model":"b1","api_key_env":"GEMINI_API_KEY","effort":"hihg"}}}`)
+	// A chosen profile without a key is still the start.
+	if by := listed(dir); starred(dir) != "openrouter" || by["openrouter"].Ready {
+		t.Errorf("openrouter = %+v, start %q; want it chosen and not ready", by["openrouter"], starred(dir))
+	}
+	if err := SaveKey(dir, "openrouter", "sk-or"); err != nil {
+		t.Fatal(err)
+	}
+	by := listed(dir)
+	if p := by["gemini"]; !p.Ready || p.Active || p.SignIn || p.Model == "" || p.Fault != "" {
+		t.Errorf("gemini = %+v; want it ready from its variable", p)
+	}
+	if p := by["openrouter"]; !p.Ready || !p.Active {
+		t.Errorf("openrouter = %+v; want it ready from the saved key, and active", p)
+	}
+	if p := by["anthropic"]; p.Ready || p.SignIn || p.Fault != "" {
+		t.Errorf("anthropic = %+v; want it waiting for a key", p)
+	}
+	if p := by["chatgpt"]; p.Ready || !p.SignIn {
+		t.Errorf("chatgpt = %+v; want a sign-in profile, not signed in", p)
+	}
+	if p := by["bad"]; p.Ready || !strings.Contains(p.Fault, "unknown effort") {
+		t.Errorf("bad = %+v; want its effort named as the fault", p)
+	}
+
+	if r, err := UseProfile(dir, "openrouter"); err != nil || !r.HasProvider() {
+		t.Errorf("UseProfile(openrouter) = %v, %v; want the saved key attached", r, err)
+	}
+	if _, err := UseProfile(dir, "nope"); err == nil || !strings.Contains(err.Error(), "profiles: anthropic") {
+		t.Errorf("UseProfile(nope) = %v; want the profiles named", err)
+	}
+	for profile, want := range map[string]string{"chatgpt": "takes no key", "nope": "profiles: anthropic"} {
+		if err := SaveKey(dir, profile, "k"); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("SaveKey(%s) = %v; want it to say %q", profile, err, want)
+		}
+	}
+
+	// An unreadable key store is each waiting profile's fault.
+	path, err := oauth.DefaultKeyStorePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, path, `{not json`)
+	by = listed(dir)
+	if p := by["anthropic"]; p.Ready || !strings.Contains(p.Fault, "saved API keys") {
+		t.Errorf("anthropic with a broken key store = %+v; want the store named as the fault", p)
+	}
+	if p := by["gemini"]; !p.Ready || p.Fault != "" {
+		t.Errorf("gemini with a broken key store = %+v; want it ready from its variable", p)
+	}
+}
+
+// wires is two servers recording the key each last got.
+type wires struct {
+	mu            sync.Mutex
+	sent          string
+	profile, base *httptest.Server
+}
+
+// newWires starts a profile's endpoint and an LLM_BASE_URL endpoint.
+func newWires(t *testing.T) *wires {
+	w := &wires{}
+	record := func(host string) *httptest.Server {
+		srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+			w.mu.Lock()
+			w.sent = host + " " + r.Header.Get("Authorization")
+			w.mu.Unlock()
+			rw.WriteHeader(http.StatusBadRequest)
+		}))
+		t.Cleanup(srv.Close)
+		return srv
+	}
+	w.profile, w.base = record("profile"), record("base")
+	return w
+}
+
+// sends returns the host and key r's provider reaches.
+func (w *wires) sends(t *testing.T, r *llmconfig.Resolved, err error) string {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.HasProvider() {
+		return "none"
+	}
+	w.mu.Lock()
+	w.sent = ""
+	w.mu.Unlock()
+	events, err := r.NewProvider().Stream(t.Context(), []llm.Message{{Role: "user", Content: "hi"}}, nil)
+	if err == nil {
+		for range events {
+		}
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.sent
+}
+
+// TestResolveProvider_KeyRule checks which key reaches which host.
+func TestResolveProvider_KeyRule(t *testing.T) {
+	w := newWires(t)
+	profiles := `"profiles":{
+		"local":{"base_url":"` + w.profile.URL + `","model":"m","api_key_env":"LOCAL_TEST_KEY"},
+		"both":{"base_url":"` + w.profile.URL + `","model":"m","api_key_env":"LOCAL_TEST_KEY","oauth_provider":"copilot"},
+		"plain":{"base_url":"` + w.profile.URL + `","model":"m"}}`
+	for _, tc := range []struct {
+		name, active string
+		saved        bool
+		env          map[string]string
+		want         string
+	}{
+		{"own variable unset, shared key set", "local", false, map[string]string{"LLM_API_KEY": "shared"}, "none"},
+		{"sign-in profile naming a variable", "both", false, map[string]string{"LLM_API_KEY": "shared"}, "none"},
+		{"no variable named", "plain", false, map[string]string{"LLM_API_KEY": "shared"}, "profile Bearer shared"},
+		{"saved key", "local", true, map[string]string{"LLM_API_KEY": "shared"}, "profile Bearer saved"},
+		{"own variable over saved key", "local", true, map[string]string{"LLM_API_KEY": "shared", "LOCAL_TEST_KEY": "own"}, "profile Bearer own"},
+		{"endpoint set, shared key", "local", true, map[string]string{"LLM_API_KEY": "shared", "LOCAL_TEST_KEY": "own", "LLM_BASE_URL": w.base.URL}, "base Bearer shared"},
+		{"endpoint set, own key", "local", false, map[string]string{"LOCAL_TEST_KEY": "own", "LLM_BASE_URL": w.base.URL}, "base Bearer own"},
+		{"endpoint set, saved key", "local", true, map[string]string{"LLM_BASE_URL": w.base.URL}, "base Bearer saved"},
+		{"another provider's key set", "local", false, map[string]string{"GEMINI_API_KEY": "g"}, "none"},
+		{"another provider's key and the shared key", "local", false, map[string]string{"GEMINI_API_KEY": "g", "LLM_API_KEY": "shared"}, "none"},
+		{"nothing chosen, endpoint and shared key", "", false, map[string]string{"LLM_API_KEY": "shared", "LLM_BASE_URL": w.base.URL}, "base Bearer shared"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateConfig(t)
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
+			write(t, llmconfig.GlobalConfigPath(), `{"active":"`+tc.active+`",`+profiles+`}`)
+			dir := t.TempDir()
+			if tc.saved {
+				if err := SaveKey(dir, tc.active, "saved"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r, err := ResolveProvider(dir)
+			if got := w.sends(t, r, err); got != tc.want {
+				t.Errorf("a session starts with %q; want %q", got, tc.want)
+			}
+			if tc.active == "" {
+				return
+			}
+			// A chosen profile stays the start, key or not.
+			if r.Profile != tc.active || starred(dir) != tc.active {
+				t.Errorf("the start is %q, listed %q; want %s", r.Profile, starred(dir), tc.active)
+			}
+			// Picked by name, the profile resolves the same way.
+			r, err = UseProfile(dir, tc.active)
+			if got := w.sends(t, r, err); got != tc.want {
+				t.Errorf("picked by name it sends %q; want %q", got, tc.want)
+			}
+			if ready := listed(dir)[tc.active].Ready; ready != (tc.want != "none") {
+				t.Errorf("listed ready = %v; want it to match %q", ready, tc.want)
+			}
+		})
+	}
+}
+
+// TestResolveProvider_OddSetups checks LLM_MODEL, a broken store and env.
+func TestResolveProvider_OddSetups(t *testing.T) {
+	isolateConfig(t)
+	write(t, llmconfig.GlobalConfigPath(), `{"active":"anthropic"}`)
+	t.Setenv("ANTHROPIC_API_KEY", "own-key")
+	t.Setenv("LLM_MODEL", "env-model")
+	dir := t.TempDir()
+	path, err := oauth.DefaultKeyStorePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An unreadable key store does not stop a keyed session.
+	write(t, path, `{not json`)
+	if r, err := ResolveProvider(dir); err != nil || !r.HasProvider() || r.APIKeyEnv != "ANTHROPIC_API_KEY" || r.Model != "env-model" {
+		t.Errorf("with a broken key store = %+v, %v; want its own key and LLM_MODEL", r, err)
+	}
+	// Without its own key, the broken store is the fault.
+	t.Setenv("ANTHROPIC_API_KEY", "")
+	if _, err := ResolveProvider(dir); err == nil || !strings.Contains(err.Error(), "saved API keys") {
+		t.Errorf("a start-up profile needing the broken store: %v; want that fault", err)
+	}
+	if _, err := UseProfile(dir, "anthropic"); err == nil || !strings.Contains(err.Error(), "saved API keys") {
+		t.Errorf("the same profile by name: %v; want that fault", err)
+	}
+
+	// A profile named env is not the profile-less configuration.
+	write(t, path, `{}`)
+	t.Setenv("LLM_MODEL", "")
+	t.Setenv(llmconfig.DefaultKeyEnv, "shared-key")
+	named := `"profiles":{"env":{"base_url":"https://named.test/v1","api_key_env":"ENV_PROFILE_KEY"}}`
+	write(t, llmconfig.GlobalConfigPath(), `{`+named+`}`)
+	if r, err := ResolveProvider(dir); err != nil || r.APIKeyEnv != llmconfig.DefaultKeyEnv || r.BaseURL == "https://named.test/v1" || starred(dir) != "" {
+		t.Errorf("with nothing chosen = %+v, %v, start %q; want the shared key at the default endpoint", r, err, starred(dir))
+	}
+	if err := SaveKey(dir, "env", "k"); err == nil || !strings.Contains(err.Error(), "cannot hold a saved key") {
+		t.Errorf("SaveKey(env) = %v; want it refused", err)
+	}
+	write(t, llmconfig.GlobalConfigPath(), `{"active":"env",`+named+`}`)
+	if r, err := ResolveProvider(dir); err != nil || r.BaseURL != "https://named.test/v1" || r.HasProvider() || starred(dir) != "env" {
+		t.Errorf("with env chosen = %+v, %v, start %q; want the profile of that name", r, err, starred(dir))
+	}
+	// A chosen profile that is missing starts from the environment.
+	write(t, llmconfig.GlobalConfigPath(), `{"active":"gone"}`)
+	if r, err := ResolveProvider(dir); err != nil || r.Profile != llmconfig.EnvProfile || !r.HasProvider() {
+		t.Errorf("with a missing profile chosen = %+v, %v; want the environment's start", r, err)
 	}
 }

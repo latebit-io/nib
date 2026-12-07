@@ -1,35 +1,153 @@
 package main
 
 import (
+	"bufio"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"os/signal"
+	"strings"
+	"syscall"
 
+	"github.com/latebit-io/nib/ai/llmconfig"
 	"github.com/latebit-io/nib/kit/nib"
 )
 
 // loginUsage is `nib login`'s help line.
-const loginUsage = "usage: nib login [--root <path>] <profile>   sign in to a model profile's provider (chatgpt, copilot)"
+const loginUsage = "usage: nib login [--root <path>] [<profile>]   sign in to a model profile, or save its API key; without a profile, list them"
 
-// runLogin is `nib login`: it stores a provider sign-in.
+// runLogin is `nib login`: it stores a sign-in or key.
 func runLogin(args []string) error {
 	root, rest, err := parseRooted("login", loginUsage, args)
 	if err != nil {
 		return err
 	}
+	if len(rest) == 0 {
+		return listProfiles(root)
+	}
 	if len(rest) != 1 {
 		return setupErr("%s", loginUsage)
 	}
 	profile := rest[0]
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer stop()
-	err = nib.Login(ctx, root, profile, nib.LoginOptions{
-		Notify: func(msg string) { fmt.Fprintln(os.Stderr, msg) },
-	})
+	resolved, err := nib.UseProfile(root, profile)
 	if err != nil {
-		return setupErr("sign-in to %s: %v", profile, err)
+		return setupErr("%v", err)
 	}
-	fmt.Printf("Signed in to %s. Sessions use this sign-in and refresh it.\n", profile)
+	// Each signal ends the prompt and restores echo.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT)
+	defer stop()
+	// The refusal comes before any key or sign-in.
+	if reserved(profile) {
+		return setupErr("%q is not a name a profile can be set up under: rename the profile", profile)
+	}
+	if resolved.OAuthProvider == "" {
+		key, err := readKey(ctx, profile, os.Stdin)
+		if err == nil {
+			err = nib.SaveKey(root, profile, key)
+		}
+		if err != nil {
+			return setupErr("API key for %s: %v", profile, err)
+		}
+		fmt.Printf("Saved the API key for %s.\n", profile)
+	} else {
+		err = nib.Login(ctx, root, profile, nib.LoginOptions{
+			Notify: func(msg string) { fmt.Fprintln(os.Stderr, msg) },
+		})
+		if err != nil {
+			return setupErr("sign-in to %s: %v", profile, err)
+		}
+		fmt.Printf("Signed in to %s. Sessions use this sign-in and refresh it.\n", profile)
+	}
+	return activate(root, resolved)
+}
+
+// listProfiles prints the profiles and how to set each up.
+func listProfiles(root string) error {
+	states := nib.Profiles(root)
+	current := ""
+	for _, p := range states {
+		if p.Active {
+			current = p.Name
+		}
+	}
+	fmt.Println(profileTable(states, current, false) + missingChoice(root))
+	// A fault here already shows on the profile's own row.
+	r, err := nib.ResolveProvider(root)
+	if err == nil && current == "" && r.HasProvider() {
+		fmt.Printf("Sessions start with %s %s.\n", r.Model, where(r))
+	}
+	fmt.Println(loginUsage)
 	return nil
+}
+
+// activate makes chosen the start-up profile when none works.
+func activate(root string, chosen *llmconfig.Resolved) error {
+	profile := chosen.Profile
+	current, _, err := newProvider(root)
+	switch {
+	case err == nil && current.Profile == profile:
+		fmt.Printf("Sessions start with %s.\n", profile)
+	case err == nil:
+		fmt.Printf("Sessions still start %s; switch in a session with /model %s.\n", where(current), profile)
+	case errors.Is(err, errNoCredentials):
+		fmt.Println(strings.TrimSpace(profile + " is ready. " + saveChoice(root, chosen, "")))
+	default:
+		return err
+	}
+	return nil
+}
+
+// readKey reads an API key from in, hidden at terminals.
+func readKey(ctx context.Context, profile string, in *os.File) (string, error) {
+	info, err := in.Stat()
+	if err != nil {
+		return "", err
+	}
+	echo := func(on string) error {
+		cmd := exec.Command("stty", on)
+		cmd.Stdin = in
+		return cmd.Run()
+	}
+	hidden := false
+	if info.Mode()&os.ModeCharDevice != 0 {
+		if _, err := exec.LookPath("stty"); err != nil {
+			return "", fmt.Errorf("the key cannot be hidden here (%w): pipe it in, as in nib login %s < key.txt", err, profile)
+		}
+		// stty fails on a device that is not a terminal.
+		hidden = echo("-echo") == nil
+	}
+	if hidden {
+		fmt.Fprintf(os.Stderr, "API key for %s (not shown): ", profile)
+		defer func() {
+			fmt.Fprintln(os.Stderr)
+			if err := echo("echo"); err != nil {
+				fmt.Fprintln(os.Stderr, "nib: the terminal's echo was not restored: run stty echo")
+			}
+		}()
+	}
+	type line struct {
+		text string
+		err  error
+	}
+	read := make(chan line, 1)
+	go func() {
+		text, err := bufio.NewReader(in).ReadString('\n')
+		read <- line{text, err}
+	}()
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case l := <-read:
+		key := strings.TrimSpace(l.text)
+		switch {
+		case l.err != nil && !errors.Is(l.err, io.EOF):
+			return "", l.err
+		case key == "":
+			return "", errors.New("no key was given")
+		}
+		return key, nil
+	}
 }

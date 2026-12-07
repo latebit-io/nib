@@ -46,10 +46,38 @@ type SessionOptions struct {
 	Mode  string
 	// OnMode applies a mode the person chose in the editor.
 	OnMode func(id string)
+	// Options are further settings the editor can show.
+	Options []Option
+	// OnOption applies a value the person chose for an option.
+	OnOption func(id, value string) error
 	// ContextSize is the model's context window in tokens.
 	ContextSize int
 	// OnClose releases what the host holds for the session.
 	OnClose func()
+}
+
+// Option is a setting the editor shows as choices.
+type Option struct {
+	// ID names the option to [SessionOptions.OnOption].
+	ID string
+	// Name is the option's label.
+	Name string
+	// Category is what the option sets, such as "model".
+	Category string
+	// Current is the chosen [Choice.Value].
+	Current string
+	// Choices are the values the option can take.
+	Choices []Choice
+}
+
+// Choice is one value an [Option] can take.
+type Choice struct {
+	// Value is what [SessionOptions.OnOption] receives.
+	Value string
+	// Name is the choice's label.
+	Name string
+	// Description says more about the choice.
+	Description string
 }
 
 // Session is one editor conversation with an agent.
@@ -59,6 +87,7 @@ type Session struct {
 	onStop   func(context.Context, string, bool) string
 	describe Describer
 	onMode   func(string)
+	onOption func(id, value string) error
 	onClose  func()
 	size     int
 	offered  []Mode
@@ -83,6 +112,7 @@ type Session struct {
 	held      bool       // a prompt, posted work or Close has the session
 	prompting bool       // a prompt has been taken and not yet answered
 	mode      string
+	options   []Option
 	cancel    context.CancelFunc    // stops the current prompt; nil when there is none
 	deferred  []func()              // posted work waiting for the prompt to end
 	announced map[string]*sync.Once // the tool calls the editor was told of, still open
@@ -97,8 +127,9 @@ func NewSession(opts SessionOptions) (*Session, error) {
 	}
 	s := &Session{
 		client: opts.Client, onPrompt: opts.OnPrompt, onStop: opts.OnStop, describe: opts.Describe,
-		onMode: opts.OnMode, onClose: opts.OnClose, size: opts.ContextSize, offered: opts.Modes,
-		notes: opts.Notes, mode: opts.Mode, announced: map[string]*sync.Once{}, planned: map[string]bool{},
+		onMode: opts.OnMode, onOption: opts.OnOption, onClose: opts.OnClose, size: opts.ContextSize, offered: opts.Modes,
+		notes: opts.Notes, mode: opts.Mode, options: opts.Options,
+		announced: map[string]*sync.Once{}, planned: map[string]bool{},
 	}
 	s.free = sync.NewCond(&s.state)
 	if len(s.offered) > 0 && !s.hasMode(s.mode) {
@@ -123,6 +154,7 @@ func (s *Session) prompt(ctx context.Context, blocks []ContentBlock) (StopReason
 	}
 	// The prompt can be cancelled from here on.
 	s.prompting, s.cancel = true, cancel
+	s.free.Broadcast() // a waiting choice of option sees the prompt
 	s.state.Unlock()
 	defer func() {
 		s.state.Lock()
@@ -162,7 +194,12 @@ func (s *Session) prompt(ctx context.Context, blocks []ContentBlock) (StopReason
 		return EndTurn, nil
 	}
 	defer s.settleRest()
-	return s.pump(ctx)
+	reason, err := s.pump(ctx)
+	if err != nil {
+		// The failure is shown in the conversation too.
+		s.Display("error: " + err.Error())
+	}
+	return reason, err
 }
 
 // take hands text to a slash command or agent.
@@ -509,18 +546,62 @@ func (s *Session) modeState() *modeState {
 	return &modeState{CurrentModeID: s.mode, AvailableModes: s.offered}
 }
 
-// configOptions is the modes as a config option.
+// configOptions is the modes and the host's options.
 func (s *Session) configOptions() []configOption {
-	if len(s.offered) == 0 {
-		return nil
-	}
 	s.state.Lock()
 	defer s.state.Unlock()
-	opt := configOption{ID: modeConfig, Name: "Mode", Category: "mode", Type: "select", CurrentValue: s.mode}
-	for _, m := range s.offered {
-		opt.Options = append(opt.Options, configChoice{Value: m.ID, Name: m.Name, Description: m.Description})
+	var list []configOption
+	if len(s.offered) > 0 {
+		opt := configOption{ID: modeConfig, Name: "Mode", Category: "mode", Type: "select", CurrentValue: s.mode}
+		for _, m := range s.offered {
+			opt.Options = append(opt.Options, configChoice{Value: m.ID, Name: m.Name, Description: m.Description})
+		}
+		list = append(list, opt)
 	}
-	return []configOption{opt}
+	for _, o := range s.options {
+		opt := configOption{ID: o.ID, Name: o.Name, Category: o.Category, Type: "select", CurrentValue: o.Current, Options: []configChoice{}}
+		for _, c := range o.Choices {
+			opt.Options = append(opt.Options, configChoice(c))
+		}
+		list = append(list, opt)
+	}
+	return list
+}
+
+// SetOptions replaces the host's options; call it holding the session.
+func (s *Session) SetOptions(options []Option) {
+	s.state.Lock()
+	s.options = options
+	s.state.Unlock()
+	if s.live {
+		s.client.update(configUpdate{SessionUpdate: updateConfig, ConfigOptions: s.configOptions()})
+	}
+}
+
+// chooseOption applies a value the person chose in the editor.
+func (s *Session) chooseOption(ctx context.Context, id, value string) error {
+	s.state.Lock()
+	known := slices.ContainsFunc(s.options, func(o Option) bool {
+		return o.ID == id && slices.ContainsFunc(o.Choices, func(c Choice) bool { return c.Value == value })
+	})
+	s.state.Unlock()
+	if !known || s.onOption == nil {
+		return invalid("no option %q takes the value %q", id, value)
+	}
+	switch taken, prompting := s.ownIdle(ctx); {
+	case prompting:
+		return invalid("a prompt is running: change %s when it ends", id)
+	case !taken:
+		return ctx.Err()
+	}
+	defer s.release()
+	if s.done {
+		return errors.New("the session has ended")
+	}
+	if err := s.onOption(id, value); err != nil {
+		return invalid("%v", err)
+	}
+	return nil
 }
 
 // Cancel stops the prompt in progress, if any.
@@ -564,6 +645,29 @@ func (s *Session) own(ctx context.Context) bool {
 	}
 	s.held = true
 	return true
+}
+
+// ownIdle takes the session unless a prompt has it.
+func (s *Session) ownIdle(ctx context.Context) (taken, prompting bool) {
+	stop := context.AfterFunc(ctx, func() {
+		s.state.Lock()
+		s.free.Broadcast()
+		s.state.Unlock()
+	})
+	defer stop()
+	s.state.Lock()
+	defer s.state.Unlock()
+	for s.held && !s.prompting {
+		if ctx.Err() != nil {
+			return false, false
+		}
+		s.free.Wait()
+	}
+	if s.prompting {
+		return false, true
+	}
+	s.held = true
+	return true, false
 }
 
 // release runs posted work, then ends the caller's hold.

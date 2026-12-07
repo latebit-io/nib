@@ -59,6 +59,8 @@ func isolateHome(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
+	// The config directory's own variable is cleared too.
+	t.Setenv("NIB_CONFIG_DIR", "")
 }
 
 // installPlugin installs src into a new plugin store, enabled.

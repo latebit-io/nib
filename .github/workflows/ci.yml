@@ -38,6 +38,8 @@ jobs:
         run: make vet
       - name: Test (-race)
         run: make test
+      - name: Installer
+        run: make install-check
 
   # Builds the modules as an external consumer does.
   consumer-smoke:

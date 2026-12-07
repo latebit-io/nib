@@ -2,6 +2,17 @@
 
 Instructions for any coding agent working in this repository.
 
+## Six rules of agent-assisted development
+
+They apply to every change built with an agent.
+
+1. **Start with code and project guidelines.** Before building, create the initial code and project guidelines. Draft them from a short questionnaire the developer answers. For nib they are this file.
+2. **Repeated corrections become deterministic checks.** When the developer keeps correcting the same thing, turn the correction into a lint, test, hook or pre-commit script, not another prompt line. `make comment-check` is one.
+3. **Done means proven.** Done is not "the code is written". Prove the change works with test output, a run transcript or a screenshot. A claim without evidence is not done.
+4. **Use it like a person would.** Run the binary, drive the session, call the API, follow the README. Passing unit tests alone is not use.
+5. **The builder does not review.** Review comes from a separate agent or a fresh context, given the code, not the builder's conclusions.
+6. **One-way operations need confirmation.** Before an irreversible or outward operation (sending email, publishing, deleting, deploying), get the developer's confirmation that it works and may proceed.
+
 ## Craft Standards
 
 - **No sycophancy — code or ideas.** Critically review code before presenting: layering violations, missing edge cases, state desync, stale references, channel blocking, rune vs byte vs cell-width confusion, silent error paths, leaky abstractions, wrong architectural layer. Challenge ideas and proposals before agreeing: what's the downside? What breaks? What's the simpler alternative? Is this solving the right problem? Push back when something doesn't hold up — disagreement backed by reasoning is expected.

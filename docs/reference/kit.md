@@ -98,6 +98,12 @@ It speaks JSON-RPC on stdin and stdout with an editor, carrying the conversation
 - `Config.AuthMethods`: A terminal method is offered only to an editor that can run it.
 - `Serve`: It returns when the editor hangs up or ctx ends, after closing every session still open. Nothing else may write to out.
 - `Client.Files`: It is nil unless the editor both reads and writes.
+- `OpenRequest.SignIn`: It is true when the editor can run one of [Config.AuthMethods]. A host answers [ErrAuthRequired] only then; otherwise it opens the session and says what is missing.
+- `Option`: It is shown beside the mode. Current is the Value of one of Choices.
+- `Choice`: Description is shown with the choice, for what it needs or why it cannot be chosen.
+- `SessionOptions.Options`: Nil means the mode is the only setting.
+- `SessionOptions.OnOption`: It gets the id and the value the person chose. An error refuses the choice and is shown. It runs holding the session, never while a prompt runs: a choice made then is refused.
+- `Session.SetOptions`: The editor is told once the session is live. Call it holding the session: inside a prompt, OnOption or posted work.
 - `SessionOptions.SystemPrompt`: It is needed again when a conversation continues in a new run.
 - `SessionOptions.Notes`: It says what the session started without.
 - `SessionOptions.OnPrompt`: It returns what to send instead, or an error to refuse the prompt. Nil sends the prompt as it came.
@@ -516,10 +522,15 @@ The base agent is the default set of kit blocks (skills, AGENTS.md, MCP, plugins
 - `Assembly.Refresh`: An agent built before must be rebuilt.
 - `Assembly.StartSession`: source is a value such as "startup". What the hooks add joins the system prompt of agents built after.
 - `Assembly.EndSession`: reason is a value such as "other". The reporters are released first, a question being told finished; no Notification hook runs after the plugins' cleanup.
-- `ResolveProvider`: The credentials are the OAuth token or saved API key it signs in with. The Resolved comes back even with an error.
+- `ResolveProvider`: The credentials are the OAuth token or saved API key it signs in with. The Resolved comes back even with an error. A profile chosen in llm.json is what it returns, with or without credentials. With none chosen, or one that does not exist, it returns the LLM_ variables' settings or the first built-in whose own variable is set.
 - `LoginOptions.Notify`: It gives the address to open, or the code to enter. A code sign-in cannot run without it.
 - `SignIns`: These are the profiles that take a sign-in and not an API key.
 - `Login`: profile is resolved for dir. The token is kept where [ResolveProvider] finds it. A profile that uses an API key, or one a session would refuse, is an error.
+- `Profiles`: Each profile is resolved as a session starting on it would be ([llmconfig.ResolveNamed]), with its sign-in or saved key attached.
+- `ProfileState.Active`: It marks the profile llm.json chooses, or with none chosen the built-in a session falls back to. No profile is marked when sessions start from the LLM_ variables alone.
+- `ProfileState.Fault`: An unreadable credentials store, or a setting [llmconfig.Resolved.Validate] refuses. Empty when the profile only lacks credentials.
+- `UseProfile`: It resolves the profile as [Profiles] does. When its credentials cannot be read, the Resolved comes back with the error. An unknown name returns nil and an error naming the profiles.
+- `SaveKey`: The key goes to keys.json, where [ResolveProvider] and [UseProfile] find it. A sign-in profile, an unknown name and a profile named env are refused.
 - `OutputStyle`: When in use, they are part of the system prompt.
 - `OutputStyle.Forced`: It is set only for a trusted plugin's style that asks for it.
 - `Assembly.SetOutputStyle`: The name "" chooses none. A forced style stays in use whatever is chosen. The system prompt changes: the host gives the session a new agent.

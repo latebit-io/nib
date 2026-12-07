@@ -2,8 +2,16 @@
 # Fails when a comment exceeds 10 words.
 status=0
 
+# files lists tracked and new files that exist.
+files() {
+	git ls-files --cached --others --exclude-standard "$@" ':!cmd/nib/memoryplugin' |
+		while IFS= read -r f; do
+			if [ -f "$f" ]; then printf '%s\n' "$f"; fi
+		done
+}
+
 # Go files: directives and example output are not counted.
-git ls-files '*.go' ':!cmd/nib/memoryplugin' | xargs awk -v max=10 '
+files '*.go' | xargs awk -v max=10 '
 function flush() {
 	if (words > max) { printf "%s:%d: comment has %d words, limit %d\n", FILENAME, start, words, max; bad++ }
 	words = 0; start = 0; skip = 0
@@ -42,7 +50,7 @@ END { flush(); if (bad) { printf "%d Go comments over the limit\n", bad; exit 1 
 ' || status=1
 
 # Scripts and configs: whole-line comment blocks.
-git ls-files Makefile '*.sh' '*.yml' '*.yaml' '*.gitignore' '*go.mod' ':!cmd/nib/memoryplugin' | xargs awk -v max=10 '
+files Makefile '*.sh' '*.yml' '*.yaml' '*.gitignore' '*go.mod' | xargs awk -v max=10 '
 function flush() {
 	if (words > max) { printf "%s:%d: comment has %d words, limit %d\n", FILENAME, start, words, max; bad++ }
 	words = 0; start = 0

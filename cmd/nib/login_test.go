@@ -17,7 +17,6 @@ func TestSubcommands_Refuse(t *testing.T) {
 		args []string
 		want string
 	}{
-		{runLogin, nil, "usage: nib login"},
 		{runLogin, []string{"a", "b"}, "usage: nib login"},
 		{runLogin, []string{"nope"}, `no model profile is named "nope"`},
 		{runMCP, nil, "usage: nib mcp"},

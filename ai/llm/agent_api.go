@@ -89,7 +89,6 @@ type chatRequest struct {
 	Model         string         `json:"model"`
 	Messages      any            `json:"messages"` // []Message, or []cachingMessage when one carries images
 	Stream        bool           `json:"stream"`
-	Store         bool           `json:"store"`
 	Tools         []ToolDef      `json:"tools,omitempty"`
 	StreamOptions *streamOptions `json:"stream_options,omitempty"`
 	// MaxTokens caps the completion length; 0 omits the field.
@@ -103,7 +102,6 @@ type cachingChatRequest struct {
 	Model           string           `json:"model"`
 	Messages        []cachingMessage `json:"messages"`
 	Stream          bool             `json:"stream"`
-	Store           bool             `json:"store"`
 	Tools           []cachingToolDef `json:"tools,omitempty"`
 	StreamOptions   *streamOptions   `json:"stream_options,omitempty"`
 	MaxTokens       int              `json:"max_tokens,omitempty"`

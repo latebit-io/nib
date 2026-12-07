@@ -10,10 +10,12 @@ import (
 	"io"
 	"io/fs"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/latebit-io/nib/agent"
@@ -271,12 +273,13 @@ func newAgent(t *testing.T, provider llm.Provider, set kit.Toolset) *kit.Agent {
 
 // TestServe_Handshake checks initialize, sign-in offers and session requirements.
 func TestServe_Handshake(t *testing.T) {
-	needsLogin := false
+	needsLogin, canSignIn := false, false
 	h := &host{t: t, agent: newAgent(t, llmtest.NewScripted(), kit.Toolset{})}
 	cfg := Config{
 		Info:        Implementation{Name: "nib", Version: "test"},
 		AuthMethods: []AuthMethod{{ID: "login", Name: "Sign in", Type: AuthTerminal, Args: []string{"login", "p"}}},
 		Open: func(ctx context.Context, req OpenRequest) (*Session, error) {
+			canSignIn = req.SignIn
 			if needsLogin {
 				return nil, errors.Join(ErrAuthRequired, errors.New("run nib login"))
 			}
@@ -295,6 +298,12 @@ func TestServe_Handshake(t *testing.T) {
 	if plain.ProtocolVersion != ProtocolVersion || plain.AuthMethods == nil || len(plain.AuthMethods) != 0 || plain.AgentInfo.Name != "nib" {
 		t.Errorf("initialize = %+v; want version 1, no sign-in methods, the agent's name", plain)
 	}
+	// Without the capability, the host is told no sign-in.
+	needsLogin, canSignIn = true, true
+	if err := e.try("session/new", newSessionParams{Cwd: t.TempDir()}, nil); code(err) != CodeAuthRequired || canSignIn {
+		t.Errorf("without the capability: %v, can sign in %v; want auth required and no sign-in", err, canSignIn)
+	}
+	needsLogin = false
 	e.call("initialize", json.RawMessage(`{"protocolVersion":1,"clientCapabilities":{"auth":{"terminal":true}}}`), &terminal)
 	if len(terminal.AuthMethods) != 1 || terminal.AuthMethods[0].Args[1] != "p" {
 		t.Errorf("auth methods = %+v; want the terminal sign-in", terminal.AuthMethods)
@@ -305,6 +314,9 @@ func TestServe_Handshake(t *testing.T) {
 	needsLogin = true
 	if err := e.try("session/new", newSessionParams{Cwd: t.TempDir()}, nil); code(err) != CodeAuthRequired || !strings.Contains(err.Error(), "nib login") {
 		t.Errorf("without a sign-in: %v; want auth required with the hint", err)
+	}
+	if !canSignIn {
+		t.Error("the host was not told the editor can run a sign-in")
 	}
 	if err := e.try("session/prompt", promptParams{SessionID: "nope"}, nil); code(err) != CodeNotFound {
 		t.Errorf("an unknown session: %v; want not found", err)
@@ -450,7 +462,13 @@ func TestServe_Cancel(t *testing.T) {
 		return "", ctx.Err()
 	})
 	provider := llmtest.NewScripted(llmtest.ToolCalls(llmtest.Call("c1", "slow", `{}`)), llmtest.Text("back"))
-	h := &host{t: t, agent: newAgent(t, provider, kit.Toolset{Tools: []kit.Tool{slow}})}
+	h := &host{t: t, agent: newAgent(t, provider, kit.Toolset{Tools: []kit.Tool{slow}}), opts: SessionOptions{
+		Options: []Option{{ID: "model", Current: "a", Choices: []Choice{{Value: "a"}, {Value: "b"}}}},
+		OnOption: func(string, string) error {
+			t.Error("an option was applied while a prompt ran")
+			return nil
+		},
+	}}
 	e := connect(t, Config{Open: h.open}, "{}")
 	id := e.open(t.TempDir())
 
@@ -459,6 +477,10 @@ func TestServe_Cancel(t *testing.T) {
 	e.until("the slow call", func(updates []seen) bool { _, ok := find(updates, updateToolCall, "c1"); return ok })
 	if err := e.try("session/prompt", promptParams{SessionID: id, Prompt: []ContentBlock{*textBlock("too")}}, nil); code(err) != jsonrpc.CodeInvalidRequest {
 		t.Errorf("a second prompt during the first: %v; want invalid request", err)
+	}
+	busy := e.try("session/set_config_option", json.RawMessage(`{"sessionId":"`+id+`","configId":"model","value":"b"}`), nil)
+	if code(busy) != jsonrpc.CodeInvalidParams || !strings.Contains(busy.Error(), "a prompt is running") {
+		t.Errorf("an option chosen during a prompt: %v; want it refused", busy)
 	}
 	if err := e.conn.Notify("session/cancel", sessionParams{SessionID: id}); err != nil {
 		t.Fatal(err)
@@ -569,6 +591,70 @@ func TestServe_CommandsAndModes(t *testing.T) {
 	})
 	if strings.Join(chosen, ",") != "approve,auto,approve" {
 		t.Errorf("chosen = %v; want the host's switch applied through OnMode too", chosen)
+	}
+}
+
+// TestServe_FailedRun checks a failed run's error is also shown.
+func TestServe_FailedRun(t *testing.T) {
+	h := &host{t: t, agent: newAgent(t, llmtest.Failing(errors.New("bad key")), kit.Toolset{})}
+	e := connect(t, Config{Open: h.open}, "{}")
+	id := e.open(t.TempDir())
+	err := e.try("session/prompt", promptParams{SessionID: id, Prompt: []ContentBlock{*textBlock("hi")}}, nil)
+	if err == nil || !strings.Contains(err.Error(), "bad key") {
+		t.Errorf("a failed run answered %v; want its error", err)
+	}
+	if said := e.said(); !strings.Contains(said, "error: ") || !strings.Contains(said, "bad key") {
+		t.Errorf("the editor was shown %q; want the run's error in the conversation", said)
+	}
+}
+
+// TestServe_Options checks a host's option is offered and chosen.
+func TestServe_Options(t *testing.T) {
+	option := func(current string) []Option {
+		return []Option{{ID: "model", Name: "Model", Category: "model", Current: current,
+			Choices: []Choice{{Value: "a", Name: "A"}, {Value: "b", Name: "B", Description: "ready"}, {Value: "locked", Name: "L"}}}}
+	}
+	var chosen []string
+	h := &host{t: t, agent: newAgent(t, llmtest.NewScripted(), kit.Toolset{}), opts: SessionOptions{Options: option("a")}}
+	h.opts.OnOption = func(id, value string) error {
+		if value == "locked" {
+			return errors.New("sign in first")
+		}
+		chosen = append(chosen, id+"="+value)
+		h.session.SetOptions(option(value))
+		return nil
+	}
+	e := connect(t, Config{Open: h.open}, "{}")
+	var opened newSessionResult
+	e.call("session/new", newSessionParams{Cwd: t.TempDir()}, &opened)
+	id := opened.SessionID
+	if opts := opened.ConfigOptions; opened.Modes != nil || len(opts) != 1 || opts[0].Category != "model" || opts[0].CurrentValue != "a" || len(opts[0].Options) != 3 {
+		t.Fatalf("session/new = %+v; want the model option alone, on a", opened)
+	}
+	e.until("the session to go live", func(updates []seen) bool {
+		return slices.ContainsFunc(updates, func(u seen) bool { return u.SessionUpdate == updateCommands })
+	})
+
+	var set setConfigResult
+	e.call("session/set_config_option", json.RawMessage(`{"sessionId":"`+id+`","configId":"model","value":"b"}`), &set)
+	if strings.Join(chosen, ",") != "model=b" || len(set.ConfigOptions) != 1 || set.ConfigOptions[0].CurrentValue != "b" {
+		t.Errorf("chosen = %v, options = %+v; want b applied and answered", chosen, set.ConfigOptions)
+	}
+	e.until("the option's update", func(updates []seen) bool {
+		return slices.ContainsFunc(updates, func(u seen) bool { return u.SessionUpdate == updateConfig })
+	})
+	for bad, want := range map[string]string{
+		`"configId":"model","value":"nope"`:   "no option",
+		`"configId":"other","value":"a"`:      "no option",
+		`"configId":"model","value":"locked"`: "sign in first",
+	} {
+		err := e.try("session/set_config_option", json.RawMessage(`{"sessionId":"`+id+`",`+bad+`}`), nil)
+		if code(err) != jsonrpc.CodeInvalidParams || !strings.Contains(err.Error(), want) {
+			t.Errorf("set_config_option %s: %v; want invalid params saying %q", bad, err, want)
+		}
+	}
+	if strings.Join(chosen, ",") != "model=b" {
+		t.Errorf("chosen = %v; want the refused values not applied", chosen)
 	}
 }
 
@@ -827,5 +913,96 @@ func TestServe_Thoughts(t *testing.T) {
 	}
 	if got := e.streamed(updateThought); got != "weighing it" {
 		t.Errorf("thoughts = %q; want weighing it", got)
+	}
+}
+
+// TestSession_ChoiceBehindPostedWork checks a starting prompt refuses a waiting choice.
+func TestSession_ChoiceBehindPostedWork(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := &Session{held: true}
+		s.free = sync.NewCond(&s.state)
+		type result struct{ taken, prompting bool }
+		waiting, giveUp := context.WithCancel(t.Context())
+		defer giveUp()
+		chose := make(chan result, 1)
+		go func() {
+			taken, prompting := s.ownIdle(waiting)
+			chose <- result{taken, prompting}
+		}()
+		// The choice now waits behind the posted work.
+		synctest.Wait()
+
+		running, cancel := context.WithCancel(t.Context())
+		ended := make(chan StopReason, 1)
+		go func() {
+			reason, err := s.prompt(running, nil)
+			if err != nil {
+				t.Errorf("prompt: %v", err)
+			}
+			ended <- reason
+		}()
+		synctest.Wait()
+		select {
+		case got := <-chose:
+			if got.taken || !got.prompting {
+				t.Errorf("the waiting choice = %+v; want it refused for the prompt", got)
+			}
+		default:
+			t.Error("the choice still waits after a prompt started")
+		}
+		cancel()
+		if reason := <-ended; reason != Cancelled {
+			t.Errorf("the prompt ended %q; want cancelled", reason)
+		}
+	})
+}
+
+// TestSession_ChoiceCancelledOrEnded checks a cancelled choice and an ended session.
+func TestSession_ChoiceCancelledOrEnded(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := &Session{held: true}
+		s.free = sync.NewCond(&s.state)
+		ctx, cancel := context.WithCancel(t.Context())
+		type result struct{ taken, prompting bool }
+		chose := make(chan result, 1)
+		go func() {
+			taken, prompting := s.ownIdle(ctx)
+			chose <- result{taken, prompting}
+		}()
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+		select {
+		case got := <-chose:
+			if got.taken || got.prompting {
+				t.Errorf("a cancelled choice = %+v; want it to give up", got)
+			}
+		default:
+			t.Error("the choice still waits after its request was cancelled")
+			// The waiter is let go so the test can end.
+			s.state.Lock()
+			s.held = false
+			s.free.Broadcast()
+			s.state.Unlock()
+		}
+	})
+
+	applied := false
+	s := &Session{done: true, options: []Option{{ID: "model", Choices: []Choice{{Value: "a"}}}}}
+	s.free = sync.NewCond(&s.state)
+	s.onOption = func(string, string) error {
+		applied = true
+		return nil
+	}
+	if err := s.chooseOption(t.Context(), "model", "a"); err == nil || !strings.Contains(err.Error(), "the session has ended") || applied {
+		t.Errorf("a choice in an ended session: %v, applied %v; want it refused", err, applied)
+	}
+}
+
+// TestClient_FilesWithoutEditor checks a missing client offers no files.
+func TestClient_FilesWithoutEditor(t *testing.T) {
+	var none *Client
+	if files := none.Files(); files != nil {
+		t.Errorf("a nil client's files = %v; want none", files)
 	}
 }

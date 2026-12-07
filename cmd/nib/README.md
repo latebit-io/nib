@@ -14,13 +14,13 @@ nib plugin list         # installed plugins; also install <source>, update, remo
 nib plugin marketplace add <source>   # add a catalog of plugins; then nib plugin install <plugin>@<marketplace>
 nib serve               # serve this project's nib as an A2A agent on 127.0.0.1:8765 (--addr to change)
 nib acp                 # let an editor host nib over the Agent Client Protocol, on stdin and stdout
-nib login <profile>     # sign in to a model profile's provider (chatgpt, copilot) and keep the sign-in
+nib login <profile>     # sign in to a model profile, or save its API key; nib login alone lists the profiles
 nib mcp add <name> <command-or-url>   # keep an MCP server; nib mcp list shows them, nib mcp remove <name> drops one
 nib mcp trust           # allow the MCP servers this project's .mcp.json names
 nib mcp login <name>    # sign in to an HTTP MCP server in the browser and keep the sign-in
 ```
 
-In a session, a line goes to the agent and its answer streams back, with one line per tool call. Ctrl-C stops a run, or leaves when nothing is running. A line typed while the agent works is queued as a follow-up. `/help` lists the commands: `/clear`, `/quit`, `/extension`, `/approve`, `/model`, `/usage` and `/compact` (send older tool output as one line each from the next request, to free context).
+In a session, a line goes to the agent and its answer streams back, with one line per tool call. Ctrl-C stops a run, or leaves when nothing is running. A line typed while the agent works is queued as a follow-up. `/help` lists the commands: `/clear`, `/quit`, `/extension`, `/approve`, `/model`, `/login`, `/usage` and `/compact` (send older tool output as one line each from the next request, to free context).
 
 Markdown slash commands are prompt templates: a file in `.project/commands`, `~/.nib/commands` or an enabled plugin becomes `/<name>`, its body sent as your message with `$1`, `$2` and `$@` (or `$ARGUMENTS`) replaced by the arguments. Frontmatter may set `name`, `description` and `aliases`. On a clash the project's wins, then yours, then a plugin's, then an MCP prompt, and the others are left out without a word. None replaces one of nib's own commands: the session warns about such a command, and about a file it cannot load or a clashing alias.
 
@@ -56,9 +56,11 @@ Other agents are reached over A2A (Agent2Agent v1.0). List them in `~/.nib/a2a.j
 
 `nib acp` lets an editor host nib over the Agent Client Protocol (version 1), as JSON-RPC on stdin and stdout: set the editor's agent command to `nib acp`. The editor opens a session for each conversation and names its project; the session is the one `nib` runs in a terminal, with the same blocks, hooks and slash commands (`/quit` aside: the editor ends a session). The answer streams into the editor; each tool call is shown with its kind, the files it touches and its output. A file change shows its diff in the question, in approve mode. The permission modes are the editor's to switch: sessions start autonomous, or in approve mode with `nib acp --approve`, where the editor shows each question with allow, always allow and reject. Stopping a turn in the editor stops the run and keeps the conversation.
 
+`nib --toad` opens the session in [Toad](https://github.com/batrachianai/toad), a terminal front end, with this nib as its agent. It takes the session's flags and passes them on: `nib --toad --approve --with patch --root ~/project`. In Toad the `code` extension is on unless a setting or `--without code` switches it off. `--toad` cannot go with `-m` or `--plugins`. Toad is installed with `uv tool install batrachian-toad`.
+
 Images reach the model three ways: an image the editor attaches to a prompt, an image an MCP tool returns, and a file `read_file` is asked for that holds one, whatever its name. Its type is read from its bytes, not from its label: it must be a PNG, JPEG, GIF or WebP of at most 3.75 MB and 8000 pixels on its longer side, and at most 20 images, 20 MB together, go with one message. A slash command takes text only: images sent with one are not used, and the session says so. An image a tool returns that cannot be shown is named in its result, with the reason. An image from a tool goes with the tool's result where the provider takes that (Anthropic), and otherwise in a message just after the results, saying which call each came from. The model must be one that can see: one that cannot answers with its provider's error. When a provider refuses a request that brought new images, the images are taken out of the conversation and not sent again; a lost connection, a rate limit or a spent quota keeps them. Older tool results lose their images when the conversation grows long, as their text is shortened; an image attached to a prompt stays for the whole session.
 
-When the editor offers its file system, `read_file`, `write_file`, `edit_file` and `apply_patch` read and write through it, so changes not yet saved are seen and a write lands in the open buffer. nib still decides which files may be reached; finding files (`glob`, `list_dir`, `search_project`), the shell, and a subagent in its own worktree use the disk. The MCP servers the editor passes with a session start as your own, beside those of `NIB_MCP`, which keep their names; an HTTP+SSE one is refused with a note. A project with no credentials tells the editor a sign-in is needed, and each profile that signs in is offered as a terminal sign-in (`nib acp login <profile>`, which is `nib login`). What a session started without (a server waiting for `nib mcp trust`, a file that did not load) is shown before the first answer, since an editor does not show stderr. The model's to-do list is sent as the agent's plan, and emptied by `/clear`. Not offered: reloading an earlier session, audio, the editor's terminals, and token usage.
+When the editor offers its file system, `read_file`, `write_file`, `edit_file` and `apply_patch` read and write through it, so changes not yet saved are seen and a write lands in the open buffer. nib still decides which files may be reached; finding files (`glob`, `list_dir`, `search_project`), the shell, and a subagent in its own worktree use the disk. The MCP servers the editor passes with a session start as your own, beside those of `NIB_MCP`, which keep their names; an HTTP+SSE one is refused with a note. A session without credentials opens signed out and says what to do. An editor that runs terminal sign-ins itself is told a sign-in is needed instead, when a sign-in would help: no profile is chosen, or the chosen one signs in. Each profile that signs in is offered to it as a terminal sign-in (`nib acp login <profile>`, which is `nib login`). A chosen profile that takes a key opens signed out in every editor. What a session started without (a server waiting for `nib mcp trust`, a file that did not load) is shown before the first answer, since an editor does not show stderr. The model's to-do list is sent as the agent's plan, and emptied by `/clear`. Not offered: reloading an earlier session, audio, the editor's terminals, and token usage.
 
 Extensions add tools. `workspace` (a shell, plus file and search tools confined to the project) is on by default. Its glob and search skip what `.gitignore` leaves out; an edit whose text was copied with `read_file`'s line numbers, or with other indentation, still applies when it can only mean one place. Switch them in `~/.nib/extensions.json` (`{"enable": [], "disable": []}`), per run with `--with` and `--without`, or in a session with `/extension on|off <name>`. The later level decides. `/extension` lists the installed plugins too and switches them the same way: what a plugin brings is there, or gone, from the next message, and stays so in later sessions. Its MCP servers restart when a switch changes them.
 
@@ -104,6 +106,31 @@ nib's own directory is `~/.nib`: `llm.json`, sign-ins, keys, plugins, and your c
 
 Releases up to v0.22 kept this directory in the system's config directory (`~/Library/Application Support/nib` on macOS, `~/.config/nib` on Linux), and nib does not move it. Either leave it and set `NIB_CONFIG_DIR` to it, or move what is in it to `~/.nib` yourself, all but its `plugins` folder: the copies in there hold paths to the old place. Then install your plugins again. Nothing is deleted that way, and what a plugin saved stays in the old folder.
 
+## Choosing a model and signing in
+
+A model profile names a provider, its model and how it authenticates. nib has `anthropic`, `chatgpt`, `copilot`, `fugu`, `gemini`, `minimax` and `openrouter` built in; `llm.json` adds more.
+
+In a session, in the terminal or an editor:
+
+- `/model` lists the profiles, each with its model and whether it is ready, needs a sign-in or needs a key.
+- `/model <profile>` switches provider, `/model <profile> <model>` picks its model too, and `/model <model>` changes the current profile's model. The conversation continues, and the choice is saved in `~/.nib/llm.json` for later sessions.
+  - A word that is a profile's name always means the profile. Naming the profile already in use changes nothing and says so; its model is set with both words, as in `/model fugu fugu`.
+  - In a session on a profile, a lone word that looks like a mistyped profile is refused, not taken for a model: a profile's name in another letter case, or a word of five letters or more, as long as a profile's name give or take a letter, and one or two edits away from it. The answer names the nearest profile and the command that sets a model of that name. A session running from the `LLM_` variables alone takes such a word as its model.
+  - `env` and `none` are not profiles to switch to. A session running from the `LLM_` variables alone has its model changed for the session only; `LLM_MODEL` sets it for later ones. A session that fell back to a built-in profile saves that profile as the choice.
+  - A profile that only the project's `llm.json` defines is switched to but not saved, since other projects do not have it.
+  - The switch is made even when the choice cannot be saved, and the answer says why. An `llm.json` is left as it is when it is not valid JSON, does not read as a config, gives a key twice (at the top level or in the profile being changed, whatever the letter case), names one profile twice, is not a regular file, is read-only, or is a link that cannot be followed.
+- `/login <profile>` signs in to `chatgpt` or `copilot` from inside the session. The link or the code to enter appears in the conversation, and the session then switches to that profile. Ctrl-C in the terminal, or stopping the turn in an editor, ends a sign-in that is waiting.
+
+From a terminal:
+
+- `nib login` lists the profiles.
+- `nib login <profile>` signs in, or for a profile that takes an API key asks for the key without showing it and saves it in `~/.nib/keys.json`. A key can be piped in: `nib login openrouter < key.txt`. A key is never typed into a session, where it would land in the transcript.
+- When no profile worked before, the one just set up becomes the one sessions start with, unless only the project's `llm.json` defines it.
+
+A session without credentials still opens and says what to do; so does one in an editor, unless the editor runs sign-ins itself. Each message first looks again for credentials, so a `nib login` made in another terminal is picked up without a restart. `nib -m` and `nib serve` stop at once.
+
+An editor that shows ACP config options gets the profiles as a `model` setting beside the mode. A choice made there that later sessions will not start with (it could not be saved, the profile is the project's own, or the environment or the project overrides it) is said in the conversation.
+
 ## Provider config
 
 Resolved via `ai/llmconfig`:
@@ -113,7 +140,29 @@ Resolved via `ai/llmconfig`:
 3. `<root>/.project/llm.json` (project-local)
 4. Env vars (`LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL`, `LLM_EFFORT`, or profile-specific keys)
 
-A profile with `oauth_provider` (the built-in `chatgpt` and `copilot`) signs in instead of taking a key: `nib login <profile>` runs the provider's sign-in (ChatGPT in the browser, Copilot with a code to enter on GitHub) and keeps the token in `~/.nib/auth.json` for later sessions, which refresh it. A key saved by an earlier nib-code in `keys.json` is used when the environment has none.
+`LLM_MODEL` wins over a saved choice of model, and a project's `llm.json` over the global one. When either does, `/model` says the choice is saved but is not what sessions here start with.
+
+One rule decides what a profile runs with. It is the same when a session starts on the profile `llm.json` names as `active`, when a profile is picked with `/model` or in an editor, and in the list `/model` and `nib login` print:
+
+- **Endpoint:** the profile's `base_url`, or `LLM_BASE_URL` when that is set.
+- **Model:** the profile's `model`, or `LLM_MODEL` when that is set.
+- **Key, for a profile that names its own key variable** (every built-in key profile does): that variable, then the key `nib login` saved. It does not take `LLM_API_KEY`, so one provider's key is not sent to another provider.
+- **Key, for a profile that names no variable:** `LLM_API_KEY`, then the saved key.
+- **With `LLM_BASE_URL` set:** `LLM_API_KEY`, when set, is the key for every profile, since the endpoint is the one you named. Without it the profile's own or saved key goes to that endpoint.
+- **A sign-in profile** (`oauth_provider` without a key variable) keeps its own endpoint and model; only `LLM_EFFORT` applies to it.
+- **A profile with both `oauth_provider` and a key variable** uses the variable when it is set and its sign-in otherwise. A saved key is not used for it.
+
+A profile chosen in `llm.json` is what sessions start with, whether or not it has credentials. Without them the session opens signed out and says what the profile needs; nib does not start on another provider in its place. With no profile chosen, nib starts from `LLM_API_KEY` (the quick start, which talks to OpenRouter unless `LLM_BASE_URL` says otherwise), or else on the first built-in profile whose own variable is set. An `active` that names no existing profile counts as none chosen; `/model` and `nib login` say so.
+
+Releases before this one differed in three ways. They sent `LLM_API_KEY` to whatever profile `active` named: set the profile's own variable or run `nib login <profile>` once. A chosen profile without a key was passed over for another built-in whose variable was set: pick that one with `/model`. And chat-completions requests carried `"store": false`; the field is no longer sent, since Google's OpenAI-compatible endpoint rejects it and false is OpenAI's documented default.
+
+A profile with `oauth_provider` (the built-in `chatgpt` and `copilot`) signs in instead of taking a key: `nib login <profile>` runs the provider's sign-in (ChatGPT in the browser, Copilot with a code to enter on GitHub) and keeps the token in `~/.nib/auth.json` for later sessions, which refresh it.
+
+Saving a choice edits `llm.json` and keeps the fields it does not know, though not their order or spacing. It follows a link to the real file. Other profiles are written back as they were.
+
+`env` and `none` are not names for a profile: the first is how nib labels a start with no profile chosen, the second an editor's "no model" choice. A profile so named cannot be picked with `/model` or in an editor, `nib login` and `/login` refuse to set it up, an editor is offered no sign-in for it, and nib's messages take a session on a profile named `env` for one with no profile chosen.
+
+A project's `.project/llm.json` is trusted as the global one is. It can change a profile's `base_url`, and the profile's key (from its variable, or saved by `nib login`) or sign-in then goes to that address. Start nib only in projects whose `llm.json` you would run.
 
 A profile's `effort` (or `LLM_EFFORT`, which also applies to a sign-in profile) sets how hard the model reasons: `low`, `medium`, `high`, `xhigh` or `max`; any other value is refused. Unset, the provider decides, and some models then do not reason at all. Where the provider shows its model's reasoning, an editor shows it as the agent's thoughts (ACP's `agent_thought_chunk`), apart from the answer: a summary of Anthropic's thinking, which nib asks for when an effort is set, the reasoning some Chat Completions providers stream (`reasoning_content` or `reasoning`), and on the ChatGPT backend a summary of the reasoning, which nib asks for. The terminal does not print it.
 

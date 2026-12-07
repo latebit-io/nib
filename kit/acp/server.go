@@ -38,6 +38,8 @@ type OpenRequest struct {
 	Servers []MCPServer
 	// Client is the editor's side of the session, for [SessionOptions].
 	Client *Client
+	// SignIn reports that the editor can run a sign-in method.
+	SignIn bool
 }
 
 // Serve speaks the protocol on in and out.
@@ -108,12 +110,19 @@ func (s *server) initialize(_ context.Context, raw json.RawMessage) (any, error)
 	res.AgentCapabilities.PromptCapabilities.EmbeddedContext = true
 	res.AgentCapabilities.PromptCapabilities.Image = true
 	res.AgentCapabilities.MCPCapabilities.HTTP = true
+	res.AuthMethods = append(res.AuthMethods, s.signIns(p.ClientCapabilities)...)
+	return res, nil
+}
+
+// signIns returns the sign-in methods an editor can run.
+func (s *server) signIns(caps ClientCapabilities) []AuthMethod {
+	var methods []AuthMethod
 	for _, m := range s.cfg.AuthMethods {
-		if m.Type != AuthTerminal || p.ClientCapabilities.Auth.Terminal {
-			res.AuthMethods = append(res.AuthMethods, m)
+		if m.Type != AuthTerminal || caps.Auth.Terminal {
+			methods = append(methods, m)
 		}
 	}
-	return res, nil
+	return methods
 }
 
 func (s *server) newSession(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -131,7 +140,9 @@ func (s *server) newSession(ctx context.Context, raw json.RawMessage) (any, erro
 		return nil, invalid("cwd %q is not an absolute path", p.Cwd)
 	}
 	client := &Client{conn: s.conn, sessionID: "sess_" + rand.Text(), caps: caps}
-	sess, err := s.cfg.Open(ctx, OpenRequest{Dir: filepath.Clean(p.Cwd), Servers: p.MCPServers, Client: client})
+	sess, err := s.cfg.Open(ctx, OpenRequest{
+		Dir: filepath.Clean(p.Cwd), Servers: p.MCPServers, Client: client, SignIn: len(s.signIns(caps)) > 0,
+	})
 	if errors.Is(err, ErrAuthRequired) {
 		return nil, &jsonrpc.Error{Code: CodeAuthRequired, Message: err.Error()}
 	}
@@ -208,7 +219,7 @@ func (s *server) setMode(_ context.Context, raw json.RawMessage) (any, error) {
 	return struct{}{}, sess.chooseMode(p.ModeID)
 }
 
-func (s *server) setConfig(_ context.Context, raw json.RawMessage) (any, error) {
+func (s *server) setConfig(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p setConfigParams
 	if err := decode(raw, &p); err != nil {
 		return nil, err
@@ -217,11 +228,16 @@ func (s *server) setConfig(_ context.Context, raw json.RawMessage) (any, error) 
 	if err != nil {
 		return nil, err
 	}
-	var mode string
-	if p.ConfigID != modeConfig || json.Unmarshal(p.Value, &mode) != nil {
+	var value string
+	if json.Unmarshal(p.Value, &value) != nil {
 		return nil, invalid("no option %q takes the value %s", p.ConfigID, p.Value)
 	}
-	if err := sess.chooseMode(mode); err != nil {
+	if p.ConfigID == modeConfig {
+		err = sess.chooseMode(value)
+	} else {
+		err = sess.chooseOption(ctx, p.ConfigID, value)
+	}
+	if err != nil {
 		return nil, err
 	}
 	return setConfigResult{ConfigOptions: sess.configOptions()}, nil
@@ -252,7 +268,7 @@ type Client struct {
 
 // Files returns the editor's read-write file system, or nil.
 func (c *Client) Files() editor.Files {
-	if !c.caps.FS.ReadTextFile || !c.caps.FS.WriteTextFile {
+	if c == nil || !c.caps.FS.ReadTextFile || !c.caps.FS.WriteTextFile {
 		return nil
 	}
 	return clientFiles{c}

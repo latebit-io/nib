@@ -78,6 +78,7 @@ type config struct {
 	approve bool
 	budget  int
 	debug   bool
+	toad    bool
 }
 
 // interactive reports whether no flag asked for another mode.
@@ -99,6 +100,9 @@ func (c config) validate() error {
 	}
 	if c.approve && !c.interactive() {
 		return errors.New("--approve needs a session: a single run has nobody to ask")
+	}
+	if c.toad && !c.interactive() {
+		return errors.New("--toad opens a session: it cannot go with -m or --plugins")
 	}
 	return nil
 }
@@ -146,6 +150,7 @@ func parseArgs() config {
 	flag.BoolVar(&c.approve, "approve", false, "Start the session in approve mode: ask before each command and file change")
 	flag.IntVar(&c.budget, "budget", 0, "End the session's runs once this many tokens are used (default: "+envTaskTokenBudget+", else none)")
 	flag.BoolVar(&c.debug, "debug", false, debugUsage)
+	flag.BoolVar(&c.toad, "toad", false, "Open the session in Toad, the terminal front end, in place of nib's own")
 	flag.Parse()
 	return c
 }
@@ -181,6 +186,9 @@ func run() error {
 	chosen, err := cfg.choices()
 	if err != nil {
 		return setupErr("%v", err)
+	}
+	if cfg.toad {
+		return runToad(cfg, root)
 	}
 	if !cfg.plugins {
 		if cfg.message, err = messageFrom(cfg.message, os.Stdin); err != nil {
@@ -335,6 +343,9 @@ func credentialHint(r *llmconfig.Resolved, root string) string {
 	cfgPath := llmconfig.GlobalConfigPath()
 	if cfgPath == "" {
 		cfgPath = "~/." + brand.Name + "/llm.json"
+	}
+	if named(r) && r.APIKeyEnv != "" {
+		return fmt.Sprintf("run nib login %s%s, or set %s.%s", rootArg(root), shellQuote(r.Profile), r.APIKeyEnv, sharedKeyNote(r))
 	}
 	if r != nil && r.APIKeyEnv != "" {
 		return fmt.Sprintf("set %s or configure %s", r.APIKeyEnv, cfgPath)

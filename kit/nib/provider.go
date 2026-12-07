@@ -1,6 +1,7 @@
 package nib
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"strings"
@@ -12,21 +13,116 @@ import (
 
 // ResolveProvider resolves dir's model profile and attaches its credentials.
 func ResolveProvider(dir string) (*llmconfig.Resolved, error) {
-	_, resolved := llmconfig.Resolve(dir)
+	r := start(llmconfig.Resolve(dir))
+	return r, attach(r)
+}
+
+// start is what sessions start with, credentials not yet attached.
+func start(cfg *llmconfig.Config, resolved *llmconfig.Resolved) *llmconfig.Resolved {
+	// A chosen profile is never replaced by another.
+	if chosen := llmconfig.ResolveNamed(cfg, cfg.Active); chosen != nil && cfg.Active != "" {
+		return chosen
+	}
+	return resolved
+}
+
+// attach gives resolved its saved sign-in or saved key.
+func attach(resolved *llmconfig.Resolved) error {
 	// Each store opens only when the profile needs it.
 	switch {
 	case resolved.OAuthProvider != "":
 		store, err := oauthStore()
 		if err != nil {
-			return resolved, err
+			return err
 		}
 		llmconfig.WireOAuth(resolved, store)
 	case !resolved.HasProvider():
 		if _, err := llmconfig.WireDefaultKeyStore(resolved); err != nil {
-			return resolved, fmt.Errorf("nib: saved API keys: %w", err)
+			return fmt.Errorf("nib: saved API keys: %w", err)
 		}
 	}
-	return resolved, nil
+	return nil
+}
+
+// ProfileState is one model profile and whether it can run.
+type ProfileState struct {
+	// Name is the profile's name.
+	Name string
+	// Model is the model the profile runs.
+	Model string
+	// SignIn reports a profile that signs in with [Login].
+	SignIn bool
+	// Ready reports that the profile has its credentials.
+	Ready bool
+	// Active reports the profile sessions start with.
+	Active bool
+	// Fault says what stops the profile, missing credentials aside.
+	Fault string
+}
+
+// Profiles lists dir's model profiles and their readiness.
+func Profiles(dir string) []ProfileState {
+	cfg, resolved := llmconfig.Resolve(dir)
+	first := start(cfg, resolved).Profile
+	// A profile named env is not the profile-less configuration.
+	if first == llmconfig.EnvProfile && cfg.Active != first {
+		first = ""
+	}
+	var states []ProfileState
+	for _, name := range cfg.ProfileNames() {
+		r := llmconfig.ResolveNamed(cfg, name)
+		state := ProfileState{
+			Name: name, Model: r.Model, SignIn: r.OAuthProvider != "", Active: name == first,
+		}
+		// An unreadable store or bad setting is the profile's fault.
+		if err := cmp.Or(attach(r), r.Validate()); err != nil {
+			state.Fault = err.Error()
+		}
+		state.Ready = r.HasProvider()
+		states = append(states, state)
+	}
+	return states
+}
+
+// UseProfile resolves dir's named profile as sessions start on it.
+func UseProfile(dir, name string) (*llmconfig.Resolved, error) {
+	cfg, _ := llmconfig.Resolve(dir)
+	r := llmconfig.ResolveNamed(cfg, name)
+	if r == nil {
+		return nil, unknownProfile(cfg, name)
+	}
+	return r, attach(r)
+}
+
+// SaveKey stores an API key for dir's named key profile.
+func SaveKey(dir, profile, key string) error {
+	cfg, _ := llmconfig.Resolve(dir)
+	r := llmconfig.ResolveNamed(cfg, profile)
+	switch {
+	case r == nil:
+		return unknownProfile(cfg, profile)
+	case profile == llmconfig.EnvProfile:
+		return fmt.Errorf("nib: a profile named %s cannot hold a saved key: rename the profile", profile)
+	case r.OAuthProvider != "":
+		return fmt.Errorf("nib: profile %s signs in and takes no key", profile)
+	}
+	path, err := oauth.DefaultKeyStorePath()
+	if err != nil {
+		return fmt.Errorf("nib: %w", err)
+	}
+	store, err := oauth.NewKeyStore(path)
+	if err != nil {
+		return fmt.Errorf("nib: %w", err)
+	}
+	if err := store.Put(profile, key); err != nil {
+		return fmt.Errorf("nib: %w", err)
+	}
+	return nil
+}
+
+// unknownProfile is the error for a name no profile has.
+func unknownProfile(cfg *llmconfig.Config, name string) error {
+	return fmt.Errorf("nib: no model profile is named %q (profiles: %s)", name, strings.Join(cfg.ProfileNames(), ", "))
 }
 
 // oauthStore opens the person's OAuth tokens at their default path.
@@ -56,7 +152,7 @@ func SignIns(dir string) []string {
 	cfg, _ := llmconfig.Resolve(dir)
 	var names []string
 	for _, name := range cfg.ProfileNames() {
-		if r := llmconfig.ResolveProfile(cfg, name); r != nil && r.OAuthProvider != "" {
+		if r := llmconfig.ResolveNamed(cfg, name); r != nil && r.OAuthProvider != "" {
 			names = append(names, name)
 		}
 	}
@@ -66,12 +162,12 @@ func SignIns(dir string) []string {
 // Login signs the person in to profile's OAuth provider.
 func Login(ctx context.Context, dir, profile string, opts LoginOptions) error {
 	cfg, _ := llmconfig.Resolve(dir)
-	r := llmconfig.ResolveProfile(cfg, profile)
+	r := llmconfig.ResolveNamed(cfg, profile)
 	if r == nil {
-		return fmt.Errorf("nib: no model profile is named %q (profiles: %s)", profile, strings.Join(cfg.ProfileNames(), ", "))
+		return unknownProfile(cfg, profile)
 	}
 	if r.OAuthProvider == "" {
-		return fmt.Errorf("nib: profile %s uses an API key, not a sign-in: set %s", profile, r.APIKeyEnv)
+		return fmt.Errorf("nib: profile %s uses an API key, not a sign-in: set %s", profile, cmp.Or(cfg.Profiles[profile].APIKeyEnv, llmconfig.DefaultKeyEnv))
 	}
 	// An invalid profile is refused before the flow starts.
 	if err := r.Validate(); err != nil {

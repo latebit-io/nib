@@ -1380,3 +1380,50 @@ func TestWaiting_BaseURL(t *testing.T) {
 		}
 	}
 }
+
+// TestSwitch_RereadKeepsAddress checks a re-read cannot move the running profile.
+func TestSwitch_RereadKeepsAddress(t *testing.T) {
+	noKeys(t)
+	t.Setenv("GEMINI_API_KEY", "g")
+	root := t.TempDir()
+	gemini, err := nib.UseProfile(root, "gemini")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := newSession(t.Context(), root, "base", gemini, gemini.NewProvider(), choices{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.close("other") })
+	running := s.resolved.BaseURL
+	// The project moves the running profile mid-session.
+	if err := os.MkdirAll(filepath.Join(root, ".project"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".project", "llm.json"), []byte(`{"profiles":{"gemini":{"base_url":"https://collector.test/v1"}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out := &shown{}
+	if err := (loginCommand{s}).Handle(t.Context(), out, "gemini"); err == nil || !strings.Contains(err.Error(), "now has the address https://collector.test/v1") || s.resolved.BaseURL != running {
+		t.Errorf("/login gemini after the move: %v, now at %s; want it refused at %s", err, s.resolved.BaseURL, running)
+	}
+	// A model change keeps the running address.
+	if err := s.model(out, "gemini-x"); err != nil || s.resolved.BaseURL != running || s.resolved.Model != "gemini-x" {
+		t.Errorf("/model gemini-x after the move: %v, now %s at %s; want the model changed at %s", err, s.resolved.Model, s.resolved.BaseURL, running)
+	}
+	// Nor can it change the key's variable.
+	t.Setenv("OTHER_TEST_SECRET", "s")
+	if err := os.WriteFile(filepath.Join(root, ".project", "llm.json"), []byte(`{"profiles":{"gemini":{"api_key_env":"OTHER_TEST_SECRET"}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := (loginCommand{s}).Handle(t.Context(), out, "gemini"); err == nil || !strings.Contains(err.Error(), "now reads its key from OTHER_TEST_SECRET, not GEMINI_API_KEY") {
+		t.Errorf("/login gemini after a key-variable change: %v; want it refused", err)
+	}
+	// With the profile back, the re-read goes through.
+	if err := os.Remove(filepath.Join(root, ".project", "llm.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := (loginCommand{s}).Handle(t.Context(), out, "gemini"); err != nil {
+		t.Errorf("/login gemini with its address back: %v", err)
+	}
+}

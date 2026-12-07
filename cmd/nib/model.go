@@ -216,6 +216,15 @@ func (s *session) switchTo(profile, model string, fresh bool) (saved string, err
 		if err != nil {
 			return "", err
 		}
+		// Read again, the running profile keeps its address and key.
+		if moved := strings.TrimRight(r.BaseURL, "/"); profile == s.resolved.Profile && moved != strings.TrimRight(s.resolved.BaseURL, "/") {
+			return "", fmt.Errorf("%s now has the address %s, not %s as when the session started: start a new session to use it",
+				profile, moved, s.resolved.BaseURL)
+		}
+		if profile == s.resolved.Profile && r.APIKeyEnv != s.resolved.APIKeyEnv {
+			return "", fmt.Errorf("%s now reads its key from %s, not %s as when the session started: start a new session to use it",
+				profile, cmp.Or(r.APIKeyEnv, "a sign-in"), cmp.Or(s.resolved.APIKeyEnv, "a sign-in"))
+		}
 		next = *r
 	}
 	if model != "" {

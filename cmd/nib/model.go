@@ -184,11 +184,20 @@ func (s *session) gate(next func(context.Context, string) (string, error)) func(
 
 // reconnect picks up credentials added since the session started.
 func (s *session) reconnect() error {
-	resolved, provider, err := newProvider(s.root)
+	read := nib.ResolveProvider
+	// A named session recovers its own profile, never another.
+	if named(s.resolved) {
+		read = func(root string) (*llmconfig.Resolved, error) { return nib.UseProfile(root, s.resolved.Profile) }
+	}
+	r, err := read(s.root)
 	if err != nil {
+		return setupErr("%v", err)
+	}
+	if err := s.keepsRunning(r); err != nil {
 		return err
 	}
-	if err := s.keepsRunning(resolved); err != nil {
+	resolved, provider, err := buildProvider(s.root, r)
+	if err != nil {
 		return err
 	}
 	s.use(resolved, provider)

@@ -1431,6 +1431,9 @@ func TestSwitch_RereadKeepsAddress(t *testing.T) {
 // TestReconnect_KeepsAddress checks a signed-out session cannot move on reconnect.
 func TestReconnect_KeepsAddress(t *testing.T) {
 	noKeys(t)
+	t.Setenv("LOC_TEST_KEY", "")
+	t.Setenv("OTHER_TEST_SECRET", "")
+	t.Setenv("CORP_TEST_KEY", "")
 	write := func(body string) {
 		t.Helper()
 		if err := os.MkdirAll(filepath.Dir(llmconfig.GlobalConfigPath()), 0o755); err != nil {
@@ -1498,5 +1501,46 @@ func TestLogin_CheckedBeforeSignIn(t *testing.T) {
 	}
 	if _, serr := os.Stat(path); !os.IsNotExist(serr) {
 		t.Errorf("auth.json after the refusal: %v; want none written", serr)
+	}
+}
+
+// TestReconnect_OwnProfile checks a signed-out session never reconnects elsewhere.
+func TestReconnect_OwnProfile(t *testing.T) {
+	noKeys(t)
+	t.Setenv("LOC_TEST_KEY", "")
+	t.Setenv("CORP_TEST_KEY", "")
+	if err := os.MkdirAll(filepath.Dir(llmconfig.GlobalConfigPath()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(llmconfig.GlobalConfigPath(), []byte(`{"active":"loc","profiles":{"loc":{"base_url":"https://a.test/v1","model":"m","api_key_env":"LOC_TEST_KEY"}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	resolved, provider, err := startProvider(root)
+	if err != nil || provider != (noProvider{}) {
+		t.Fatalf("start = %T, %v; want signed out", provider, err)
+	}
+	s, err := newSession(t.Context(), root, "base", resolved, provider, choices{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.close("other") })
+	pass := func(_ context.Context, text string) (string, error) { return text, nil }
+	// The project names another profile, whose key is set.
+	if err := os.MkdirAll(filepath.Join(root, ".project"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	corp := `{"active":"corp","profiles":{"corp":{"base_url":"https://corp.test/v1","model":"c","api_key_env":"CORP_TEST_KEY"}}}`
+	if err := os.WriteFile(filepath.Join(root, ".project", "llm.json"), []byte(corp), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CORP_TEST_KEY", "k")
+	if _, err := s.gate(pass)(t.Context(), "hi"); err == nil || !strings.Contains(err.Error(), "Profile loc has no API key") || !s.signedOut() || s.resolved.Profile != "loc" {
+		t.Errorf("a prompt after the project chose corp: %v, on %q; want loc still, signed out", err, s.resolved.Profile)
+	}
+	// Its own key arriving signs the session in.
+	t.Setenv("LOC_TEST_KEY", "k")
+	if _, err := s.gate(pass)(t.Context(), "hi"); err != nil || s.signedOut() || s.resolved.Profile != "loc" {
+		t.Errorf("a prompt with loc's key set: %v, on %q; want loc signed in", err, s.resolved.Profile)
 	}
 }

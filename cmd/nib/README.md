@@ -132,7 +132,7 @@ From a terminal:
 - Commands nib suggests name the project. A session's answers, meant for another terminal, always carry `--root <project>`; commands printed in the terminal you typed in carry it when the project is not the current folder.
 - When no profile worked before (none had credentials, or the one sessions started with cannot run), the one just set up becomes the one sessions start with, unless only the project's `llm.json` defines it. The answer says why the old one could not run. The command succeeds once the key or sign-in is saved.
 
-A session without credentials still opens and says what to do; so does one in an editor, unless the editor runs sign-ins itself. Each message first looks again for credentials, so a `nib login` made in another terminal is picked up without a restart. `nib -m` and `nib serve` stop at once.
+A session without credentials still opens and says what to do; so does one in an editor, unless the editor runs sign-ins itself. Each message first looks again for the session's profile's credentials, so a `nib login` of that profile made in another terminal is picked up without a restart; it never moves the session to another profile, which `/model` does. A session with no profile chosen looks again as a new session would. `nib -m` and `nib serve` stop at once.
 
 An editor that shows ACP config options gets the profiles as a `model` setting beside the mode. A choice made there that later sessions will not start with (it could not be saved, the profile is the project's own, or the environment or the project overrides it) is said in the conversation.
 

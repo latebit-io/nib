@@ -453,6 +453,11 @@ func newProvider(root string) (*llmconfig.Resolved, llm.Provider, error) {
 	if err != nil {
 		return nil, nil, setupErr("%v", err)
 	}
+	return buildProvider(root, resolved)
+}
+
+// buildProvider checks resolved and builds its provider.
+func buildProvider(root string, resolved *llmconfig.Resolved) (*llmconfig.Resolved, llm.Provider, error) {
 	if err := resolved.Validate(); err != nil {
 		return nil, nil, setupErr("%v", err)
 	}

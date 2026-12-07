@@ -136,7 +136,7 @@ func TestMessageFrom(t *testing.T) {
 	}
 }
 
-// TestValidate checks --output and approve mode flag combinations.
+// TestValidate checks which flag combinations are refused.
 func TestValidate(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -152,6 +152,9 @@ func TestValidate(t *testing.T) {
 		{config{approve: true}, true},
 		{config{approve: true, message: "do it"}, false},
 		{config{approve: true, plugins: true}, false},
+		{config{toad: true, approve: true}, true},
+		{config{toad: true, message: "hi"}, false},
+		{config{toad: true, plugins: true}, false},
 	}
 	for _, tc := range cases {
 		if err := tc.cfg.validate(); (err == nil) != tc.ok {

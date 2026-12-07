@@ -5,6 +5,7 @@ import (
 	"github.com/latebit-io/nib/ai/llm"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/latebit-io/nib/ai/brand"
@@ -410,6 +411,9 @@ func TestProfileNames(t *testing.T) {
 }
 
 func TestResolveProfile(t *testing.T) {
+	for _, k := range []string{"LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL", "LLM_EFFORT", "TEST_KEY"} {
+		t.Setenv(k, "")
+	}
 	cfg := &Config{
 		Profiles: map[string]Profile{
 			"test": {
@@ -804,5 +808,309 @@ func TestResolve_Effort(t *testing.T) {
 				t.Errorf("ResolveProfile: effort = %q; want %q", p.Effort, c.want)
 			}
 		})
+	}
+}
+
+// TestSaveSelection_KeepsTheFile checks unknown fields and a broken file survive.
+func TestSaveSelection_KeepsTheFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "llm.json")
+	before := `{"note":"mine","profiles":{"work":{"base_url":"https://x.test","extra":1}}}`
+	if err := os.WriteFile(path, []byte(before), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveSelectionToPath(path, "work", "m2"); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"note": "mine"`, `"extra": 1`, `"base_url": "https://x.test"`, `"model": "m2"`, `"active": "work"`} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("saved config lacks %s:\n%s", want, data)
+		}
+	}
+
+	broken := `{"profiles":{"work":{}},}`
+	if err := os.WriteFile(path, []byte(broken), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveSelectionToPath(path, "work", ""); err == nil || !strings.Contains(err.Error(), "not valid JSON") {
+		t.Errorf("saving over a broken file: %v; want it refused", err)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != broken {
+		t.Errorf("the broken file is now %q, %v; want it untouched", data, err)
+	}
+}
+
+// TestSaveSelection_OddFiles checks null values, key case and the file's mode.
+func TestSaveSelection_OddFiles(t *testing.T) {
+	for name, before := range map[string]string{
+		"null file":     `null`,
+		"null profiles": `{"profiles":null}`,
+	} {
+		path := filepath.Join(t.TempDir(), "llm.json")
+		if err := os.WriteFile(path, []byte(before), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := saveSelectionToPath(path, "work", "m1"); err != nil {
+			t.Errorf("%s: %v; want it saved", name, err)
+			continue
+		}
+		cfg := loadFile(path)
+		if cfg == nil || cfg.Active != "work" || cfg.Profiles["work"].Model != "m1" {
+			t.Errorf("%s: saved %+v; want work with model m1", name, cfg)
+		}
+		if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+			t.Errorf("%s: mode %v, %v; want the file's 0600 kept", name, info.Mode().Perm(), err)
+		}
+	}
+
+	// Keys written in another letter case are updated, not doubled.
+	path := filepath.Join(t.TempDir(), "llm.json")
+	before := `{"Active":"old","Profiles":{"work":{"Model":"m0","base_url":"https://x.test","api_key_env":"WORK_KEY"}}}`
+	if err := os.WriteFile(path, []byte(before), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveSelectionToPath(path, "work", "m2"); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := loadFile(path)
+	p := cfg.Profiles["work"]
+	if cfg.Active != "work" || p.Model != "m2" || p.BaseURL != "https://x.test" || p.APIKeyEnv != "WORK_KEY" || strings.Count(strings.ToLower(string(data)), `"profiles"`) != 1 {
+		t.Errorf("saved %+v from:\n%s\nwant one profiles key, with the profile's other fields kept", cfg, data)
+	}
+}
+
+// TestResolveNamed checks which key, endpoint and model a profile gets.
+func TestResolveNamed(t *testing.T) {
+	const proxy, own, plainURL = "https://proxy.test/v1", "https://api.anthropic.com", "https://plain.test/v1"
+	cfg := &Config{Profiles: map[string]Profile{
+		"anthropic": builtinProfiles["anthropic"],
+		"chatgpt":   builtinProfiles["chatgpt"],
+		"plain":     {BaseURL: plainURL, Model: "p1"},
+		"both":      {BaseURL: plainURL, Model: "b1", APIKeyEnv: "ANTHROPIC_API_KEY", OAuthProvider: "copilot"},
+	}}
+	claude, codex := builtinProfiles["anthropic"].Model, builtinProfiles["chatgpt"].Model
+	for _, tc := range []struct {
+		name, profile   string
+		env             map[string]string
+		url, model, key string
+		keyEnv          string
+	}{
+		{"own variable unset", "anthropic", map[string]string{"LLM_API_KEY": "shared"}, own, claude, "", "ANTHROPIC_API_KEY"},
+		{"own variable set", "anthropic", map[string]string{"LLM_API_KEY": "shared", "ANTHROPIC_API_KEY": "mine"}, own, claude, "mine", "ANTHROPIC_API_KEY"},
+		{"no variable named", "plain", map[string]string{"LLM_API_KEY": "shared"}, plainURL, "p1", "shared", "LLM_API_KEY"},
+		{"LLM_MODEL alone", "anthropic", map[string]string{"ANTHROPIC_API_KEY": "mine", "LLM_MODEL": "pm"}, own, "pm", "mine", "ANTHROPIC_API_KEY"},
+		{"endpoint and shared key", "anthropic", map[string]string{"LLM_API_KEY": "shared", "ANTHROPIC_API_KEY": "mine", "LLM_BASE_URL": proxy, "LLM_MODEL": "pm"}, proxy, "pm", "shared", "LLM_API_KEY"},
+		{"endpoint without shared key", "anthropic", map[string]string{"ANTHROPIC_API_KEY": "mine", "LLM_BASE_URL": proxy}, proxy, claude, "mine", "ANTHROPIC_API_KEY"},
+		{"endpoint, no variable named", "plain", map[string]string{"LLM_API_KEY": "shared", "LLM_BASE_URL": proxy}, proxy, "p1", "shared", "LLM_API_KEY"},
+		{"sign-in with a key variable", "both", map[string]string{"LLM_API_KEY": "shared", "ANTHROPIC_API_KEY": "mine", "LLM_MODEL": "pm"}, plainURL, "pm", "mine", "ANTHROPIC_API_KEY"},
+		{"sign-in with a key variable, unset", "both", map[string]string{"LLM_API_KEY": "shared"}, plainURL, "b1", "", "ANTHROPIC_API_KEY"},
+		{"sign-in profile", "chatgpt", map[string]string{"LLM_API_KEY": "shared", "LLM_BASE_URL": proxy, "LLM_MODEL": "pm"}, builtinProfiles["chatgpt"].BaseURL, codex, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, k := range []string{"LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL", "LLM_EFFORT", "ANTHROPIC_API_KEY"} {
+				t.Setenv(k, tc.env[k])
+			}
+			r := ResolveNamed(cfg, tc.profile)
+			if r.Profile != tc.profile || r.BaseURL != tc.url || r.Model != tc.model || r.apiKey != tc.key || r.APIKeyEnv != tc.keyEnv {
+				t.Errorf("got %+v; want %s, model %s, key %q from %q", r, tc.url, tc.model, tc.key, tc.keyEnv)
+			}
+		})
+	}
+	t.Setenv("LLM_EFFORT", "high")
+	if r := ResolveNamed(cfg, "chatgpt"); r.Effort != "high" {
+		t.Errorf("effort = %q; want LLM_EFFORT applied to a sign-in profile", r.Effort)
+	}
+	if ResolveNamed(cfg, "nope") != nil || ResolveNamed(cfg, "") != nil {
+		t.Error("an unknown profile resolved")
+	}
+}
+
+// TestSaveSelection_LinksAndReadOnly checks links and a read-only file.
+func TestSaveSelection_LinksAndReadOnly(t *testing.T) {
+	dir := t.TempDir()
+	target, link := filepath.Join(dir, "real.json"), filepath.Join(dir, "llm.json")
+	if err := os.WriteFile(target, []byte(`{"note":"kept"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveSelectionToPath(link, "work", ""); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Lstat(link)
+	data, readErr := os.ReadFile(target)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 || readErr != nil || !strings.Contains(string(data), `"active": "work"`) || !strings.Contains(string(data), `"note": "kept"`) {
+		t.Errorf("after saving through a link: mode %v, target %q; want the link kept and its target rewritten", info.Mode(), data)
+	}
+
+	locked := filepath.Join(dir, "locked.json")
+	if err := os.WriteFile(locked, []byte(`{"active":"old"}`), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveSelectionToPath(locked, "work", ""); err == nil || !strings.Contains(err.Error(), "read-only") {
+		t.Errorf("saving over a read-only file: %v; want it refused", err)
+	}
+	if data, err := os.ReadFile(locked); err != nil || string(data) != `{"active":"old"}` {
+		t.Errorf("the read-only file is now %q, %v; want it untouched", data, err)
+	}
+
+	// A link that leads nowhere is left as a link.
+	dangling := filepath.Join(dir, "dangling.json")
+	if err := os.Symlink(filepath.Join(dir, "gone", "llm.json"), dangling); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveSelectionToPath(dangling, "work", ""); err == nil || !strings.Contains(err.Error(), "cannot be followed") {
+		t.Errorf("saving through a dangling link: %v; want it refused", err)
+	}
+	if info, err := os.Lstat(dangling); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("the dangling link is now %v, %v; want it still a link", info, err)
+	}
+}
+
+// TestSaveSelection_Refused checks files that are left as they are.
+func TestSaveSelection_Refused(t *testing.T) {
+	for name, tc := range map[string]struct{ before, model, want string }{
+		"not JSON":                   {`{not json`, "", "is not valid JSON"},
+		"an array":                   {`[]`, "", "does not read as a config"},
+		"profiles not a map":         {`{"profiles":[]}`, "", "does not read as a config"},
+		"active in two cases":        {`{"Active":"a","active":"b"}`, "", `gives "active" more than once`},
+		"profiles in two cases":      {`{"profiles":{"p":{"model":"1"}},"Profiles":{"p":{"model":"2"}}}`, "", `gives "Profiles" more than once`},
+		"profiles twice":             {`{"profiles":{"a":{"model":"1"}},"profiles":{"b":{"model":"2"}}}`, "", `gives "profiles" more than once`},
+		"one profile twice":          {`{"profiles":{"p":{"model":"1"},"p":{"model":"2"}}}`, "", `gives "p" as a profile more than once`},
+		"a field of the profile":     {`{"profiles":{"work":{"base_url":"http://one","BASE_URL":"http://two"}}}`, "m", `gives "BASE_URL" in profile work more than once`},
+		"the profile's model, twice": {`{"profiles":{"work":{"Model":"a","model":"b"}}}`, "m", `gives "model" in profile work more than once`},
+	} {
+		path := filepath.Join(t.TempDir(), "llm.json")
+		if err := os.WriteFile(path, []byte(tc.before), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		err := saveSelectionToPath(path, "work", tc.model)
+		if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "left as it is") {
+			t.Errorf("%s: %v; want it refused, saying %q", name, err, tc.want)
+		}
+		if data, err := os.ReadFile(path); err != nil || string(data) != tc.before {
+			t.Errorf("%s: the file is now %q, %v; want it untouched", name, data, err)
+		}
+	}
+
+	// A folder at the path is refused.
+	folder := filepath.Join(t.TempDir(), "llm.json")
+	if err := os.Mkdir(folder, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveSelectionToPath(folder, "work", ""); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		t.Errorf("saving over a folder: %v; want it refused", err)
+	}
+	// A file that cannot be read is not overwritten.
+	if os.Geteuid() != 0 {
+		blind := filepath.Join(t.TempDir(), "llm.json")
+		if err := os.WriteFile(blind, []byte(`{"active":"old"}`), 0o200); err != nil {
+			t.Fatal(err)
+		}
+		if err := saveSelectionToPath(blind, "work", ""); err == nil || !strings.Contains(err.Error(), "read config") {
+			t.Errorf("saving over an unreadable file: %v; want the read error", err)
+		}
+	}
+
+	// An empty file is a config with nothing set.
+	path := filepath.Join(t.TempDir(), "llm.json")
+	if err := os.WriteFile(path, []byte(" \n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveSelectionToPath(path, "work", "m1"); err != nil {
+		t.Fatalf("saving over an empty file: %v", err)
+	}
+	if cfg := loadFile(path); cfg == nil || cfg.Active != "work" || cfg.Profiles["work"].Model != "m1" {
+		t.Errorf("an empty file saved as %+v; want work with model m1", cfg)
+	}
+}
+
+// TestSaveSelection_OtherProfilesKept checks what a save leaves alone.
+func TestSaveSelection_OtherProfilesKept(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "llm.json")
+	before := `{"z":1,"profiles":{"other":{"api_key_env":"A_KEY","API_KEY_ENV":"B_KEY","base_url":"http://one","BASE_URL":"http://two"},"P":{"model":"upper"},"p":{"model":"lower"},"work":null},"a":2}`
+	if err := os.WriteFile(path, []byte(before), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	was := loadFile(path)
+	if err := saveSelectionToPath(path, "work", "m1"); err != nil {
+		t.Fatal(err)
+	}
+	now := loadFile(path)
+	if now == nil || now.Active != "work" || now.Profiles["work"].Model != "m1" {
+		t.Fatalf("saved %+v; want work with model m1", now)
+	}
+	for _, name := range []string{"other", "P", "p"} {
+		if now.Profiles[name] != was.Profiles[name] {
+			t.Errorf("profile %s loads as %+v; before the save it was %+v", name, now.Profiles[name], was.Profiles[name])
+		}
+	}
+	// Saving again changes nothing more.
+	first, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := saveSelectionToPath(path, "work", "m1"); err != nil {
+		t.Fatal(err)
+	}
+	if second, err := os.ReadFile(path); err != nil || string(second) != string(first) {
+		t.Errorf("a second save changed the file:\n%s\nwas:\n%s", second, first)
+	}
+}
+
+// TestSaveSelection_NamesAreExact checks profiles differing by case stay apart.
+func TestSaveSelection_NamesAreExact(t *testing.T) {
+	for name, before := range map[string]string{
+		"another case only": `{"profiles":{"Anthropic":{"base_url":"https://corp.test","api_key_env":"CORP_KEY","model":"corp-model"}}}`,
+		"both cases":        `{"profiles":{"Anthropic":{"base_url":"https://corp.test","model":"corp-model"},"anthropic":{"effort":"high"}}}`,
+	} {
+		path := filepath.Join(t.TempDir(), "llm.json")
+		if err := os.WriteFile(path, []byte(before), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		was := loadFile(path).Profiles["Anthropic"]
+		if err := saveSelectionToPath(path, "anthropic", "claude-x"); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		now := loadFile(path)
+		if now.Profiles["Anthropic"] != was {
+			t.Errorf("%s: Anthropic loads as %+v; before the save it was %+v", name, now.Profiles["Anthropic"], was)
+		}
+		if p := now.Profiles["anthropic"]; now.Active != "anthropic" || p.Model != "claude-x" || (name == "both cases" && p.Effort != "high") {
+			t.Errorf("%s: active %q, anthropic %+v; want its model set and its other fields kept", name, now.Active, p)
+		}
+	}
+}
+
+// TestSaveSelection_Folding checks duplicates are found as the loader folds.
+func TestSaveSelection_Folding(t *testing.T) {
+	for name, tc := range map[string]struct {
+		before  string
+		refused bool
+	}{
+		"long s for s":       {`{"profileſ":{"p":{"model":"1"}},"profiles":{"p":{"model":"2"}}}`, true},
+		"kelvin sign for k":  {`{"profiles":{"work":{"api_Key_env":"A","api_key_env":"B"}}}`, true},
+		"dotted capital i":   {`{"actİve":"x","active":"b"}`, false},
+		"a number too large": {`{"note":1e999,"active":"a"}`, false},
+	} {
+		path := filepath.Join(t.TempDir(), "llm.json")
+		if err := os.WriteFile(path, []byte(tc.before), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		err := saveSelectionToPath(path, "work", "m")
+		if refused := err != nil && strings.Contains(err.Error(), "more than once"); refused != tc.refused {
+			t.Errorf("%s: %v; want refused as a duplicate = %v", name, err, tc.refused)
+		}
+		if !tc.refused && err != nil {
+			t.Errorf("%s: %v; want it saved", name, err)
+		}
 	}
 }

@@ -2,10 +2,18 @@
 # Fails when a comment exceeds 10 words.
 status=0
 
+# files lists tracked and new files that exist, NUL-separated.
+files() {
+	git ls-files -z --cached --others --exclude-standard "$@" ':!cmd/nib/memoryplugin' |
+		while IFS= read -r -d '' f; do
+			if [ -f "$f" ]; then printf './%s\0' "$f"; fi
+		done
+}
+
 # Go files: directives and example output are not counted.
-git ls-files '*.go' ':!cmd/nib/memoryplugin' | xargs awk -v max=10 '
+files '*.go' | xargs -0 awk -v max=10 '
 function flush() {
-	if (words > max) { printf "%s:%d: comment has %d words, limit %d\n", FILENAME, start, words, max; bad++ }
+	if (words > max) { printf "%s:%d: comment has %d words, limit %d\n", file, start, words, max; bad++ }
 	words = 0; start = 0; skip = 0
 }
 # comment returns the comment on line and sets full.
@@ -34,7 +42,7 @@ FNR == 1 { flush(); raw = 0 }
 	if (!full) flush()
 	if (text ~ /^\/\/(go:|nolint|line |export |lint:)/) { if (!full) flush(); next }
 	if (words == 0 && start == 0 && text ~ /^\/\/[ \t]*(Unordered output|Output):/) skip = 1
-	if (start == 0) start = FNR
+	if (start == 0) { start = FNR; file = FILENAME; sub(/^\.\//, "", file) }
 	if (!skip) { sub(/^\/\/[ \t]*/, "", text); words += split(text, parts, " ") }
 	if (!full) flush()
 }
@@ -42,15 +50,15 @@ END { flush(); if (bad) { printf "%d Go comments over the limit\n", bad; exit 1 
 ' || status=1
 
 # Scripts and configs: whole-line comment blocks.
-git ls-files Makefile '*.sh' '*.yml' '*.yaml' '*.gitignore' '*go.mod' ':!cmd/nib/memoryplugin' | xargs awk -v max=10 '
+files Makefile '*.sh' '*.yml' '*.yaml' '*.gitignore' '*go.mod' | xargs -0 awk -v max=10 '
 function flush() {
-	if (words > max) { printf "%s:%d: comment has %d words, limit %d\n", FILENAME, start, words, max; bad++ }
+	if (words > max) { printf "%s:%d: comment has %d words, limit %d\n", file, start, words, max; bad++ }
 	words = 0; start = 0
 }
 FNR == 1 { flush(); mark = (FILENAME ~ /go\.mod$/) ? "^[ \t]*//[ \t]*" : "^[ \t]*#[ \t]*" }
 $0 ~ mark && !/^#!/ {
 	text = $0; sub(mark, "", text)
-	if (start == 0) start = FNR
+	if (start == 0) { start = FNR; file = FILENAME; sub(/^\.\//, "", file) }
 	words += split(text, parts, " ")
 	next
 }

@@ -6,7 +6,7 @@ MODULES := ai agent kit cmd/nib conformance
 # Modules published for consumers, in dependency order.
 RELEASED_MODULES := ai agent kit
 
-.PHONY: all build clean install uninstall test fmt fmt-check comment-check mod-tidy-check vet lint consumer-smoke api-check sync-memory-plugin run-nib
+.PHONY: all build clean install uninstall test fmt fmt-check comment-check install-check mod-tidy-check vet lint consumer-smoke api-check sync-memory-plugin run-nib
 
 all: build
 
@@ -24,8 +24,12 @@ install: build
 uninstall:
 	rm -f $(BIN_DIR)/nib-code $(BIN_DIR)/nib-agent $(BIN_DIR)/nib
 
+# Tests must leave an exported settings folder empty.
 test:
-	@set -e; for mod in $(MODULES); do echo "test $$mod"; (cd $$mod && go test -race ./...); done
+	@set -e; guard=$$(mktemp -d); trap 'rm -rf "$$guard"' EXIT; trap 'exit 130' INT; trap 'exit 143' TERM; \
+	for mod in $(MODULES); do echo "test $$mod"; (cd $$mod && NIB_CONFIG_DIR="$$guard" go test -race ./...); done; \
+	if [ -n "$$(ls -A "$$guard")" ]; then \
+		echo "Error: tests wrote into NIB_CONFIG_DIR: $$(ls -A "$$guard" | tr '\n' ' ')" >&2; exit 1; fi
 
 fmt:
 	@set -e; for mod in $(MODULES); do (cd $$mod && go fmt ./...); done
@@ -41,6 +45,10 @@ fmt-check:
 # Fail on a comment over 10 words.
 comment-check:
 	@bash comment-check.sh
+
+# Run install.sh's cases in scratch folders.
+install-check:
+	@sh install-check.sh
 
 mod-tidy-check:
 	@set -e; for mod in $(MODULES); do echo "tidy $$mod"; (cd $$mod && go mod tidy -diff); done

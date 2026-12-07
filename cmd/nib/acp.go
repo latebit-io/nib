@@ -92,6 +92,10 @@ func runACP(args []string) error {
 func signInMethods(profiles []string) []acp.AuthMethod {
 	methods := make([]acp.AuthMethod, 0, len(profiles))
 	for _, p := range profiles {
+		// A profile under a reserved name takes no sign-in.
+		if reserved(p) {
+			continue
+		}
 		methods = append(methods, acp.AuthMethod{
 			ID: "login-" + p, Name: "Sign in to " + p, Type: acp.AuthTerminal, Args: []string{"login", p},
 			Description: "Opens the provider's sign-in and keeps it for later sessions.",
@@ -132,10 +136,16 @@ func editorServers(servers []acp.MCPServer) (out []mcp.Server, skipped []error) 
 func openACP(ctx context.Context, req acp.OpenRequest, chosen choices) (*acp.Session, error) {
 	root := req.Dir
 	resolved, provider, err := newProvider(root)
-	if errors.Is(err, errNoCredentials) {
+	switch {
+	// A sign-in the editor can run is asked for.
+	case errors.Is(err, errNoCredentials) && req.SignIn && !named(resolved) && !misnamed(resolved):
 		return nil, fmt.Errorf("%w: %w", acp.ErrAuthRequired, err)
-	}
-	if err != nil {
+	// The sign-in command names the project's folder.
+	case errors.Is(err, errNoCredentials) && req.SignIn && resolved.OAuthProvider != "" && !misnamed(resolved):
+		return nil, fmt.Errorf("%w: %w — run %s", acp.ErrAuthRequired, errNoCredentials, otherTerminal(root, resolved.Profile))
+	case errors.Is(err, errNoCredentials) && resolved != nil:
+		provider = noProvider{}
+	case err != nil:
 		return nil, err
 	}
 	var skipped []error
@@ -165,6 +175,8 @@ func hostSession(client *acp.Client, s *session, approve bool, notes []error, cl
 		Client: client, Agent: s.agent, SystemPrompt: s.assembly.SystemPrompt,
 		Describe: acp.Tools(s.root),
 		Notes:    strings.Join(lines, "\n"),
+		Options:  []acp.Option{s.modelSetting()},
+		OnOption: s.chooseSetting,
 		Mode:     modeID(start),
 		OnMode: func(id string) {
 			for _, known := range acpModes {
@@ -182,12 +194,14 @@ func hostSession(client *acp.Client, s *session, approve bool, notes []error, cl
 		opts.Modes = append(opts.Modes, known.Mode)
 	}
 	// The hooks are bound even when no plugin listens.
-	opts.OnPrompt, opts.OnStop = s.assembly.Hooks.Prompt, s.assembly.Hooks.Stop
+	opts.OnPrompt, opts.OnStop = s.gate(s.assembly.Hooks.Prompt), s.assembly.Hooks.Stop
 	front, err := acp.NewSession(opts)
 	if err == nil {
 		gate.SetAsker(front.Ask)
 		// /approve switches the mode through the session's OnMode.
 		s.setMode = func(m permission.Mode) { front.SetMode(modeID(m)) }
+		s.onModel = func() { front.SetOptions([]acp.Option{s.modelSetting()}) }
+		s.say = front.Display
 		err = s.attach(front, acp.Commands(front), approve)
 	}
 	if err != nil {

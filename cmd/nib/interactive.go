@@ -24,13 +24,19 @@ import (
 // session is an interactive session's agent and its blocks.
 type session struct {
 	root     string              // the directory the session was started for
-	resolved *llmconfig.Resolved // the model profile; /model changes its model
+	resolved *llmconfig.Resolved // the model profile; /model changes it
 	provider llm.Provider
 	switches extension.Switches
 	assembly *nib.Assembly
 	agent    *kit.Agent
 	// setMode, when set, is how /approve switches the mode.
 	setMode func(permission.Mode)
+	// onModel, when set, hears of each change of model.
+	onModel func()
+	// say, when set, shows a note in the conversation.
+	say func(string)
+	// interrupt delivers Ctrl-C in the terminal session; nil elsewhere.
+	interrupt <-chan os.Signal
 }
 
 // frontend is what commands need from REPL or editor.
@@ -101,7 +107,7 @@ const endedByPerson = "prompt_input_exit"
 
 // runInteractive runs the line-based session started without a message.
 func runInteractive(ctx, startCtx context.Context, started func(), root string, chosen choices, interrupt <-chan os.Signal) error {
-	resolved, provider, err := newProvider(root)
+	resolved, provider, err := startProvider(root)
 	if err != nil {
 		return err
 	}
@@ -112,6 +118,7 @@ func runInteractive(ctx, startCtx context.Context, started func(), root string, 
 		return setupErr("%v", err)
 	}
 	defer s.close(endedByPerson)
+	s.interrupt = interrupt
 	// A cancelled start can still assemble, with every server failed.
 	if startCtx.Err() != nil {
 		return setupErr("interrupted during startup")
@@ -123,7 +130,7 @@ func runInteractive(ctx, startCtx context.Context, started func(), root string, 
 		In: os.Stdin, Out: os.Stdout, Interrupt: interrupt,
 	}
 	// The hooks are bound even when no plugin listens.
-	opts.OnPrompt, opts.OnStop = s.assembly.Hooks.Prompt, s.assembly.Hooks.Stop
+	opts.OnPrompt, opts.OnStop = s.gate(s.assembly.Hooks.Prompt), s.assembly.Hooks.Stop
 	r, err := repl.New(opts)
 	if err != nil {
 		return setupErr("%v", err)
@@ -134,6 +141,9 @@ func runInteractive(ctx, startCtx context.Context, started func(), root string, 
 		return setupErr("%v", err)
 	}
 	fmt.Fprintln(os.Stderr, "nib: /help lists commands; Ctrl-C stops a run, or leaves when nothing is running.")
+	if s.signedOut() {
+		fmt.Fprintln(os.Stderr, "nib: "+s.signedOutHelp())
+	}
 	return r.Run(ctx)
 }
 
@@ -158,7 +168,8 @@ func (c *extensionCommand) registry() (*command.Registry, error) {
 	s := c.session
 	commands := append(slices.Clone(c.own), c,
 		handler{builtin("approve", "Ask before commands and file changes: /approve on|off."), s.approve},
-		handler{builtin("model", "Show the model, or switch to another: /model <name>."), s.model},
+		handler{builtin("model", "List the model profiles, or switch: /model [profile] [model]."), s.model},
+		loginCommand{s},
 		handler{builtin("usage", "Show the tokens this session has used."), s.usage},
 		handler{builtin("compact", "Send older tool output as one line each from the next request, to free context."), s.compact},
 		handler{builtin("output-style", "List the plugins' output styles, or answer in one: /output-style <name>|off."), c.outputStyle},
@@ -419,26 +430,6 @@ func (s *session) approve(sess command.Session, args string) error {
 	return nil
 }
 
-// model is /model: shows or switches the provider's model.
-func (s *session) model(sess command.Session, args string) error {
-	name := strings.TrimSpace(args)
-	if name == "" {
-		sess.Display("Model: " + s.resolved.DisplayModel())
-		return nil
-	}
-	// A failed build leaves the session's profile unchanged.
-	next := *s.resolved
-	next.Model = name
-	provider := next.NewProvider()
-	if provider == nil {
-		return fmt.Errorf("no provider could be built for model %q", name)
-	}
-	s.assembly.SetProvider(provider)
-	s.resolved, s.provider = &next, provider
-	sess.Display("Model is now " + next.DisplayModel() + ". The conversation continues.")
-	return nil
-}
-
 // usage is /usage: the tokens the session has used.
 func (s *session) usage(sess command.Session, _ string) error {
 	u := s.assembly.Usage()
@@ -462,11 +453,16 @@ func newProvider(root string) (*llmconfig.Resolved, llm.Provider, error) {
 	if err != nil {
 		return nil, nil, setupErr("%v", err)
 	}
+	return buildProvider(root, resolved)
+}
+
+// buildProvider checks resolved and builds its provider.
+func buildProvider(root string, resolved *llmconfig.Resolved) (*llmconfig.Resolved, llm.Provider, error) {
 	if err := resolved.Validate(); err != nil {
 		return nil, nil, setupErr("%v", err)
 	}
 	if !resolved.HasProvider() {
-		return nil, nil, setupErr("%w — %s", errNoCredentials, credentialHint(resolved, root))
+		return resolved, nil, setupErr("%w — %s", errNoCredentials, credentialHint(resolved, root))
 	}
 	provider := resolved.NewProvider()
 	if provider == nil {

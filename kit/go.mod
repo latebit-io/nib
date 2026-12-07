@@ -2,11 +2,11 @@ module github.com/latebit-io/nib/kit
 
 go 1.27
 
-// Sibling requires name real release tags.
+// Sibling requires name a release tag, or the next one.
 require (
 	github.com/a2aproject/a2a-go/v2 v2.9.0
 	github.com/latebit-io/nib/agent v0.26.0
-	github.com/latebit-io/nib/ai v0.26.0
+	github.com/latebit-io/nib/ai v0.29.0
 	github.com/modelcontextprotocol/go-sdk v1.8.0
 	golang.org/x/image v0.20.0
 	golang.org/x/mod v0.41.0

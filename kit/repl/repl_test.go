@@ -16,6 +16,7 @@ import (
 	"github.com/latebit-io/nib/kit"
 	"github.com/latebit-io/nib/kit/command"
 	"github.com/latebit-io/nib/kit/elicit"
+	"github.com/latebit-io/nib/kit/event"
 	"github.com/latebit-io/nib/kit/permission"
 	"github.com/latebit-io/nib/kit/tools/todo"
 )
@@ -668,4 +669,48 @@ func TestRun_PlanClearedAndRefused(t *testing.T) {
 	h.see("· " + todo.Name)
 	h.see("! " + todo.Name + " failed")
 	h.see("ok\n> ")
+}
+
+// TestRun_FailedRunSaysSoOnce checks a run's error is printed once.
+func TestRun_FailedRunSaysSoOnce(t *testing.T) {
+	h := start(t, newAgent(t, llmtest.Failing(errors.New("boom")), "sys"), "sys", nil)
+	h.typeLine("hi")
+	h.see("boom")
+	if err := h.keys.Close(); err != nil {
+		t.Fatal(err)
+	}
+	h.ended()
+	if got := strings.Count(h.out.String(), "boom"); got != 1 {
+		t.Errorf("the error was printed %d times; want once:\n%s", got, h.out.String())
+	}
+}
+
+// TestFinished_ErrorShownOnce checks only a run's own error is skipped.
+func TestFinished_ErrorShownOnce(t *testing.T) {
+	out := &screen{}
+	r, err := New(Options{Agent: newAgent(t, llmtest.NewScripted(), "sys"), SystemPrompt: "sys", In: strings.NewReader(""), Out: out, Commands: command.NewRegistry()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.event(t.Context(), event.AgentError{Err: "boom"})
+	r.finished(event.AgentDone{Err: errors.New("boom")})
+	// A later run ending likewise, unannounced, still says so.
+	r.finished(event.AgentDone{Err: errors.New("boom")})
+	r.finished(event.AgentDone{Err: errors.New("bang")})
+	if got := out.String(); strings.Count(got, "boom") != 2 || strings.Count(got, "bang") != 1 {
+		t.Errorf("printed:\n%s\nwant boom twice and bang once", got)
+	}
+
+	// An empty message is still a failure to say, once.
+	empty := &screen{}
+	r, err = New(Options{Agent: newAgent(t, llmtest.NewScripted(), "sys"), SystemPrompt: "sys", In: strings.NewReader(""), Out: empty, Commands: command.NewRegistry()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.finished(event.AgentDone{Err: errors.New("")})
+	r.event(t.Context(), event.AgentError{Err: ""})
+	r.finished(event.AgentDone{Err: errors.New("")})
+	if got := strings.Count(empty.String(), "error: "); got != 2 {
+		t.Errorf("printed:\n%s\nwant two error lines: one unannounced, one announced", empty.String())
+	}
 }

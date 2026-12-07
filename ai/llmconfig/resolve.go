@@ -1,15 +1,20 @@
 package llmconfig
 
 import (
+	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
+	"unicode"
 
 	"github.com/latebit-io/nib/ai/brand"
 	"github.com/latebit-io/nib/ai/internal/atomicjson"
+	"github.com/latebit-io/nib/ai/internal/filelock"
 )
 
 const (
@@ -19,6 +24,8 @@ const (
 	DefaultModel = "google/gemini-3.8-flash"
 	// DefaultKeyEnv names the API-key variable when api_key_env is unset.
 	DefaultKeyEnv = "LLM_API_KEY"
+	// EnvProfile names a configuration that no profile supplies.
+	EnvProfile = "env"
 )
 
 // builtinProfiles are always available; config files can override them.
@@ -168,7 +175,7 @@ func resolve(cfg *Config) *Resolved {
 		BaseURL:   DefaultBaseURL,
 		Model:     DefaultModel,
 		APIKeyEnv: DefaultKeyEnv,
-		Profile:   "env",
+		Profile:   EnvProfile,
 	}
 
 	signIn := false
@@ -269,26 +276,239 @@ func SaveSelection(profile, modelID string) error {
 
 // saveSelectionToPath is the testable implementation of SaveSelection.
 func saveSelectionToPath(path, profile, modelID string) error {
-	cfg := loadFile(path)
-	if cfg == nil {
-		cfg = &Config{Profiles: make(map[string]Profile)}
+	target, err := realPath(path)
+	if err != nil {
+		return err
 	}
-
-	cfg.Active = profile
-	if modelID != "" {
-		// A config with only `active` has nil Profiles.
-		if cfg.Profiles == nil {
-			cfg.Profiles = make(map[string]Profile)
+	// Saves through any path to the file take turns.
+	unlock, err := filelock.Lock(target + ".lock")
+	if err != nil {
+		// The file's own refusal, if any, is named first.
+		_, refused := fileMode(target)
+		return errors.Join(refused, fmt.Errorf("lock config: %w", err))
+	}
+	defer unlock()
+	// The mode is read under the lock.
+	mode, err := fileMode(target)
+	if err != nil {
+		return err
+	}
+	doc := map[string]json.RawMessage{}
+	switch data, err := os.ReadFile(target); {
+	case errors.Is(err, os.ErrNotExist):
+	case err != nil:
+		return fmt.Errorf("read config: %w", err)
+	default:
+		if doc, err = parseDoc(data); err != nil {
+			return fmt.Errorf("config %s %w and was left as it is", target, err)
 		}
-		p := cfg.Profiles[profile]
-		p.Model = modelID
-		cfg.Profiles[profile] = p
 	}
-
-	if err := atomicjson.Write(path, cfg, 0o755, 0o644); err != nil {
+	if err := setField(doc, "active", profile); err != nil {
+		return fmt.Errorf("write config: %w", err)
+	}
+	if modelID != "" {
+		if err := setModel(doc, profile, modelID); err != nil {
+			return fmt.Errorf("config %s %w and was left as it is", target, err)
+		}
+	}
+	if err := atomicjson.Write(target, doc, 0o755, mode); err != nil {
 		return fmt.Errorf("write config: %w", err)
 	}
 	return nil
+}
+
+// fileMode is target's mode, 0644 if missing, or a refusal.
+func fileMode(target string) (os.FileMode, error) {
+	info, err := os.Stat(target)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return 0o644, nil
+	case err != nil:
+		return 0, fmt.Errorf("read config: %w", err)
+	case !info.Mode().IsRegular():
+		return 0, fmt.Errorf("config %s is not a regular file and was left as it is", target)
+	case info.Mode().Perm()&0o200 == 0:
+		return 0, fmt.Errorf("config %s is read-only and was left as it is", target)
+	}
+	return info.Mode().Perm(), nil
+}
+
+// realPath is path, or the file a link there names.
+func realPath(path string) (string, error) {
+	info, err := os.Lstat(path)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		return path, nil
+	}
+	target, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", fmt.Errorf("config %s is a link that cannot be followed and was left as it is: %w", path, err)
+	}
+	return target, nil
+}
+
+// parseDoc decodes a config file, keeping fields unknown to Config.
+func parseDoc(data []byte) (map[string]json.RawMessage, error) {
+	doc := map[string]json.RawMessage{}
+	// An empty file is a config with nothing set.
+	if len(bytes.TrimSpace(data)) == 0 {
+		return doc, nil
+	}
+	var probe json.RawMessage
+	if err := json.Unmarshal(data, &probe); err != nil {
+		return nil, fmt.Errorf("is not valid JSON (%w)", err)
+	}
+	var cfg Config
+	if err := cmp.Or(json.Unmarshal(data, &doc), json.Unmarshal(data, &cfg)); err != nil {
+		return nil, fmt.Errorf("does not read as a config (%w)", err)
+	}
+	// A file holding null decodes to a nil map.
+	if doc == nil {
+		return map[string]json.RawMessage{}, nil
+	}
+	// A key given twice is refused, whatever its case.
+	if err := once(data, "", true); err != nil {
+		return nil, err
+	}
+	return doc, once(doc[fieldKey(doc, "profiles")], " as a profile", false)
+}
+
+// once refuses a JSON object naming one key twice.
+func once(object []byte, what string, fold bool) error {
+	names, err := keys(object)
+	if err != nil {
+		return fmt.Errorf("does not read as a config (%w)", err)
+	}
+	seen := map[string]bool{}
+	for _, name := range names {
+		key := name
+		if fold {
+			key = strings.Map(lowest, name)
+		}
+		if seen[key] {
+			return fmt.Errorf("gives %q%s more than once", name, what)
+		}
+		seen[key] = true
+	}
+	return nil
+}
+
+// lowest returns the lowest rune that r folds to.
+func lowest(r rune) rune {
+	for {
+		next := unicode.SimpleFold(r)
+		if next <= r {
+			return next
+		}
+		r = next
+	}
+}
+
+// keys returns a JSON object's names, in the document's order.
+func keys(object []byte) ([]string, error) {
+	dec := json.NewDecoder(bytes.NewReader(object))
+	// Anything but an object has no names.
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return nil, nil
+	}
+	var names []string
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		name, ok := tok.(string)
+		if !ok {
+			return nil, fmt.Errorf("unexpected %v where a name belongs", tok)
+		}
+		names = append(names, name)
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return nil, err
+		}
+	}
+	return names, nil
+}
+
+// setModel sets profile's model inside doc's profiles.
+func setModel(doc map[string]json.RawMessage, profile, modelID string) error {
+	key := fieldKey(doc, "profiles")
+	profiles := map[string]json.RawMessage{}
+	if raw, ok := doc[key]; ok {
+		if err := json.Unmarshal(raw, &profiles); err != nil {
+			return fmt.Errorf("has unreadable profiles (%w)", err)
+		}
+	}
+	// "profiles": null decodes to a nil map.
+	if profiles == nil {
+		profiles = map[string]json.RawMessage{}
+	}
+	fields := map[string]json.RawMessage{}
+	if raw, ok := profiles[profile]; ok {
+		if err := once(raw, " in profile "+profile, true); err != nil {
+			return err
+		}
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			return fmt.Errorf("has an unreadable profile %s (%w)", profile, err)
+		}
+	}
+	// A profile set to null decodes to a nil map.
+	if fields == nil {
+		fields = map[string]json.RawMessage{}
+	}
+	if err := setField(fields, "model", modelID); err != nil {
+		return err
+	}
+	// A profile's name is matched exactly, letter case included.
+	raw, err := json.Marshal(fields)
+	if err != nil {
+		return err
+	}
+	profiles[profile] = raw
+	delete(doc, key)
+	return setField(doc, "profiles", profiles)
+}
+
+// fieldKey returns m's key for name, whatever its case.
+func fieldKey(m map[string]json.RawMessage, name string) string {
+	for key := range m {
+		if strings.EqualFold(key, name) {
+			return key
+		}
+	}
+	return name
+}
+
+// setField sets m's field name to value, encoded as JSON.
+func setField(m map[string]json.RawMessage, name string, value any) error {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	m[fieldKey(m, name)] = raw
+	return nil
+}
+
+// ResolveNamed resolves the named profile as sessions start on it.
+func ResolveNamed(cfg *Config, name string) *Resolved {
+	p, ok := cfg.Profiles[name]
+	if !ok {
+		return nil
+	}
+	r := &Resolved{BaseURL: DefaultBaseURL, Model: DefaultModel}
+	applyProfile(r, p, name)
+	signIn := p.signInOnly()
+	if !signIn {
+		if r.APIKeyEnv == "" {
+			r.APIKeyEnv = DefaultKeyEnv
+		}
+		r.apiKey = os.Getenv(r.APIKeyEnv)
+		// With LLM_BASE_URL set, LLM_API_KEY goes with it.
+		if shared := os.Getenv(DefaultKeyEnv); shared != "" && os.Getenv("LLM_BASE_URL") != "" {
+			r.APIKeyEnv, r.apiKey = DefaultKeyEnv, shared
+		}
+	}
+	applyEnv(r, signIn)
+	return r
 }
 
 // GlobalConfigPath returns llm.json in the product's directory.

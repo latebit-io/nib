@@ -251,14 +251,11 @@ func TestACP_Session(t *testing.T) {
 
 // TestACP_Setup checks arguments, the sign-in request and editor servers.
 func TestACP_Setup(t *testing.T) {
-	isolate(t)
-	for _, env := range []string{"LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"} {
-		t.Setenv(env, "")
-	}
+	noKeys(t)
 	if err := runACP([]string{"extra"}); err == nil || !strings.Contains(err.Error(), "usage: nib acp") {
 		t.Errorf("nib acp extra: %v; want the usage", err)
 	}
-	if _, err := openACP(t.Context(), acp.OpenRequest{Dir: t.TempDir()}, choices{}); !errors.Is(err, acp.ErrAuthRequired) || !strings.Contains(err.Error(), "no LLM credentials") {
+	if _, err := openACP(t.Context(), acp.OpenRequest{Dir: t.TempDir(), SignIn: true}, choices{}); !errors.Is(err, acp.ErrAuthRequired) || !strings.Contains(err.Error(), "no LLM credentials") {
 		t.Errorf("a session without credentials: %v; want a sign-in asked for", err)
 	}
 	// A project-owned sign-in profile: the answer names the project.
@@ -270,7 +267,7 @@ func TestACP_Setup(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(project, ".project", "llm.json"), []byte(profile), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := openACP(t.Context(), acp.OpenRequest{Dir: project}, choices{}); !errors.Is(err, acp.ErrAuthRequired) || !strings.Contains(err.Error(), "run nib login --root "+project+" work") {
+	if _, err := openACP(t.Context(), acp.OpenRequest{Dir: project, SignIn: true}, choices{}); !errors.Is(err, acp.ErrAuthRequired) || !strings.Contains(err.Error(), "run nib login --root "+project+" work") {
 		t.Errorf("a project profile without a sign-in: %v; want the sign-in for that project named", err)
 	}
 

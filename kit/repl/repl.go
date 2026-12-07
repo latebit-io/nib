@@ -62,6 +62,7 @@ type REPL struct {
 	conv    *conversation.Conversation // the agent and what was said so far
 	pending string                     // a typed line the running agent did not take
 	asking  interaction                // the question the person is answering
+	shown   *string                    // the error the current run printed, or nil
 	ended   bool                       // the input is at its end: nobody can answer
 	midLine bool                       // output so far does not end with a newline
 	quit    bool
@@ -277,6 +278,7 @@ func (r *REPL) event(ctx context.Context, ev event.Event) {
 			r.println("  ! " + e.Name + " failed")
 		}
 	case event.AgentError:
+		r.shown = &e.Err
 		r.println("error: " + termsafe.Text(e.Err))
 	case event.AgentWaiting:
 		r.flush(ctx)
@@ -333,10 +335,12 @@ func (r *REPL) runDeferred() bool {
 // finished says how a run ended, when that needs saying.
 func (r *REPL) finished(done event.AgentDone) {
 	r.asking = nil // the wait for an answer ends with the run
+	shown := r.shown
+	r.shown = nil
 	switch {
 	case errors.Is(done.Err, kit.ErrAborted):
 		r.println("(stopped)")
-	case !done.Success && done.Err != nil:
+	case !done.Success && done.Err != nil && (shown == nil || done.Err.Error() != *shown):
 		r.println("error: " + done.Err.Error())
 	}
 }

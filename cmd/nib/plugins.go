@@ -41,14 +41,20 @@ type choices struct {
 // providerFor builds one cached provider per model and effort.
 func providerFor(current func() *llmconfig.Resolved) func(model, effort string) (llm.Provider, error) {
 	var mu sync.Mutex
+	var from *llmconfig.Resolved
 	built := map[string]llm.Provider{}
 	return func(model, effort string) (llm.Provider, error) {
-		next := *current()
+		now := current()
+		next := *now
 		next.Model = cmp.Or(model, next.Model)
 		next.Effort = cmp.Or(effort, next.Effort)
 		key := next.Profile + "\x00" + next.Model + "\x00" + next.Effort
 		mu.Lock()
 		defer mu.Unlock()
+		// A switch or new sign-in empties the cache.
+		if now != from {
+			from, built = now, map[string]llm.Provider{}
+		}
 		if p, ok := built[key]; ok {
 			return p, nil
 		}
@@ -61,9 +67,14 @@ func providerFor(current func() *llmconfig.Resolved) func(model, effort string) 
 	}
 }
 
+// extensions is the registry of the extensions nib ships.
+func extensions() (*extension.Registry, error) {
+	return extension.NewRegistry(workspace.Spec(), code.Spec(), patch.Spec(), todo.Spec(), herdr.Spec())
+}
+
 // assemble builds root's session blocks; the caller closes them.
 func assemble(ctx context.Context, root, prompt string, chosen choices) (*nib.Assembly, error) {
-	registry, err := extension.NewRegistry(workspace.Spec(), code.Spec(), patch.Spec(), todo.Spec(), herdr.Spec())
+	registry, err := extensions()
 	if err != nil {
 		return nil, err
 	}

@@ -44,13 +44,26 @@ What "checked" means here, plainly: only the Open Responses provider is checked 
 
 ## Quick start
 
-Needs Go 1.27.
+Needs git and Go 1.27.
 
 ```bash
-make build && make install    # builds cmd/nib/bin/nib and links it into ~/.local/bin
+curl -fsSL https://raw.githubusercontent.com/latebit-io/nib/main/install.sh | sh
 export LLM_API_KEY=...        # OpenRouter by default
 nib                           # a session in the current project
+nib --toad                    # the same session inside Toad
 ```
+
+The installer builds `main` and puts `nib` in `~/.local/bin`. With [uv](https://docs.astral.sh/uv) present it also installs [Toad](https://github.com/batrachianai/toad), the terminal front end `nib --toad` opens. It reads these variables:
+
+| Variable | Does |
+|---|---|
+| `NIB_REF` | The branch or tag to build. Default `main`. A tag from before `nib --toad` builds a nib without it. |
+| `NIB_BIN_DIR` | Where nib goes. Default `~/.local/bin`. |
+| `NIB_NO_TOAD` | Set, to any value, to skip installing Toad. |
+| `NIB_SRC` | A checkout to build in place of a fresh clone. |
+| `NIB_REPO` | The repository to clone. Default `https://github.com/latebit-io/nib`. |
+
+From a checkout, `make build && make install` links nib into `~/.local/bin` instead of copying it.
 
 Another provider is a profile away: OpenAI-compatible chat, Anthropic Messages, Open Responses, or a ChatGPT or Copilot sign-in (`nib login <profile>`). See [provider config](cmd/nib/README.md#provider-config).
 

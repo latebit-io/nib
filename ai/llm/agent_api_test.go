@@ -759,3 +759,19 @@ func TestAgentStream_ReasoningNotText(t *testing.T) {
 		t.Errorf("event = %+v; want the text alone", ev)
 	}
 }
+
+// TestChatRequest_NoStore checks chat requests carry no store field.
+func TestChatRequest_NoStore(t *testing.T) {
+	for name, req := range map[string]any{
+		"plain":   chatRequest{Model: "m", Stream: true},
+		"caching": cachingChatRequest{Model: "m", Stream: true},
+	} {
+		data, err := json.Marshal(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(data), `"store"`) {
+			t.Errorf("%s request = %s; want no store field", name, data)
+		}
+	}
+}

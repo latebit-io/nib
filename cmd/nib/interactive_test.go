@@ -17,6 +17,7 @@ import (
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/latebit-io/nib/ai/brand"
 	"github.com/latebit-io/nib/ai/llm"
 	"github.com/latebit-io/nib/ai/llmconfig"
 	"github.com/latebit-io/nib/ai/llmtest"
@@ -42,6 +43,7 @@ func isolate(t *testing.T) {
 	t.Setenv("APPDATA", home)
 	t.Setenv(skill.EnvGlobalDir, t.TempDir())
 	t.Setenv(envMCP, "")
+	t.Setenv(brand.EnvConfigDir, "")
 }
 
 // screen is the session's output, safe for concurrent reads.

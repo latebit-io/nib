@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/latebit-io/nib/ai/brand"
 	"github.com/latebit-io/nib/ai/llm"
 	"github.com/latebit-io/nib/ai/oauth"
 )
@@ -265,6 +266,7 @@ func TestWireDefaultKeyStore(t *testing.T) {
 			t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 			// Windows resolves the config dir from AppData alone.
 			t.Setenv("AppData", home)
+			t.Setenv(brand.EnvConfigDir, "")
 			path, err := oauth.DefaultKeyStorePath()
 			if err != nil {
 				t.Fatalf("DefaultKeyStorePath: %v", err)

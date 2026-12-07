@@ -700,4 +700,17 @@ func TestFinished_ErrorShownOnce(t *testing.T) {
 	if got := out.String(); strings.Count(got, "boom") != 2 || strings.Count(got, "bang") != 1 {
 		t.Errorf("printed:\n%s\nwant boom twice and bang once", got)
 	}
+
+	// An empty message is still a failure to say, once.
+	empty := &screen{}
+	r, err = New(Options{Agent: newAgent(t, llmtest.NewScripted(), "sys"), SystemPrompt: "sys", In: strings.NewReader(""), Out: empty, Commands: command.NewRegistry()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.finished(event.AgentDone{Err: errors.New("")})
+	r.event(t.Context(), event.AgentError{Err: ""})
+	r.finished(event.AgentDone{Err: errors.New("")})
+	if got := strings.Count(empty.String(), "error: "); got != 2 {
+		t.Errorf("printed:\n%s\nwant two error lines: one unannounced, one announced", empty.String())
+	}
 }

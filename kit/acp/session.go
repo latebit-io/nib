@@ -570,6 +570,9 @@ func (s *Session) configOptions() []configOption {
 
 // SetOptions replaces the host's options; call it holding the session.
 func (s *Session) SetOptions(options []Option) {
+	// Holding modes orders this update with mode changes.
+	s.modes.Lock()
+	defer s.modes.Unlock()
 	s.state.Lock()
 	s.options = options
 	s.state.Unlock()
@@ -578,15 +581,20 @@ func (s *Session) SetOptions(options []Option) {
 	}
 }
 
-// chooseOption applies a value the person chose in the editor.
-func (s *Session) chooseOption(ctx context.Context, id, value string) error {
+// offers reports whether option id currently takes value.
+func (s *Session) offers(id, value string) bool {
 	s.state.Lock()
-	known := slices.ContainsFunc(s.options, func(o Option) bool {
+	defer s.state.Unlock()
+	return slices.ContainsFunc(s.options, func(o Option) bool {
 		return o.ID == id && slices.ContainsFunc(o.Choices, func(c Choice) bool { return c.Value == value })
 	})
-	s.state.Unlock()
-	if !known || s.onOption == nil {
-		return invalid("no option %q takes the value %q", id, value)
+}
+
+// chooseOption applies a value the person chose in the editor.
+func (s *Session) chooseOption(ctx context.Context, id, value string) error {
+	refused := invalid("no option %q takes the value %q", id, value)
+	if !s.offers(id, value) || s.onOption == nil {
+		return refused
 	}
 	switch taken, prompting := s.ownIdle(ctx); {
 	case prompting:
@@ -595,8 +603,12 @@ func (s *Session) chooseOption(ctx context.Context, id, value string) error {
 		return ctx.Err()
 	}
 	defer s.release()
-	if s.done {
+	switch {
+	case s.done:
 		return errors.New("the session has ended")
+	// The value is checked again once the session is held.
+	case !s.offers(id, value):
+		return refused
 	}
 	if err := s.onOption(id, value); err != nil {
 		return invalid("%v", err)
@@ -637,11 +649,12 @@ func (s *Session) own(ctx context.Context) bool {
 	defer stop()
 	s.state.Lock()
 	defer s.state.Unlock()
-	for s.held {
-		if ctx.Err() != nil {
-			return false
-		}
+	for s.held && ctx.Err() == nil {
 		s.free.Wait()
+	}
+	// An ended ctx gets no session, free or not.
+	if ctx.Err() != nil {
+		return false
 	}
 	s.held = true
 	return true
@@ -657,14 +670,14 @@ func (s *Session) ownIdle(ctx context.Context) (taken, prompting bool) {
 	defer stop()
 	s.state.Lock()
 	defer s.state.Unlock()
-	for s.held && !s.prompting {
-		if ctx.Err() != nil {
-			return false, false
-		}
+	for s.held && !s.prompting && ctx.Err() == nil {
 		s.free.Wait()
 	}
-	if s.prompting {
+	switch {
+	case s.prompting:
 		return false, true
+	case ctx.Err() != nil:
+		return false, false
 	}
 	s.held = true
 	return true, false

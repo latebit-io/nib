@@ -138,8 +138,11 @@ func openACP(ctx context.Context, req acp.OpenRequest, chosen choices) (*acp.Ses
 	resolved, provider, err := newProvider(root)
 	switch {
 	// A sign-in the editor can run is asked for.
-	case errors.Is(err, errNoCredentials) && req.SignIn && (!named(resolved) || resolved.OAuthProvider != ""):
+	case errors.Is(err, errNoCredentials) && req.SignIn && !named(resolved):
 		return nil, fmt.Errorf("%w: %w", acp.ErrAuthRequired, err)
+	// The editor's terminal may be in any folder.
+	case errors.Is(err, errNoCredentials) && req.SignIn && resolved.OAuthProvider != "":
+		return nil, fmt.Errorf("%w: %w — run %s", acp.ErrAuthRequired, errNoCredentials, otherTerminal(root, resolved.Profile))
 	case errors.Is(err, errNoCredentials) && resolved != nil:
 		provider = noProvider{}
 	case err != nil:

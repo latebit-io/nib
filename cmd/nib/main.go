@@ -338,14 +338,14 @@ func shellQuote(s string) string {
 // credentialHint says how to supply the resolved profile's credentials.
 func credentialHint(r *llmconfig.Resolved, root string) string {
 	if r != nil && r.OAuthProvider != "" {
-		return "run nib login " + rootArg(root) + shellQuote(r.Profile)
+		return "run " + loginHint(root, r.Profile)
 	}
 	cfgPath := llmconfig.GlobalConfigPath()
 	if cfgPath == "" {
 		cfgPath = "~/." + brand.Name + "/llm.json"
 	}
 	if named(r) && r.APIKeyEnv != "" {
-		return fmt.Sprintf("run nib login %s%s, or set %s.%s", rootArg(root), shellQuote(r.Profile), r.APIKeyEnv, sharedKeyNote(r))
+		return fmt.Sprintf("run %s, or set %s.%s", loginHint(root, r.Profile), r.APIKeyEnv, sharedKeyNote(r))
 	}
 	if r != nil && r.APIKeyEnv != "" {
 		return fmt.Sprintf("set %s or configure %s", r.APIKeyEnv, cfgPath)

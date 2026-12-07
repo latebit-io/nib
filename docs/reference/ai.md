@@ -114,12 +114,12 @@ Configuration comes from global and project-level config files, with environment
 - `ResolveProfile`: Returns nil if the profile doesn't exist. Use [Resolved.HasProvider] to check whether the returned config has an API key.
 - `ResolveNamed`: Returns nil if the profile doesn't exist. Unlike `ResolveProfile`, `LLM_API_KEY` is the key only for a profile that names no key variable, or when `LLM_BASE_URL` is set; a profile naming its own variable reads that variable. `LLM_BASE_URL` and `LLM_MODEL` apply, except to a sign-in profile; `LLM_EFFORT` always applies. No fallback to another profile.
 - `EnvProfile`: The `Profile` of a configuration [Resolve] built with no profile chosen. A profile a file names `env` shares the label.
-- `SaveSelection`: It keeps the existing file's other settings and writes atomically. If modelID is empty, only the active profile is saved; if non-empty, the profile's model is overridden in the global config. The profile is the one with exactly that name; a profile whose name differs in letter case is another profile. A link is followed to the file it names. An empty file counts as no settings. Other profiles are written back as they were; key order and spacing are not kept. The file is left as it is, with an error saying why, when it is not valid JSON, does not decode as a Config, gives a top-level key twice or names one profile twice, gives a field of the saved profile twice while a model is being saved, is not a regular file, is read-only, or is a link that cannot be followed. Letter case does not count for a repeated key or field, as for the decoder.
+- `SaveSelection`: It keeps the existing file's other settings and writes atomically. If modelID is empty, only the active profile is saved; if non-empty, the profile's model is overridden in the global config. The profile is the one with exactly that name; a profile whose name differs in letter case is another profile. A link is followed to the file it names. An empty file counts as no settings. Other profiles are written back as they were; key order and spacing are not kept. The file is left as it is, with an error saying why, when it is not valid JSON, does not decode as a Config, gives a top-level key twice or names one profile twice, gives a field of the saved profile twice while a model is being saved, is not a regular file, is read-only, or is a link that cannot be followed. Letter case does not count for a repeated key or field, as for the decoder. Saves take turns through an advisory lock on the file plus .lock (beside the file a link names) where the system has flock. Writers that skip the lock, such as a hand edit, are not detected.
 - `GlobalConfigPath`: The directory is [brand.ConfigDir], ~/.nib. Returns "" when that cannot be resolved.
 - `WireOAuth`: It attaches only when the profile's provider has a usable token in store, and reports whether it did.
 - `Resolved.CheckAuth`: It refreshes an expired OAuth token. Returns nil when no authenticator is wired or it cannot check itself.
-- `WireStoredKey`: It reports whether it did. A profile that already has credentials is left alone, as are OAuth profiles; a key from the environment keeps priority.
-- `WireDefaultKeyStore`: It returns the store, or the error that kept it from being opened.
+- `WireStoredKey`: It reports whether it did. A profile that already has credentials is left alone, as are OAuth profiles; a key from the environment keeps priority. It finds a key under the bare profile name. nib itself saves keys under the name and the profile's own address and does not call it; see kit/nib SaveKey.
+- `WireDefaultKeyStore`: It returns the store, or the error that kept it from being opened. Like [WireStoredKey], it looks up the bare profile name.
 
 ## ai/llmtest
 
@@ -136,7 +136,7 @@ It serves providers with subscription-based access (ChatGPT, GitHub Copilot). It
 - `CopilotTokenSource`: It stores the long-lived GitHub OAuth token and exchanges it for short-lived Copilot session tokens as needed.
 - `CopilotTokenSource.Token`: It exchanges the stored GitHub token for a new session token if the current one is expired.
 - `RequestCopilotDeviceCode`: It returns the device code for display to the user. Call CompleteCopilotDeviceFlow to poll for authorization and store the token.
-- `KeyStore`: It is safe for concurrent use.
+- `KeyStore`: It is safe for concurrent use. The names are whatever the caller stores under; nib stores the URL query-escaped profile name, @, and the profile's own address.
 - `NewKeyStore`: If the file exists, its contents are loaded. Missing files are not an error.
 - `DefaultKeyStorePath`: The directory is [brand.ConfigDir], ~/.nib. Returns an error when that cannot be resolved.
 - `KeyStore.Put`: The in-memory map is only updated after the write succeeds. Returns an error if the key is empty or whitespace-only.

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -13,8 +14,9 @@ import (
 
 // ResolveProvider resolves dir's model profile and attaches its credentials.
 func ResolveProvider(dir string) (*llmconfig.Resolved, error) {
-	r := start(llmconfig.Resolve(dir))
-	return r, attach(r)
+	cfg, resolved := llmconfig.Resolve(dir)
+	r := start(cfg, resolved)
+	return r, attach(cfg, r)
 }
 
 // start is what sessions start with, credentials not yet attached.
@@ -27,21 +29,52 @@ func start(cfg *llmconfig.Config, resolved *llmconfig.Resolved) *llmconfig.Resol
 }
 
 // attach gives resolved its saved sign-in or saved key.
-func attach(resolved *llmconfig.Resolved) error {
+func attach(cfg *llmconfig.Config, resolved *llmconfig.Resolved) error {
 	// Each store opens only when the profile needs it.
-	switch {
-	case resolved.OAuthProvider != "":
+	if resolved.HasProvider() {
+		return nil
+	}
+	if resolved.OAuthProvider != "" {
 		store, err := oauthStore()
 		if err != nil {
 			return err
 		}
 		llmconfig.WireOAuth(resolved, store)
-	case !resolved.HasProvider():
-		if _, err := llmconfig.WireDefaultKeyStore(resolved); err != nil {
-			return fmt.Errorf("nib: saved API keys: %w", err)
-		}
+		return nil
+	}
+	// A configuration without a profile has no saved key.
+	name, ok := keyName(cfg, resolved.Profile)
+	if !ok {
+		return nil
+	}
+	store, err := keyStore()
+	if err != nil {
+		return fmt.Errorf("nib: saved API keys: %w", err)
+	}
+	if key := strings.TrimSpace(store.Get(name)); key != "" {
+		resolved.SetAPIKey(key)
 	}
 	return nil
+}
+
+// keyName is profile's saved-key name: its name and own endpoint.
+func keyName(cfg *llmconfig.Config, profile string) (string, bool) {
+	p, ok := cfg.Profiles[profile]
+	if !ok {
+		return "", false
+	}
+	endpoint := strings.TrimRight(cmp.Or(p.BaseURL, llmconfig.DefaultBaseURL), "/")
+	// The name is escaped, so the first @ ends it.
+	return url.QueryEscape(profile) + "@" + endpoint, true
+}
+
+// keyStore opens the person's saved API keys.
+func keyStore() (*oauth.KeyStore, error) {
+	path, err := oauth.DefaultKeyStorePath()
+	if err != nil {
+		return nil, err
+	}
+	return oauth.NewKeyStore(path)
 }
 
 // ProfileState is one model profile and whether it can run.
@@ -75,7 +108,7 @@ func Profiles(dir string) []ProfileState {
 			Name: name, Model: r.Model, SignIn: r.OAuthProvider != "", Active: name == first,
 		}
 		// An unreadable store or bad setting is the profile's fault.
-		if err := cmp.Or(attach(r), r.Validate()); err != nil {
+		if err := cmp.Or(attach(cfg, r), r.Validate()); err != nil {
 			state.Fault = err.Error()
 		}
 		state.Ready = r.HasProvider()
@@ -91,7 +124,7 @@ func UseProfile(dir, name string) (*llmconfig.Resolved, error) {
 	if r == nil {
 		return nil, unknownProfile(cfg, name)
 	}
-	return r, attach(r)
+	return r, attach(cfg, r)
 }
 
 // SaveKey stores an API key for dir's named key profile.
@@ -106,15 +139,12 @@ func SaveKey(dir, profile, key string) error {
 	case r.OAuthProvider != "":
 		return fmt.Errorf("nib: profile %s signs in and takes no key", profile)
 	}
-	path, err := oauth.DefaultKeyStorePath()
+	name, _ := keyName(cfg, profile) // known: ResolveNamed found it
+	store, err := keyStore()
 	if err != nil {
 		return fmt.Errorf("nib: %w", err)
 	}
-	store, err := oauth.NewKeyStore(path)
-	if err != nil {
-		return fmt.Errorf("nib: %w", err)
-	}
-	if err := store.Put(profile, key); err != nil {
+	if err := store.Put(name, key); err != nil {
 		return fmt.Errorf("nib: %w", err)
 	}
 	return nil

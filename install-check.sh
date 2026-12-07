@@ -148,6 +148,15 @@ cd "$root"
 [ -x "$work/rel/bin/nib" ] || fail "relative folder: no nib in it"
 grep -q "Installed nib in $work/rel/bin\.$" "$work/out" || fail "relative folder: not reported as an absolute path"
 
+# A relative TMPDIR still builds, and is cleaned up.
+mkdir -p "$work/reltmp"
+cd "$work"
+TMPDIR=reltmp NIB_SRC=$root NIB_NO_TOAD=1 NIB_BIN_DIR=$work/relbuild sh "$root/install.sh" >"$work/out" 2>&1 ||
+	fail "relative TMPDIR: exit $?"
+cd "$root"
+[ -x "$work/relbuild/nib" ] || fail "relative TMPDIR: no nib built"
+[ -z "$(ls -A "$work/reltmp")" ] || fail "relative TMPDIR: the temporary folder was left"
+
 # Without HOME or NIB_BIN_DIR there is nowhere to install.
 if (unset HOME NIB_BIN_DIR && TMPDIR=$work/tmp NIB_SRC=$root NIB_NO_TOAD=1 sh "$root/install.sh" >"$work/out" 2>&1); then
 	fail "HOME unset: exit 0"

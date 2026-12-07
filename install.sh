@@ -37,6 +37,11 @@ main() {
 	fi
 
 	need go https://go.dev/dl
+	# A relative TMPDIR is made absolute.
+	case ${TMPDIR:-/} in
+	/*) ;;
+	*) TMPDIR=$PWD/$TMPDIR ;;
+	esac
 	tmp=$(mktemp -d "${TMPDIR:-/tmp}/nib-install.XXXXXX")
 	new=
 	trap 'rm -rf "$tmp"; [ -z "$new" ] || rm -f "$new"' EXIT
@@ -65,11 +70,16 @@ main() {
 	new=$(mktemp "$BIN_DIR/.nib.XXXXXX")
 	cp "$tmp/out/nib" "$new"
 	chmod 755 "$new"
-	# A link to a folder is removed before the rename.
+	# A link to a folder is replaced, not followed.
 	if [ -L "$BIN_DIR/nib" ] && [ -d "$BIN_DIR/nib" ]; then
-		rm -f "$BIN_DIR/nib"
+		mv -fT "$new" "$BIN_DIR/nib" 2>/dev/null ||
+			mv -fh "$new" "$BIN_DIR/nib" 2>/dev/null || {
+			rm -f "$BIN_DIR/nib"
+			mv -f "$new" "$BIN_DIR/nib"
+		}
+	else
+		mv -f "$new" "$BIN_DIR/nib"
 	fi
-	mv -f "$new" "$BIN_DIR/nib"
 	new=
 	echo "Installed nib in $BIN_DIR."
 

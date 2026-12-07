@@ -1006,3 +1006,49 @@ func TestClient_FilesWithoutEditor(t *testing.T) {
 		t.Errorf("a nil client's files = %v; want none", files)
 	}
 }
+
+// TestSession_CancelledTakesNothing checks an ended ctx never gets the session.
+func TestSession_CancelledTakesNothing(t *testing.T) {
+	s := &Session{}
+	s.free = sync.NewCond(&s.state)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if taken, prompting := s.ownIdle(ctx); taken || prompting || s.held {
+		t.Errorf("ownIdle with an ended ctx = %v, %v, held %v; want nothing taken", taken, prompting, s.held)
+	}
+	if s.own(ctx) || s.held {
+		t.Errorf("own with an ended ctx took the session")
+	}
+	applied := false
+	s.options = []Option{{ID: "model", Choices: []Choice{{Value: "a"}}}}
+	s.onOption = func(string, string) error {
+		applied = true
+		return nil
+	}
+	if err := s.chooseOption(ctx, "model", "a"); !errors.Is(err, context.Canceled) || applied {
+		t.Errorf("a choice with an ended ctx: %v, applied %v; want it dropped", err, applied)
+	}
+}
+
+// TestSession_ChoiceWithdrawnWhileWaiting checks a removed value is refused.
+func TestSession_ChoiceWithdrawnWhileWaiting(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		applied := false
+		s := &Session{held: true, options: []Option{{ID: "model", Choices: []Choice{{Value: "a"}, {Value: "b"}}}}}
+		s.free = sync.NewCond(&s.state)
+		s.onOption = func(string, string) error {
+			applied = true
+			return nil
+		}
+		chose := make(chan error, 1)
+		go func() { chose <- s.chooseOption(t.Context(), "model", "a") }()
+		// The choice now waits; the holder withdraws its value.
+		synctest.Wait()
+		s.SetOptions([]Option{{ID: "model", Choices: []Choice{{Value: "b"}}}})
+		s.release()
+		err := <-chose
+		if code(err) != jsonrpc.CodeInvalidParams || !strings.Contains(err.Error(), `no option "model" takes the value "a"`) || applied {
+			t.Errorf("a withdrawn value: %v, applied %v; want it refused", err, applied)
+		}
+	})
+}

@@ -103,7 +103,7 @@ It speaks JSON-RPC on stdin and stdout with an editor, carrying the conversation
 - `Choice`: Description is shown with the choice, for what it needs or why it cannot be chosen.
 - `SessionOptions.Options`: Nil means the mode is the only setting.
 - `SessionOptions.OnOption`: It gets the id and the value the person chose. An error refuses the choice and is shown. It runs holding the session, never while a prompt runs: a choice made then is refused.
-- `Session.SetOptions`: The editor is told once the session is live. Call it holding the session: inside a prompt, OnOption or posted work.
+- `Session.SetOptions`: The editor is told once the session is live. Call it holding the session: inside a prompt, OnOption or posted work. Not from OnMode: both run under the session's mode lock, so it would wait forever.
 - `SessionOptions.SystemPrompt`: It is needed again when a conversation continues in a new run.
 - `SessionOptions.Notes`: It says what the session started without.
 - `SessionOptions.OnPrompt`: It returns what to send instead, or an error to refuse the prompt. Nil sends the prompt as it came.
@@ -530,7 +530,7 @@ The base agent is the default set of kit blocks (skills, AGENTS.md, MCP, plugins
 - `ProfileState.Active`: It marks the profile llm.json chooses, or with none chosen the built-in a session falls back to. No profile is marked when sessions start from the LLM_ variables alone.
 - `ProfileState.Fault`: An unreadable credentials store, or a setting [llmconfig.Resolved.Validate] refuses. Empty when the profile only lacks credentials.
 - `UseProfile`: It resolves the profile as [Profiles] does. When its credentials cannot be read, the Resolved comes back with the error. An unknown name returns nil and an error naming the profiles.
-- `SaveKey`: The key goes to keys.json, where [ResolveProvider] and [UseProfile] find it. A sign-in profile, an unknown name and a profile named env are refused.
+- `SaveKey`: The key goes to keys.json under the profile's name, URL query-escaped, then @ and its own address (its base_url, or the default; LLM_BASE_URL does not count), where [ResolveProvider], [UseProfile] and [Profiles] find it. A profile of that name at another address does not get it. A key saved under the bare profile name by earlier releases is not used. A sign-in profile, an unknown name and a profile named env are refused.
 - `OutputStyle`: When in use, they are part of the system prompt.
 - `OutputStyle.Forced`: It is set only for a trusted plugin's style that asks for it.
 - `Assembly.SetOutputStyle`: The name "" chooses none. A forced style stays in use whatever is chosen. The system prompt changes: the host gives the session a new agent.

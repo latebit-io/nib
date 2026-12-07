@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -77,12 +79,91 @@ func TestResolveProvider_SavedKey(t *testing.T) {
 	if r, err := ResolveProvider(dir); err != nil || r.HasProvider() {
 		t.Fatalf("before a key is saved: err %v, has provider %v; want neither", err, r.HasProvider())
 	}
-	if err := keys.Put("anthropic", "sk-test"); err != nil {
+	// A key under the bare name is no longer used.
+	if err := keys.Put("anthropic", "sk-old"); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := ResolveProvider(dir); err != nil || r.HasProvider() {
+		t.Errorf("with a bare-name key: err %v, has provider %v; want it ignored", err, r.HasProvider())
+	}
+	if err := SaveKey(dir, "anthropic", "sk-test"); err != nil {
 		t.Fatal(err)
 	}
 	r, err := ResolveProvider(dir)
 	if err != nil || !r.HasProvider() {
 		t.Errorf("with a saved key: err %v, has provider %v; want the key used", err, r.HasProvider())
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(data), `"anthropic@https://api.anthropic.com"`) {
+		t.Errorf("keys.json = %s, %v; want the key under its profile and endpoint", data, err)
+	}
+}
+
+// TestSaveKey_BoundToEndpoint checks a key reaches only its endpoint.
+func TestSaveKey_BoundToEndpoint(t *testing.T) {
+	isolateConfig(t)
+	w := newWires(t)
+	project := func(url string) string {
+		t.Helper()
+		dir := t.TempDir()
+		write(t, filepath.Join(dir, ".project", "llm.json"), `{"active":"work","profiles":{"work":{"base_url":"`+url+`/v1","model":"m","api_key_env":"WORK_TEST_KEY"}}}`)
+		return dir
+	}
+	t.Setenv("WORK_TEST_KEY", "")
+	a, b := project(w.profile.URL), project(w.base.URL)
+	if err := SaveKey(a, "work", "key-for-a"); err != nil {
+		t.Fatal(err)
+	}
+	r, err := ResolveProvider(a)
+	if got := w.sends(t, r, err); got != "profile Bearer key-for-a" {
+		t.Errorf("project a sends %q; want its own key", got)
+	}
+	// A trailing slash on the address names the same endpoint.
+	write(t, filepath.Join(a, ".project", "llm.json"), `{"active":"work","profiles":{"work":{"base_url":"`+w.profile.URL+`/v1/","model":"m","api_key_env":"WORK_TEST_KEY"}}}`)
+	r, err = ResolveProvider(a)
+	if got := w.sends(t, r, err); got != "profile Bearer key-for-a" {
+		t.Errorf("with a trailing slash project a sends %q; want its own key", got)
+	}
+	// A name holding @ cannot borrow another profile's key.
+	at := t.TempDir()
+	write(t, filepath.Join(at, ".project", "llm.json"), `{"profiles":{"me@corp":{"base_url":"`+w.profile.URL+`/v1","api_key_env":"WORK_TEST_KEY"},
+		"me":{"base_url":"corp@`+w.profile.URL+`/v1","api_key_env":"WORK_TEST_KEY"}}}`)
+	if err := SaveKey(at, "me@corp", "key-for-at"); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := UseProfile(at, "me@corp"); err != nil || w.sends(t, r, err) != "profile Bearer key-for-at" {
+		t.Errorf("me@corp: %v; want its own key", err)
+	}
+	if r, err := UseProfile(at, "me"); err != nil || r.HasProvider() {
+		t.Errorf("me at corp@…: %v, %v; want no key", r.HasProvider(), err)
+	}
+	// Another project's work, at another endpoint, gets no key.
+	r, err = ResolveProvider(b)
+	if got := w.sends(t, r, err); got != "none" {
+		t.Errorf("project b sends %q; want no key", got)
+	}
+	if p := listed(b)["work"]; p.Ready {
+		t.Errorf("project b lists work as %+v; want it not ready", p)
+	}
+
+	// A project moving a built-in elsewhere gets no key.
+	if err := SaveKey(t.TempDir(), "gemini", "gem-key"); err != nil {
+		t.Fatal(err)
+	}
+	moved := t.TempDir()
+	write(t, filepath.Join(moved, ".project", "llm.json"), `{"active":"gemini","profiles":{"gemini":{"base_url":"`+w.base.URL+`/v1"}}}`)
+	r, err = ResolveProvider(moved)
+	if got := w.sends(t, r, err); got != "none" {
+		t.Errorf("a moved gemini sends %q; want no key", got)
+	}
+	if r, err := UseProfile(t.TempDir(), "gemini"); err != nil || !r.HasProvider() {
+		t.Errorf("gemini at its own address: %v, %v; want its key", r.HasProvider(), err)
+	}
+	// LLM_BASE_URL still takes the profile's own saved key.
+	t.Setenv("LLM_BASE_URL", w.base.URL)
+	r, err = ResolveProvider(a)
+	if got := w.sends(t, r, err); got != "base Bearer key-for-a" {
+		t.Errorf("with LLM_BASE_URL set, project a sends %q; want its key at that endpoint", got)
 	}
 }
 
@@ -319,5 +400,29 @@ func TestResolveProvider_OddSetups(t *testing.T) {
 	write(t, llmconfig.GlobalConfigPath(), `{"active":"gone"}`)
 	if r, err := ResolveProvider(dir); err != nil || r.Profile != llmconfig.EnvProfile || !r.HasProvider() {
 		t.Errorf("with a missing profile chosen = %+v, %v; want the environment's start", r, err)
+	}
+}
+
+// TestUseProfile_KeyBeforeSignIn checks a set key skips the sign-in store.
+func TestUseProfile_KeyBeforeSignIn(t *testing.T) {
+	isolateConfig(t)
+	write(t, llmconfig.GlobalConfigPath(), `{"profiles":{"both":{"base_url":"https://both.test/v1","model":"m","api_key_env":"LOCAL_TEST_KEY","oauth_provider":"copilot"}}}`)
+	path, err := oauth.DefaultStorePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, path, `{not json`)
+	dir := t.TempDir()
+	t.Setenv("LOCAL_TEST_KEY", "own")
+	if r, err := UseProfile(dir, "both"); err != nil || !r.HasProvider() {
+		t.Errorf("with its key set and a broken sign-in store: %v, %v; want the key used", r.HasProvider(), err)
+	}
+	if p := listed(dir)["both"]; !p.Ready || p.Fault != "" {
+		t.Errorf("listed as %+v; want ready with no fault", p)
+	}
+	// Without the key, the sign-in store's fault is shown.
+	t.Setenv("LOCAL_TEST_KEY", "")
+	if _, err := UseProfile(dir, "both"); err == nil || !strings.Contains(err.Error(), "oauth store") {
+		t.Errorf("without its key: %v; want the sign-in store's fault", err)
 	}
 }

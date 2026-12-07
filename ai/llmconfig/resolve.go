@@ -14,6 +14,7 @@ import (
 
 	"github.com/latebit-io/nib/ai/brand"
 	"github.com/latebit-io/nib/ai/internal/atomicjson"
+	"github.com/latebit-io/nib/ai/internal/filelock"
 )
 
 const (
@@ -275,28 +276,36 @@ func SaveSelection(profile, modelID string) error {
 
 // saveSelectionToPath is the testable implementation of SaveSelection.
 func saveSelectionToPath(path, profile, modelID string) error {
-	path, err := realPath(path)
+	target, err := realPath(path)
 	if err != nil {
 		return err
 	}
-	doc := map[string]json.RawMessage{}
 	mode := os.FileMode(0o644)
-	switch info, err := os.Stat(path); {
+	switch info, err := os.Stat(target); {
 	case errors.Is(err, os.ErrNotExist):
 	case err != nil:
 		return fmt.Errorf("read config: %w", err)
 	case !info.Mode().IsRegular():
-		return fmt.Errorf("config %s is not a regular file and was left as it is", path)
+		return fmt.Errorf("config %s is not a regular file and was left as it is", target)
 	case info.Mode().Perm()&0o200 == 0:
-		return fmt.Errorf("config %s is read-only and was left as it is", path)
+		return fmt.Errorf("config %s is read-only and was left as it is", target)
 	default:
 		mode = info.Mode().Perm()
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return fmt.Errorf("read config: %w", err)
-		}
+	}
+	// Saves through any path to the file take turns.
+	unlock, err := filelock.Lock(target + ".lock")
+	if err != nil {
+		return fmt.Errorf("lock config: %w", err)
+	}
+	defer unlock()
+	doc := map[string]json.RawMessage{}
+	switch data, err := os.ReadFile(target); {
+	case errors.Is(err, os.ErrNotExist):
+	case err != nil:
+		return fmt.Errorf("read config: %w", err)
+	default:
 		if doc, err = parseDoc(data); err != nil {
-			return fmt.Errorf("config %s %w and was left as it is", path, err)
+			return fmt.Errorf("config %s %w and was left as it is", target, err)
 		}
 	}
 	if err := setField(doc, "active", profile); err != nil {
@@ -304,10 +313,10 @@ func saveSelectionToPath(path, profile, modelID string) error {
 	}
 	if modelID != "" {
 		if err := setModel(doc, profile, modelID); err != nil {
-			return fmt.Errorf("config %s %w and was left as it is", path, err)
+			return fmt.Errorf("config %s %w and was left as it is", target, err)
 		}
 	}
-	if err := atomicjson.Write(path, doc, 0o755, mode); err != nil {
+	if err := atomicjson.Write(target, doc, 0o755, mode); err != nil {
 		return fmt.Errorf("write config: %w", err)
 	}
 	return nil

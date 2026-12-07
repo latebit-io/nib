@@ -39,12 +39,15 @@ func runLogin(args []string) error {
 	// Each signal ends the prompt and restores echo.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT)
 	defer stop()
-	// The refusal comes before any key or sign-in.
+	// The refusals come before any key or sign-in.
 	if reserved(profile) {
 		return setupErr("%q is not a name a profile can be set up under: rename the profile", profile)
 	}
+	if err := resolved.Validate(); err != nil {
+		return setupErr("%v", err)
+	}
 	if resolved.OAuthProvider == "" {
-		key, err := readKey(ctx, profile, os.Stdin)
+		key, err := readKey(ctx, root, profile, os.Stdin)
 		if err == nil {
 			err = nib.SaveKey(root, profile, key)
 		}
@@ -73,7 +76,7 @@ func listProfiles(root string) error {
 			current = p.Name
 		}
 	}
-	fmt.Println(profileTable(states, current, false) + missingChoice(root))
+	fmt.Println(profileTable(root, states, current, false) + missingChoice(root))
 	// A fault here already shows on the profile's own row.
 	r, err := nib.ResolveProvider(root)
 	if err == nil && current == "" && r.HasProvider() {
@@ -91,7 +94,7 @@ func activate(root string, chosen *llmconfig.Resolved) error {
 	case err == nil && current.Profile == profile:
 		fmt.Printf("Sessions start with %s.\n", profile)
 	case err == nil:
-		fmt.Printf("Sessions still start %s; switch in a session with /model %s.\n", where(current), profile)
+		fmt.Printf("Sessions still start %s; switch in a session with /model %s.\n", where(current), arg(profile))
 	case errors.Is(err, errNoCredentials):
 		fmt.Println(strings.TrimSpace(profile + " is ready. " + saveChoice(root, chosen, "")))
 	default:
@@ -101,7 +104,7 @@ func activate(root string, chosen *llmconfig.Resolved) error {
 }
 
 // readKey reads an API key from in, hidden at terminals.
-func readKey(ctx context.Context, profile string, in *os.File) (string, error) {
+func readKey(ctx context.Context, root, profile string, in *os.File) (string, error) {
 	info, err := in.Stat()
 	if err != nil {
 		return "", err
@@ -109,22 +112,25 @@ func readKey(ctx context.Context, profile string, in *os.File) (string, error) {
 	echo := func(on string) error {
 		cmd := exec.Command("stty", on)
 		cmd.Stdin = in
-		return cmd.Run()
-	}
-	hidden := false
-	if info.Mode()&os.ModeCharDevice != 0 {
-		if _, err := exec.LookPath("stty"); err != nil {
-			return "", fmt.Errorf("the key cannot be hidden here (%w): pipe it in, as in nib login %s < key.txt", err, profile)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("stty %s: %w: %s", on, err, strings.TrimSpace(string(out)))
 		}
-		// stty fails on a device that is not a terminal.
-		hidden = echo("-echo") == nil
+		return nil
 	}
-	if hidden {
+	// A device is read only once its echo is off.
+	if info.Mode()&os.ModeCharDevice != 0 {
+		pipe := fmt.Sprintf("pipe it in, as in %s < key.txt", loginHint(root, profile))
+		if _, err := exec.LookPath("stty"); err != nil {
+			return "", fmt.Errorf("the key cannot be hidden here (%w): %s", err, pipe)
+		}
+		if err := echo("-echo"); err != nil {
+			return "", fmt.Errorf("the key cannot be hidden here (%w): %s", err, pipe)
+		}
 		fmt.Fprintf(os.Stderr, "API key for %s (not shown): ", profile)
 		defer func() {
 			fmt.Fprintln(os.Stderr)
 			if err := echo("echo"); err != nil {
-				fmt.Fprintln(os.Stderr, "nib: the terminal's echo was not restored: run stty echo")
+				fmt.Fprintf(os.Stderr, "nib: the terminal's echo was not restored (%v): run stty echo\n", err)
 			}
 		}()
 	}

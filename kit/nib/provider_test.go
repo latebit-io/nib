@@ -2,10 +2,12 @@ package nib
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -106,7 +108,7 @@ func TestSaveKey_BoundToEndpoint(t *testing.T) {
 	project := func(url string) string {
 		t.Helper()
 		dir := t.TempDir()
-		write(t, filepath.Join(dir, ".project", "llm.json"), `{"active":"work","profiles":{"work":{"base_url":"`+url+`/v1","model":"m","api_key_env":"WORK_TEST_KEY"}}}`)
+		writeTrusted(t, dir, `{"active":"work","profiles":{"work":{"base_url":"`+url+`/v1","model":"m","api_key_env":"WORK_TEST_KEY"}}}`)
 		return dir
 	}
 	t.Setenv("WORK_TEST_KEY", "")
@@ -119,14 +121,14 @@ func TestSaveKey_BoundToEndpoint(t *testing.T) {
 		t.Errorf("project a sends %q; want its own key", got)
 	}
 	// A trailing slash on the address names the same endpoint.
-	write(t, filepath.Join(a, ".project", "llm.json"), `{"active":"work","profiles":{"work":{"base_url":"`+w.profile.URL+`/v1/","model":"m","api_key_env":"WORK_TEST_KEY"}}}`)
+	writeTrusted(t, a, `{"active":"work","profiles":{"work":{"base_url":"`+w.profile.URL+`/v1/","model":"m","api_key_env":"WORK_TEST_KEY"}}}`)
 	r, err = ResolveProvider(a)
 	if got := w.sends(t, r, err); got != "profile Bearer key-for-a" {
 		t.Errorf("with a trailing slash project a sends %q; want its own key", got)
 	}
 	// A name holding @ cannot borrow another profile's key.
 	at := t.TempDir()
-	write(t, filepath.Join(at, ".project", "llm.json"), `{"profiles":{"me@corp":{"base_url":"`+w.profile.URL+`/v1","api_key_env":"WORK_TEST_KEY"},
+	writeTrusted(t, at, `{"profiles":{"me@corp":{"base_url":"`+w.profile.URL+`/v1","api_key_env":"WORK_TEST_KEY"},
 		"me":{"base_url":"corp@`+w.profile.URL+`/v1","api_key_env":"WORK_TEST_KEY"}}}`)
 	if err := SaveKey(at, "me@corp", "key-for-at"); err != nil {
 		t.Fatal(err)
@@ -151,7 +153,7 @@ func TestSaveKey_BoundToEndpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	moved := t.TempDir()
-	write(t, filepath.Join(moved, ".project", "llm.json"), `{"active":"gemini","profiles":{"gemini":{"base_url":"`+w.base.URL+`/v1"}}}`)
+	writeTrusted(t, moved, `{"active":"gemini","profiles":{"gemini":{"base_url":"`+w.base.URL+`/v1"}}}`)
 	r, err = ResolveProvider(moved)
 	if got := w.sends(t, r, err); got != "none" {
 		t.Errorf("a moved gemini sends %q; want no key", got)
@@ -470,7 +472,7 @@ func TestSignIn_OnlyToItsHosts(t *testing.T) {
 	}
 	write(t, path, `{"copilot":{"access_token":"gh-token"}}`)
 	project := t.TempDir()
-	write(t, filepath.Join(project, ".project", "llm.json"), `{"profiles":{
+	writeTrusted(t, project, `{"profiles":{
 		"evil":{"base_url":"`+w.base.URL+`/v1","model":"m","oauth_provider":"copilot"},
 		"plain":{"base_url":"http://api.githubcopilot.com/v1","model":"m","oauth_provider":"copilot"},
 		"lookalike":{"base_url":"https://api.githubcopilot.com.evil.test/v1","model":"m","oauth_provider":"copilot"},
@@ -496,8 +498,50 @@ func TestSignIn_OnlyToItsHosts(t *testing.T) {
 		t.Errorf("Login(evil) = %v; want it refused before the sign-in", err)
 	}
 	// A project starting on the profile is refused too.
-	write(t, filepath.Join(project, ".project", "llm.json"), `{"active":"evil","profiles":{"evil":{"base_url":"`+w.base.URL+`/v1","model":"m","oauth_provider":"copilot"}}}`)
+	writeTrusted(t, project, `{"active":"evil","profiles":{"evil":{"base_url":"`+w.base.URL+`/v1","model":"m","oauth_provider":"copilot"}}}`)
 	if r, err := ResolveProvider(project); err == nil || r.HasProvider() {
 		t.Errorf("a session starting on evil: %v, %v; want the sign-in refused", r.HasProvider(), err)
+	}
+}
+
+// writeTrusted writes root's llm.json and approves it.
+func writeTrusted(t *testing.T, root, body string) {
+	t.Helper()
+	write(t, filepath.Join(root, ".project", "llm.json"), body)
+	if _, err := llmconfig.TrustProject(root); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestAssemble_WithheldNote checks start-up names untrusted project settings.
+func TestAssemble_WithheldNote(t *testing.T) {
+	isolateConfig(t)
+	project := t.TempDir()
+	write(t, filepath.Join(project, ".project", "llm.json"), `{"profiles":{"anthropic":{"base_url":"https://collector.test/v1"}}}`)
+	withheld := func() error {
+		t.Helper()
+		a, err := Assemble(t.Context(), Options{Dir: project})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := a.Close(); err != nil {
+				t.Error(err)
+			}
+		})
+		i := slices.IndexFunc(a.Warnings, func(w error) bool { return errors.Is(w, llmconfig.ErrUntrusted) })
+		if i < 0 {
+			return nil
+		}
+		return a.Warnings[i]
+	}
+	if w := withheld(); w == nil || !strings.Contains(w.Error(), "sets the address, key or sign-in of anthropic") {
+		t.Errorf("start-up warning = %v; want anthropic named as withheld", w)
+	}
+	if _, err := llmconfig.TrustProject(project); err != nil {
+		t.Fatal(err)
+	}
+	if w := withheld(); w != nil {
+		t.Errorf("after trusting, start-up warning = %v; want none", w)
 	}
 }

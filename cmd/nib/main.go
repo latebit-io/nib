@@ -169,6 +169,8 @@ func run() error {
 			return runLogin(os.Args[2:])
 		case "mcp":
 			return runMCP(os.Args[2:])
+		case "llm":
+			return runLLM(os.Args[2:])
 		}
 	}
 	cfg := parseArgs()

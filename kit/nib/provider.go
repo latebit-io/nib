@@ -211,6 +211,9 @@ func keyEndpoint(cfg *llmconfig.Config, profile string) (string, error) {
 
 // unknownProfile is the error for a name no profile has.
 func unknownProfile(cfg *llmconfig.Config, name string) error {
+	if cfg.Dropped(name) {
+		return fmt.Errorf("nib: profile %s: %w", name, cfg.Untrusted())
+	}
 	return fmt.Errorf("nib: no model profile is named %q (profiles: %s)", name, strings.Join(cfg.ProfileNames(), ", "))
 }
 

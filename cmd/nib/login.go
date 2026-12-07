@@ -34,7 +34,7 @@ func runLogin(args []string) error {
 	profile := rest[0]
 	resolved, err := nib.UseProfile(root, profile)
 	if err != nil {
-		return setupErr("%v", err)
+		return setupErr("%v", trustHint(root, err))
 	}
 	// Each signal ends the prompt and restores echo.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT)
@@ -85,6 +85,9 @@ func listProfiles(root string) error {
 		}
 	}
 	fmt.Println(profileTable(root, states, current, false) + missingChoice(root))
+	if cfg, _ := llmconfig.Resolve(root); cfg.Untrusted() != nil {
+		fmt.Println(warningLine(cfg.Untrusted(), root))
+	}
 	// With no profile starred, the start-up model is printed.
 	r, err := nib.ResolveProvider(root)
 	if err == nil && current == "" && r.HasProvider() {

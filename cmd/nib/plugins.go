@@ -127,6 +127,9 @@ func warningLine(w error, root string) string {
 	if errors.Is(w, mcp.ErrUntrusted) {
 		return fmt.Sprintf("note: %v; run %s to allow them", w, trustCommand(root))
 	}
+	if errors.Is(w, llmconfig.ErrUntrusted) {
+		return fmt.Sprintf("note: %v", trustHint(root, w))
+	}
 	if login, ok := errors.AsType[*mcp.LoginRequiredError](w); ok {
 		return fmt.Sprintf("note: %v; run nib mcp login %s%s", w, rootArg(root), shellQuote(login.Server))
 	}

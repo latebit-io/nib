@@ -83,23 +83,34 @@ func Resolve(projectRoot string) (*Config, *Resolved) {
 
 // resolveWithPaths is Resolve with an explicit global config path.
 func resolveWithPaths(globalPath, projectRoot string) (*Config, *Resolved) {
-	cfg := &Config{Profiles: make(map[string]Profile)}
+	cfg := globalLayers(globalPath)
+	if projectRoot == "" {
+		return cfg, resolve(cfg)
+	}
+	project, err := readProject(projectRoot)
+	if err != nil {
+		slog.Warn("llmconfig: cannot read the project config", "root", projectRoot, "err", err)
+	}
+	if project.cfg != nil {
+		// Untrusted, the file cannot route credentials.
+		if !trusted(globalPath, project) {
+			withhold(cfg, project.cfg)
+		}
+		mergeConfigs(cfg, project.cfg)
+	}
+	return cfg, resolve(cfg)
+}
 
-	// Seed built-in profiles first — file configs merge on top.
+// globalLayers is the built-in profiles under the global file.
+func globalLayers(globalPath string) *Config {
+	cfg := &Config{Profiles: make(map[string]Profile)}
 	for name, p := range builtinProfiles {
 		cfg.Profiles[name] = p
 	}
-
 	if g := loadFile(globalPath); g != nil {
 		mergeConfigs(cfg, g)
 	}
-	if projectRoot != "" {
-		if p := loadFile(projectConfigPath(projectRoot)); p != nil {
-			mergeConfigs(cfg, p)
-		}
-	}
-
-	return cfg, resolve(cfg)
+	return cfg
 }
 
 // ResolveProfile resolves the named profile from a merged Config.
@@ -239,30 +250,34 @@ func mergeConfigs(dst, src *Config) {
 		dst.Profiles = make(map[string]Profile)
 	}
 	for name, sp := range src.Profiles {
-		dp := dst.Profiles[name]
-		if sp.BaseURL != "" {
-			dp.BaseURL = sp.BaseURL
-		}
-		if sp.Model != "" {
-			dp.Model = sp.Model
-		}
-		if sp.APIKeyEnv != "" {
-			dp.APIKeyEnv = sp.APIKeyEnv
-		}
-		if sp.PromptCaching != nil {
-			dp.PromptCaching = sp.PromptCaching
-		}
-		if sp.OAuthProvider != "" {
-			dp.OAuthProvider = sp.OAuthProvider
-		}
-		if sp.API != "" {
-			dp.API = sp.API
-		}
-		if sp.Effort != "" {
-			dp.Effort = sp.Effort
-		}
-		dst.Profiles[name] = dp
+		dst.Profiles[name] = mergeProfile(dst.Profiles[name], sp)
 	}
+}
+
+// mergeProfile returns dp with sp's set fields over it.
+func mergeProfile(dp, sp Profile) Profile {
+	if sp.BaseURL != "" {
+		dp.BaseURL = sp.BaseURL
+	}
+	if sp.Model != "" {
+		dp.Model = sp.Model
+	}
+	if sp.APIKeyEnv != "" {
+		dp.APIKeyEnv = sp.APIKeyEnv
+	}
+	if sp.PromptCaching != nil {
+		dp.PromptCaching = sp.PromptCaching
+	}
+	if sp.OAuthProvider != "" {
+		dp.OAuthProvider = sp.OAuthProvider
+	}
+	if sp.API != "" {
+		dp.API = sp.API
+	}
+	if sp.Effort != "" {
+		dp.Effort = sp.Effort
+	}
+	return dp
 }
 
 // SaveSelection persists active profile and model to global config.

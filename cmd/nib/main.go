@@ -337,7 +337,10 @@ func shellQuote(s string) string {
 
 // credentialHint says how to supply the resolved profile's credentials.
 func credentialHint(r *llmconfig.Resolved, root string) string {
-	if r != nil && r.OAuthProvider != "" {
+	switch {
+	case misnamed(r):
+		return fmt.Sprintf("rename the profile %s in llm.json: nib login refuses that name", r.Profile)
+	case r != nil && r.OAuthProvider != "":
 		return "run " + loginHint(root, r.Profile)
 	}
 	cfgPath := llmconfig.GlobalConfigPath()

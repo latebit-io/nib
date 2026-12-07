@@ -159,11 +159,20 @@ func TestSaveKey_BoundToEndpoint(t *testing.T) {
 	if r, err := UseProfile(t.TempDir(), "gemini"); err != nil || !r.HasProvider() {
 		t.Errorf("gemini at its own address: %v, %v; want its key", r.HasProvider(), err)
 	}
-	// LLM_BASE_URL still takes the profile's own saved key.
+	// LLM_BASE_URL elsewhere leaves the saved key unused.
 	t.Setenv("LLM_BASE_URL", w.base.URL)
 	r, err = ResolveProvider(a)
-	if got := w.sends(t, r, err); got != "base Bearer key-for-a" {
-		t.Errorf("with LLM_BASE_URL set, project a sends %q; want its key at that endpoint", got)
+	if got := w.sends(t, r, err); got != "none" {
+		t.Errorf("with LLM_BASE_URL elsewhere, project a sends %q; want no key", got)
+	}
+	if p := listed(a)["work"]; p.Ready {
+		t.Errorf("with LLM_BASE_URL elsewhere work is listed %+v; want it not ready", p)
+	}
+	// LLM_BASE_URL at the key's own address keeps it.
+	t.Setenv("LLM_BASE_URL", w.profile.URL+"/v1/")
+	r, err = ResolveProvider(a)
+	if got := w.sends(t, r, err); got != "profile Bearer key-for-a" {
+		t.Errorf("with LLM_BASE_URL at its own address, project a sends %q; want its key", got)
 	}
 }
 
@@ -315,7 +324,7 @@ func TestResolveProvider_KeyRule(t *testing.T) {
 		{"own variable over saved key", "local", true, map[string]string{"LLM_API_KEY": "shared", "LOCAL_TEST_KEY": "own"}, "profile Bearer own"},
 		{"endpoint set, shared key", "local", true, map[string]string{"LLM_API_KEY": "shared", "LOCAL_TEST_KEY": "own", "LLM_BASE_URL": w.base.URL}, "base Bearer shared"},
 		{"endpoint set, own key", "local", false, map[string]string{"LOCAL_TEST_KEY": "own", "LLM_BASE_URL": w.base.URL}, "base Bearer own"},
-		{"endpoint set, saved key", "local", true, map[string]string{"LLM_BASE_URL": w.base.URL}, "base Bearer saved"},
+		{"endpoint set, saved key", "local", true, map[string]string{"LLM_BASE_URL": w.base.URL}, "none"},
 		{"another provider's key set", "local", false, map[string]string{"GEMINI_API_KEY": "g"}, "none"},
 		{"another provider's key and the shared key", "local", false, map[string]string{"GEMINI_API_KEY": "g", "LLM_API_KEY": "shared"}, "none"},
 		{"nothing chosen, endpoint and shared key", "", false, map[string]string{"LLM_API_KEY": "shared", "LLM_BASE_URL": w.base.URL}, "base Bearer shared"},
@@ -424,5 +433,29 @@ func TestUseProfile_KeyBeforeSignIn(t *testing.T) {
 	t.Setenv("LOCAL_TEST_KEY", "")
 	if _, err := UseProfile(dir, "both"); err == nil || !strings.Contains(err.Error(), "oauth store") {
 		t.Errorf("without its key: %v; want the sign-in store's fault", err)
+	}
+}
+
+// TestSaveKeyAt_MovedMeanwhile checks a key typed for one address stays unsaved.
+func TestSaveKeyAt_MovedMeanwhile(t *testing.T) {
+	isolateConfig(t)
+	dir := t.TempDir()
+	write(t, llmconfig.GlobalConfigPath(), `{"profiles":{"work":{"base_url":"https://a.test/v1/","api_key_env":"WORK_TEST_KEY"}}}`)
+	endpoint, err := KeyEndpoint(dir, "work")
+	if err != nil || endpoint != "https://a.test/v1" {
+		t.Fatalf("KeyEndpoint = %q, %v; want the address without its slash", endpoint, err)
+	}
+	// The profile moves while the key is typed.
+	write(t, llmconfig.GlobalConfigPath(), `{"profiles":{"work":{"base_url":"https://b.test/v1","api_key_env":"WORK_TEST_KEY"}}}`)
+	if err := SaveKeyAt(dir, "work", endpoint, "k"); err == nil || !strings.Contains(err.Error(), "moved from https://a.test/v1 to https://b.test/v1") {
+		t.Errorf("SaveKeyAt after a move: %v; want it refused", err)
+	}
+	if r, err := UseProfile(dir, "work"); err != nil || r.HasProvider() {
+		t.Errorf("after the refusal work has a key: %v, %v", r.HasProvider(), err)
+	}
+	for profile, want := range map[string]string{"chatgpt": "takes no key", "nope": "no model profile", "env": "no model profile"} {
+		if _, err := KeyEndpoint(dir, profile); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("KeyEndpoint(%s) = %v; want %q", profile, err, want)
+		}
 	}
 }

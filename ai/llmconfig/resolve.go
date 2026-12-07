@@ -280,24 +280,19 @@ func saveSelectionToPath(path, profile, modelID string) error {
 	if err != nil {
 		return err
 	}
-	mode := os.FileMode(0o644)
-	switch info, err := os.Stat(target); {
-	case errors.Is(err, os.ErrNotExist):
-	case err != nil:
-		return fmt.Errorf("read config: %w", err)
-	case !info.Mode().IsRegular():
-		return fmt.Errorf("config %s is not a regular file and was left as it is", target)
-	case info.Mode().Perm()&0o200 == 0:
-		return fmt.Errorf("config %s is read-only and was left as it is", target)
-	default:
-		mode = info.Mode().Perm()
-	}
 	// Saves through any path to the file take turns.
 	unlock, err := filelock.Lock(target + ".lock")
 	if err != nil {
-		return fmt.Errorf("lock config: %w", err)
+		// The file's own refusal, if any, is named first.
+		_, refused := fileMode(target)
+		return errors.Join(refused, fmt.Errorf("lock config: %w", err))
 	}
 	defer unlock()
+	// The mode is read under the lock.
+	mode, err := fileMode(target)
+	if err != nil {
+		return err
+	}
 	doc := map[string]json.RawMessage{}
 	switch data, err := os.ReadFile(target); {
 	case errors.Is(err, os.ErrNotExist):
@@ -320,6 +315,22 @@ func saveSelectionToPath(path, profile, modelID string) error {
 		return fmt.Errorf("write config: %w", err)
 	}
 	return nil
+}
+
+// fileMode is target's mode, 0644 if missing, or a refusal.
+func fileMode(target string) (os.FileMode, error) {
+	info, err := os.Stat(target)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return 0o644, nil
+	case err != nil:
+		return 0, fmt.Errorf("read config: %w", err)
+	case !info.Mode().IsRegular():
+		return 0, fmt.Errorf("config %s is not a regular file and was left as it is", target)
+	case info.Mode().Perm()&0o200 == 0:
+		return 0, fmt.Errorf("config %s is read-only and was left as it is", target)
+	}
+	return info.Mode().Perm(), nil
 }
 
 // realPath is path, or the file a link there names.

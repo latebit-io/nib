@@ -47,6 +47,10 @@ func attach(cfg *llmconfig.Config, resolved *llmconfig.Resolved) error {
 	if !ok {
 		return nil
 	}
+	// A saved key serves only its own address.
+	if strings.TrimRight(resolved.BaseURL, "/") != ownEndpoint(cfg.Profiles[resolved.Profile]) {
+		return nil
+	}
 	store, err := keyStore()
 	if err != nil {
 		return fmt.Errorf("nib: saved API keys: %w", err)
@@ -63,9 +67,18 @@ func keyName(cfg *llmconfig.Config, profile string) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	endpoint := strings.TrimRight(cmp.Or(p.BaseURL, llmconfig.DefaultBaseURL), "/")
+	return boundName(profile, ownEndpoint(p)), true
+}
+
+// boundName is the key store's name for profile at endpoint.
+func boundName(profile, endpoint string) string {
 	// The name is escaped, so the first @ ends it.
-	return url.QueryEscape(profile) + "@" + endpoint, true
+	return url.QueryEscape(profile) + "@" + endpoint
+}
+
+// ownEndpoint is p's own address, trailing slashes trimmed.
+func ownEndpoint(p llmconfig.Profile) string {
+	return strings.TrimRight(cmp.Or(p.BaseURL, llmconfig.DefaultBaseURL), "/")
 }
 
 // keyStore opens the person's saved API keys.
@@ -129,25 +142,51 @@ func UseProfile(dir, name string) (*llmconfig.Resolved, error) {
 
 // SaveKey stores an API key for dir's named key profile.
 func SaveKey(dir, profile, key string) error {
-	cfg, _ := llmconfig.Resolve(dir)
-	r := llmconfig.ResolveNamed(cfg, profile)
-	switch {
-	case r == nil:
-		return unknownProfile(cfg, profile)
-	case profile == llmconfig.EnvProfile:
-		return fmt.Errorf("nib: a profile named %s cannot hold a saved key: rename the profile", profile)
-	case r.OAuthProvider != "":
-		return fmt.Errorf("nib: profile %s signs in and takes no key", profile)
+	endpoint, err := KeyEndpoint(dir, profile)
+	if err != nil {
+		return err
 	}
-	name, _ := keyName(cfg, profile) // known: ResolveNamed found it
+	return SaveKeyAt(dir, profile, endpoint, key)
+}
+
+// KeyEndpoint is the address dir's profile saves keys for.
+func KeyEndpoint(dir, profile string) (string, error) {
+	cfg, _ := llmconfig.Resolve(dir)
+	return keyEndpoint(cfg, profile)
+}
+
+// SaveKeyAt stores the key only while profile still has endpoint.
+func SaveKeyAt(dir, profile, endpoint, key string) error {
+	cfg, _ := llmconfig.Resolve(dir)
+	now, err := keyEndpoint(cfg, profile)
+	if err != nil {
+		return err
+	}
+	if now != endpoint {
+		return fmt.Errorf("nib: profile %s moved from %s to %s meanwhile; the key was not saved", profile, endpoint, now)
+	}
 	store, err := keyStore()
 	if err != nil {
 		return fmt.Errorf("nib: %w", err)
 	}
-	if err := store.Put(name, key); err != nil {
+	if err := store.Put(boundName(profile, endpoint), key); err != nil {
 		return fmt.Errorf("nib: %w", err)
 	}
 	return nil
+}
+
+// keyEndpoint is profile's address, or why it takes no key.
+func keyEndpoint(cfg *llmconfig.Config, profile string) (string, error) {
+	r := llmconfig.ResolveNamed(cfg, profile)
+	switch {
+	case r == nil:
+		return "", unknownProfile(cfg, profile)
+	case profile == llmconfig.EnvProfile:
+		return "", fmt.Errorf("nib: a profile named %s cannot hold a saved key: rename the profile", profile)
+	case r.OAuthProvider != "":
+		return "", fmt.Errorf("nib: profile %s signs in and takes no key", profile)
+	}
+	return ownEndpoint(cfg.Profiles[profile]), nil
 }
 
 // unknownProfile is the error for a name no profile has.

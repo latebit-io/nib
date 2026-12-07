@@ -136,11 +136,11 @@ It serves providers with subscription-based access (ChatGPT, GitHub Copilot). It
 - `CopilotTokenSource`: It stores the long-lived GitHub OAuth token and exchanges it for short-lived Copilot session tokens as needed.
 - `CopilotTokenSource.Token`: It exchanges the stored GitHub token for a new session token if the current one is expired.
 - `RequestCopilotDeviceCode`: It returns the device code for display to the user. Call CompleteCopilotDeviceFlow to poll for authorization and store the token.
-- `KeyStore`: It is safe for concurrent use. The names are whatever the caller stores under; nib stores the URL query-escaped profile name, @, and the profile's own address.
+- `KeyStore`: It is safe for concurrent use. The names are whatever the caller stores under; nib stores the URL query-escaped profile name, @, and the profile's own address. Put and Delete reload the file under an advisory lock (the path plus .lock, where the system has flock), so stores in several processes keep one another's keys. A file holding null is a store with no keys.
 - `NewKeyStore`: If the file exists, its contents are loaded. Missing files are not an error.
 - `DefaultKeyStorePath`: The directory is [brand.ConfigDir], ~/.nib. Returns an error when that cannot be resolved.
-- `KeyStore.Put`: The in-memory map is only updated after the write succeeds. Returns an error if the key is empty or whitespace-only.
-- `KeyStore.Delete`: The in-memory map is only updated after the write succeeds.
+- `KeyStore.Put`: It reloads the file under the lock first, so after a failed write the cache holds the file as it was read. Returns an error if the key is empty or whitespace-only.
+- `KeyStore.Delete`: Like Put, it reloads under the lock, which it takes even when the key is absent.
 - `KeyStore.HasKey`: Whitespace is trimmed, consistent with Put's validation.
 - `Login`: It uses the provider's flow: the browser for OpenAI, a device code for Copilot.
 - `Token.Valid`: A token within 30 seconds of expiry counts as expired.

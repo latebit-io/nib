@@ -60,7 +60,7 @@ func TestModelCommand(t *testing.T) {
 	t.Cleanup(func() { s.close("other") })
 	tm := open(t, s, false)
 
-	tm.say("/model", "Switch with /model")
+	tm.say("/model", "or /model gemini <model> to change only the model.")
 	for _, want := range []string{
 		"Model: gemini-3.8-flash on gemini.", "* gemini", "openrouter  google/gemini-3.8-flash  ready",
 		"needs a key: " + loginHint(root, "anthropic") + " in a terminal", "sign in: /login chatgpt",
@@ -933,7 +933,7 @@ func TestModel_SignedOutEnv(t *testing.T) {
 		t.Fatal(err)
 	}
 	out = &shown{}
-	if err := s.listModels(out); err != nil || !strings.Contains(out.lines[0], "or /model env <model> to keep these settings") {
+	if err := s.listModels(out); err != nil || !strings.Contains(out.lines[0], "or /model env <model> to change only the model") {
 		t.Errorf("/model from the environment: %v, %q; want the env form named", err, out.lines)
 	}
 }
@@ -1048,12 +1048,19 @@ func TestReadKey_NoTerminal(t *testing.T) {
 		}
 	})
 	root := t.TempDir()
-	if _, err := readKey(t.Context(), root, "team proxy", null); err == nil || !strings.Contains(err.Error(), "cannot be hidden here (stty -echo") ||
+	// A stand-in stty that always fails.
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "stty"), []byte("#!/bin/sh\necho 'stty: stand-in refuses' >&2\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	if _, err := readKey(t.Context(), root, "team proxy", "https://team.test/v1", null); err == nil ||
+		!strings.Contains(err.Error(), "cannot be hidden here (stty -echo: exit status 1: stty: stand-in refuses)") ||
 		!strings.Contains(err.Error(), "nib login --root "+shellQuote(root)+" 'team proxy' < key.txt") {
-		t.Errorf("readKey on %s: %v; want the stty failure named and a pipe offered for the project", os.DevNull, err)
+		t.Errorf("readKey with a failing stty: %v; want its failure named and a pipe offered for the project", err)
 	}
 	t.Setenv("PATH", t.TempDir())
-	if _, err := readKey(t.Context(), root, "p", null); err == nil || !strings.Contains(err.Error(), "cannot be hidden here") || !strings.Contains(err.Error(), "stty") {
+	if _, err := readKey(t.Context(), root, "p", "https://p.test/v1", null); err == nil || !strings.Contains(err.Error(), "cannot be hidden here") || !strings.Contains(err.Error(), "stty") {
 		t.Errorf("readKey without stty: %v; want it refused", err)
 	}
 }
@@ -1091,5 +1098,162 @@ func TestLogin_InvalidProfile(t *testing.T) {
 	_, statErr := os.Stat(keys)
 	if err != nil || string(left) != "secret\n" || cfg.Active != "" || keysErr != nil || !os.IsNotExist(statErr) {
 		t.Errorf("after the refusal: input %q, active %q, keys.json %v; want nothing read, chosen or saved", left, cfg.Active, statErr)
+	}
+}
+
+// TestLogin_StartFaultAfterSetup checks a set-up key stands when sessions cannot start.
+func TestLogin_StartFaultAfterSetup(t *testing.T) {
+	noKeys(t)
+	config := `{"active":"openrouter","profiles":{"openrouter":{"effort":"bogus"}}}`
+	if err := os.MkdirAll(filepath.Dir(llmconfig.GlobalConfigPath()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(llmconfig.GlobalConfigPath(), []byte(config), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("OPENROUTER_API_KEY", "o")
+	stdin := os.Stdin
+	t.Cleanup(func() { os.Stdin = stdin })
+	in, out, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(out, "gem-key\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := out.Close(); err != nil {
+		t.Fatal(err)
+	}
+	os.Stdin = in
+	root := t.TempDir()
+	text, err := printed(t, func() error { return runLogin([]string{"--root", root, "gemini"}) })
+	if err != nil || !strings.Contains(text, "Saved the API key for gemini at https://generativelanguage.googleapis.com/v1beta/openai.") ||
+		!strings.Contains(text, `Sessions here did not start: profile openrouter: unknown effort "bogus"`) || !strings.Contains(text, "gemini is ready.") {
+		t.Errorf("nib login gemini with a broken start-up profile: %v, %q; want the key saved, the fault said and gemini ready", err, text)
+	}
+	if r, err := nib.UseProfile(root, "gemini"); err != nil || !r.HasProvider() {
+		t.Errorf("gemini after the login: %v, %v; want its key", r.HasProvider(), err)
+	}
+	// No profile worked, so the one set up takes over.
+	if cfg, _ := llmconfig.Resolve(root); cfg.Active != "gemini" {
+		t.Errorf("active after the login = %q; want gemini", cfg.Active)
+	}
+
+	// With LLM_BASE_URL set, the answer says where sessions send it.
+	t.Setenv("LLM_BASE_URL", "https://proxy.test/v1")
+	in, out, err = os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(out, "gem-key-2\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := out.Close(); err != nil {
+		t.Fatal(err)
+	}
+	os.Stdin = in
+	text, err = printed(t, func() error { return runLogin([]string{"--root", root, "gemini"}) })
+	if err != nil || !strings.Contains(text, "While LLM_BASE_URL is set (https://proxy.test/v1), sessions do not use this key.") {
+		t.Errorf("nib login gemini with LLM_BASE_URL set: %v, %q; want the address said", err, text)
+	}
+}
+
+// TestModel_FooterForms checks the model-only form the list offers.
+func TestModel_FooterForms(t *testing.T) {
+	noKeys(t)
+	t.Setenv("TEAM_TEST_KEY", "k")
+	config := `{"profiles":{"team proxy":{"base_url":"https://team.test/v1","model":"t1","api_key_env":"TEAM_TEST_KEY"},
+		"none":{"base_url":"https://none.test/v1","model":"n1","api_key_env":"TEAM_TEST_KEY"}}}`
+	if err := os.MkdirAll(filepath.Dir(llmconfig.GlobalConfigPath()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(llmconfig.GlobalConfigPath(), []byte(config), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	for profile, want := range map[string]string{
+		"team proxy": `or /model "team proxy" <model> to change only the model.`,
+		"none":       "or /model <model> for this profile's model.",
+	} {
+		r, err := nib.UseProfile(root, profile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := &session{root: root, resolved: r, provider: llmtest.NewScripted()}
+		out := &shown{}
+		if err := s.listModels(out); err != nil || !strings.HasSuffix(out.lines[0], want) {
+			t.Errorf("/model on %q: %v, %q; want it to end %q", profile, err, out.lines, want)
+		}
+	}
+}
+
+// TestReservedSignInProfile checks a sign-in profile named none opens signed out.
+func TestReservedSignInProfile(t *testing.T) {
+	noKeys(t)
+	config := `{"active":"none","profiles":{"none":{"oauth_provider":"openai","model":"m"}}}`
+	if err := os.MkdirAll(filepath.Dir(llmconfig.GlobalConfigPath()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(llmconfig.GlobalConfigPath(), []byte(config), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	// Without an editor client the open fails after sign-in.
+	if _, err := openACP(t.Context(), acp.OpenRequest{Dir: root, SignIn: true}, choices{}); errors.Is(err, acp.ErrAuthRequired) {
+		t.Errorf("an editor that runs sign-ins, profile named none: %v; want no sign-in asked for", err)
+	}
+	for _, r := range []*llmconfig.Resolved{
+		{Profile: noModel, OAuthProvider: "openai"},
+		{Profile: envProfile, OAuthProvider: "openai"},
+		{Profile: noModel, APIKeyEnv: "NONE_TEST_KEY"},
+	} {
+		s := &session{root: root, resolved: r, provider: noProvider{}}
+		if got := s.signedOutHelp(); !strings.Contains(got, "rename it in llm.json") || strings.Contains(got, "login") {
+			t.Errorf("help for %+v = %q; want rename, no login", r, got)
+		}
+		if got := credentialHint(r, root); !strings.Contains(got, "rename the profile") || strings.Contains(got, "run nib login") {
+			t.Errorf("credentialHint for %+v = %q; want rename", r, got)
+		}
+	}
+	// A sign-in profile named env is not asked either.
+	config = `{"active":"env","profiles":{"env":{"oauth_provider":"openai","model":"m"}}}`
+	if err := os.WriteFile(llmconfig.GlobalConfigPath(), []byte(config), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openACP(t.Context(), acp.OpenRequest{Dir: root, SignIn: true}, choices{}); errors.Is(err, acp.ErrAuthRequired) {
+		t.Errorf("an editor that runs sign-ins, profile named env: %v; want no sign-in asked for", err)
+	}
+}
+
+// TestBaseURLHidesSavedKey checks the notes when LLM_BASE_URL hides a saved key.
+func TestBaseURLHidesSavedKey(t *testing.T) {
+	noKeys(t)
+	t.Setenv("LLM_BASE_URL", "https://proxy.test/v1")
+	loc := &llmconfig.Resolved{Profile: "loc", APIKeyEnv: "LOC_TEST_KEY"}
+	if got := (&session{root: t.TempDir(), resolved: loc}).signedOutHelp(); !strings.Contains(got, "LLM_BASE_URL is set, so a key saved by nib login is not used.") {
+		t.Errorf("help with LLM_BASE_URL set = %q; want the saved key's absence explained", got)
+	}
+	if got := credentialHint(loc, t.TempDir()); !strings.Contains(got, "LLM_BASE_URL is set, so a key saved by nib login is not used.") {
+		t.Errorf("credentialHint with LLM_BASE_URL set = %q; want the saved key's absence explained", got)
+	}
+	s := &session{root: t.TempDir(), resolved: &llmconfig.Resolved{Profile: envProfile}, provider: noProvider{}}
+	for _, args := range []string{`" "`, `"\t"`} {
+		if err := (loginCommand{s}).Handle(t.Context(), &shown{}, args); err == nil || !strings.Contains(err.Error(), "an empty name is not a profile") {
+			t.Errorf("/login %s: %v; want it refused", args, err)
+		}
+	}
+}
+
+// TestWaiting_BaseURL checks the row of a key profile under LLM_BASE_URL.
+func TestWaiting_BaseURL(t *testing.T) {
+	noKeys(t)
+	root := t.TempDir()
+	p := nib.ProfileState{Name: "work"}
+	if got := waiting(root, p, false); !strings.HasPrefix(got, "needs a key: nib login") {
+		t.Errorf("row without LLM_BASE_URL = %q; want nib login offered", got)
+	}
+	t.Setenv("LLM_BASE_URL", "https://proxy.test/v1")
+	if got := waiting(root, p, false); got != "needs a key in its variable: LLM_BASE_URL is set, so saved keys are not used" || strings.Contains(got, "nib login") {
+		t.Errorf("row with LLM_BASE_URL = %q; want the variable named, no nib login", got)
 	}
 }

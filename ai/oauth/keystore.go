@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/latebit-io/nib/ai/brand"
 	"github.com/latebit-io/nib/ai/internal/atomicjson"
+	"github.com/latebit-io/nib/ai/internal/filelock"
 )
 
 // KeyStore persists API keys to disk, per profile name.
@@ -54,33 +56,41 @@ func (s *KeyStore) Put(profile, key string) error {
 	if key == "" {
 		return fmt.Errorf("keystore: empty key for profile %q", profile)
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	prev, existed := s.keys[profile]
-	s.keys[profile] = key
-	if err := s.save(); err != nil {
-		// Roll back.
-		if existed {
-			s.keys[profile] = prev
-		} else {
-			delete(s.keys, profile)
-		}
-		return err
-	}
-	return nil
+	return s.mutate(func(keys map[string]string) bool {
+		keys[profile] = key
+		return true
+	})
 }
 
 // Delete removes a profile's API key from disk.
 func (s *KeyStore) Delete(profile string) error {
+	return s.mutate(func(keys map[string]string) bool {
+		if _, ok := keys[profile]; !ok {
+			return false
+		}
+		delete(keys, profile)
+		return true
+	})
+}
+
+// mutate reloads under the file lock, applies fn, and saves.
+func (s *KeyStore) mutate(fn func(keys map[string]string) bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	prev, existed := s.keys[profile]
-	if !existed {
+	unlock, err := filelock.Lock(s.path + ".lock")
+	if err != nil {
+		return fmt.Errorf("keystore: %w", err)
+	}
+	defer unlock()
+	if err := s.load(); err != nil {
+		return fmt.Errorf("keystore: reload %s: %w", s.path, err)
+	}
+	prev := maps.Clone(s.keys)
+	if !fn(s.keys) {
 		return nil
 	}
-	delete(s.keys, profile)
 	if err := s.save(); err != nil {
-		s.keys[profile] = prev // roll back
+		s.keys = prev
 		return err
 	}
 	return nil
@@ -93,16 +103,26 @@ func (s *KeyStore) HasKey(profile string) bool {
 	return strings.TrimSpace(s.keys[profile]) != ""
 }
 
-// load reads the store file, ignoring a missing one.
+// load replaces the cache from file; caller holds s.mu.
 func (s *KeyStore) load() error {
 	data, err := os.ReadFile(s.path)
+	if errors.Is(err, os.ErrNotExist) {
+		s.keys = make(map[string]string)
+		return nil
+	}
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
 		return err
 	}
-	return json.Unmarshal(data, &s.keys)
+	keys := make(map[string]string)
+	if err := json.Unmarshal(data, &keys); err != nil {
+		return err
+	}
+	// A file holding null is a store with no keys.
+	if keys == nil {
+		keys = make(map[string]string)
+	}
+	s.keys = keys
+	return nil
 }
 
 // save writes the store atomically with owner-only permissions.

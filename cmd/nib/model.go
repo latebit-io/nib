@@ -61,6 +61,8 @@ func (s *session) signedOut() bool {
 // signedOutHelp says how to give the session a model.
 func (s *session) signedOutHelp() string {
 	switch r := s.resolved; {
+	case misnamed(r):
+		return fmt.Sprintf("Profile %s cannot be set up under that name: rename it in llm.json, or pick another profile with /model.", r.Profile)
 	case r.OAuthProvider != "":
 		return fmt.Sprintf("Profile %s is not signed in. /login %s signs in; /model lists the other profiles.", r.Profile, arg(r.Profile))
 	case named(r):
@@ -129,17 +131,29 @@ func reserved(name string) bool {
 	return name == envProfile || name == noModel
 }
 
+// misnamed reports a reserved-name profile that needs setting up.
+func misnamed(r *llmconfig.Resolved) bool {
+	return r != nil && (r.Profile == noModel || (r.Profile == envProfile && r.OAuthProvider != ""))
+}
+
 // named reports that r is a profile, not environment settings.
 func named(r *llmconfig.Resolved) bool {
 	return r != nil && r.Profile != "" && r.Profile != envProfile
 }
 
-// sharedKeyNote says LLM_API_KEY is set but not r's key.
+// sharedKeyNote says which shared variables leave r without a key.
 func sharedKeyNote(r *llmconfig.Resolved) string {
-	if !named(r) || r.APIKeyEnv == "" || r.APIKeyEnv == llmconfig.DefaultKeyEnv || os.Getenv(llmconfig.DefaultKeyEnv) == "" {
+	if !named(r) || r.APIKeyEnv == "" || r.APIKeyEnv == llmconfig.DefaultKeyEnv {
 		return ""
 	}
-	return fmt.Sprintf(" %s is set, but %s reads its key from %s.", llmconfig.DefaultKeyEnv, r.Profile, r.APIKeyEnv)
+	note := ""
+	if os.Getenv(llmconfig.DefaultKeyEnv) != "" {
+		note = fmt.Sprintf(" %s is set, but %s reads its key from %s.", llmconfig.DefaultKeyEnv, r.Profile, r.APIKeyEnv)
+	}
+	if os.Getenv("LLM_BASE_URL") != "" {
+		note += " LLM_BASE_URL is set, so a key saved by nib login is not used."
+	}
+	return note
 }
 
 // gate refuses prompts until the session has a model.
@@ -376,12 +390,18 @@ func (s *session) listModels(sess command.Session) error {
 			}
 		}
 	}
-	footer := "Switch with /model <profile> [model], or /model <model> for this profile's model."
-	switch {
-	case s.signedOut() && !named(s.resolved):
-		footer = "Switch with /model <profile> [model]."
-	case !named(s.resolved):
-		footer = "Switch with /model <profile> [model], or /model env <model> to keep these settings and change the model."
+	// The two-word form changes only the model.
+	footer := "Switch with /model <profile> [model]."
+	if !s.signedOut() || named(s.resolved) {
+		here := envProfile
+		if named(s.resolved) {
+			here = s.resolved.Profile
+		}
+		footer = fmt.Sprintf("Switch with /model <profile> [model], or /model %s <model> to change only the model.", arg(here))
+		// A profile named none is not named on /model.
+		if here == noModel {
+			footer = "Switch with /model <profile> [model], or /model <model> for this profile's model."
+		}
 	}
 	sess.Display(head + missingChoice(s.root) + "\n" + profileTable(s.root, states, current, true) + "\n" + footer)
 	return nil
@@ -418,6 +438,9 @@ func waiting(root string, p nib.ProfileState, inSession bool) string {
 		return "cannot run: " + p.Fault
 	case p.SignIn:
 		return "sign in: " + fix(root, p.Name, true, inSession)
+	// LLM_BASE_URL leaves only a key variable to read.
+	case os.Getenv("LLM_BASE_URL") != "":
+		return "needs a key in its variable: LLM_BASE_URL is set, so saved keys are not used"
 	}
 	return "needs a key: " + fix(root, p.Name, false, inSession)
 }
@@ -480,7 +503,10 @@ func (c loginCommand) Handle(ctx context.Context, sess command.Session, args str
 		return errors.New(`usage: /login <profile>; a name with spaces goes in double quotes`)
 	}
 	name := fields[0]
-	if reserved(name) {
+	switch {
+	case strings.TrimSpace(name) == "":
+		return errors.New("an empty name is not a profile")
+	case reserved(name):
 		return fmt.Errorf("%q is not a name a profile can be set up under: rename the profile", name)
 	}
 	r, err := nib.UseProfile(s.root, name)

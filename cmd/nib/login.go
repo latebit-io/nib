@@ -47,14 +47,23 @@ func runLogin(args []string) error {
 		return setupErr("%v", err)
 	}
 	if resolved.OAuthProvider == "" {
-		key, err := readKey(ctx, root, profile, os.Stdin)
+		// The key is saved for the address asked for.
+		endpoint, err := nib.KeyEndpoint(root, profile)
+		if err != nil {
+			return setupErr("%v", err)
+		}
+		key, err := readKey(ctx, root, profile, endpoint, os.Stdin)
 		if err == nil {
-			err = nib.SaveKey(root, profile, key)
+			err = nib.SaveKeyAt(root, profile, endpoint, key)
 		}
 		if err != nil {
 			return setupErr("API key for %s: %v", profile, err)
 		}
-		fmt.Printf("Saved the API key for %s.\n", profile)
+		fmt.Printf("Saved the API key for %s at %s.\n", profile, endpoint)
+		// LLM_BASE_URL decides where sessions send it.
+		if base := os.Getenv("LLM_BASE_URL"); base != "" {
+			fmt.Printf("While LLM_BASE_URL is set (%s), sessions do not use this key.\n", base)
+		}
 	} else {
 		err = nib.Login(ctx, root, profile, nib.LoginOptions{
 			Notify: func(msg string) { fmt.Fprintln(os.Stderr, msg) },
@@ -95,16 +104,18 @@ func activate(root string, chosen *llmconfig.Resolved) error {
 		fmt.Printf("Sessions start with %s.\n", profile)
 	case err == nil:
 		fmt.Printf("Sessions still start %s; switch in a session with /model %s.\n", where(current), arg(profile))
-	case errors.Is(err, errNoCredentials):
-		fmt.Println(strings.TrimSpace(profile + " is ready. " + saveChoice(root, chosen, "")))
+	// No profile worked: the one set up takes over.
 	default:
-		return err
+		if !errors.Is(err, errNoCredentials) {
+			fmt.Printf("Sessions here did not start: %v\n", err)
+		}
+		fmt.Println(strings.TrimSpace(profile + " is ready. " + saveChoice(root, chosen, "")))
 	}
 	return nil
 }
 
 // readKey reads an API key from in, hidden at terminals.
-func readKey(ctx context.Context, root, profile string, in *os.File) (string, error) {
+func readKey(ctx context.Context, root, profile, endpoint string, in *os.File) (string, error) {
 	info, err := in.Stat()
 	if err != nil {
 		return "", err
@@ -126,7 +137,7 @@ func readKey(ctx context.Context, root, profile string, in *os.File) (string, er
 		if err := echo("-echo"); err != nil {
 			return "", fmt.Errorf("the key cannot be hidden here (%w): %s", err, pipe)
 		}
-		fmt.Fprintf(os.Stderr, "API key for %s (not shown): ", profile)
+		fmt.Fprintf(os.Stderr, "API key for %s at %s (not shown): ", profile, endpoint)
 		defer func() {
 			fmt.Fprintln(os.Stderr)
 			if err := echo("echo"); err != nil {

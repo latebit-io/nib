@@ -113,7 +113,7 @@ A model profile names a provider, its model and how it authenticates. nib has `a
 In a session, in the terminal or an editor:
 
 - `/model` lists the profiles, each with its model and whether it is ready, needs a sign-in or needs a key. The profile in use is starred with the model it runs; when a new session would start signed out on it (its key went away, say) or not start at all (a setting it cannot run with), its row says so.
-- `/model <profile>` switches provider, `/model <profile> <model>` picks its model too, and `/model <model>` changes the current profile's model. The conversation continues, and the choice is saved in `~/.nib/llm.json` for later sessions.
+- `/model <profile>` switches provider, `/model <profile> <model>` picks its model too, and `/model <model>` changes the current profile's model. The conversation continues, and the choice is saved in `~/.nib/llm.json` for later sessions. Naming the current profile with the model, as the list's last line shows, changes only the model even when the model's name is also a profile's.
   - A word that is a profile's name always means the profile. Naming the profile already in use changes nothing and says so; its model is set with both words, as in `/model fugu fugu`.
   - A profile name with spaces goes in double quotes: `/model "team proxy" m1`. Answers show it that way too. Inside the quotes a backslash starts an escape, as in a Go string: `\"` for a quote, `\\` for a backslash. An empty name is refused.
   - A lone word that looks like a mistyped profile is refused, not taken for a model: a profile's name in another letter case, or a word of five letters or more, as long as a profile's name give or take a letter, and one or two edits away from it. The answer names the nearest profile, and, when the session can run it, the two-word command that sets a model of that name.
@@ -127,9 +127,10 @@ From a terminal:
 - `nib login` lists the profiles.
 - `nib login <profile>` signs in, or for a profile that takes an API key asks for the key without showing it and saves it in `~/.nib/keys.json`. A key can be piped in: `nib login openrouter < key.txt`. A key is never typed into a session, where it would land in the transcript.
   - A profile with a setting nib cannot run with (an unknown `effort` or `api`) is refused before anything is asked or saved.
+  - The prompt names the address the key is for. If the profile's address changes while the key is typed (another program edits `llm.json`), the key is not saved and the command says so. With `LLM_BASE_URL` set, the answer says sessions do not use the key while it stays set.
   - When the input is a device whose echo cannot be turned off (`/dev/null`, or a terminal without `stty`), the key is not read; pipe it in from a file.
 - Commands nib suggests name the project. A session's answers, meant for another terminal, always carry `--root <project>`; commands printed in the terminal you typed in carry it when the project is not the current folder.
-- When no profile worked before, the one just set up becomes the one sessions start with, unless only the project's `llm.json` defines it.
+- When no profile worked before (none had credentials, or the one sessions started with cannot run), the one just set up becomes the one sessions start with, unless only the project's `llm.json` defines it. The answer says why the old one could not run. The command succeeds once the key or sign-in is saved.
 
 A session without credentials still opens and says what to do; so does one in an editor, unless the editor runs sign-ins itself. Each message first looks again for credentials, so a `nib login` made in another terminal is picked up without a restart. `nib -m` and `nib serve` stop at once.
 
@@ -152,7 +153,7 @@ One rule decides what a profile runs with. It is the same when a session starts 
 - **Model:** the profile's `model`, or `LLM_MODEL` when that is set.
 - **Key, for a profile that names its own key variable** (every built-in key profile does): that variable, then the key `nib login` saved. It does not take `LLM_API_KEY`, so one provider's key is not sent to another provider.
 - **Key, for a profile that names no variable:** `LLM_API_KEY`, then the saved key.
-- **With `LLM_BASE_URL` set:** `LLM_API_KEY`, when set, is the key for every profile, since the endpoint is the one you named. Without it the profile's own or saved key goes to that endpoint.
+- **With `LLM_BASE_URL` set:** `LLM_API_KEY`, when set, is the key for every profile, since the endpoint is the one you named. Without it the key in the profile's own variable goes to that endpoint; a saved key does not (see below).
 - **A sign-in profile** (`oauth_provider` without a key variable) keeps its own endpoint and model; only `LLM_EFFORT` applies to it.
 - **A profile with both `oauth_provider` and a key variable** uses the variable when it is set and its sign-in otherwise. A saved key is not used for it.
 
@@ -160,7 +161,7 @@ A profile chosen in `llm.json` is what sessions start with, whether or not it ha
 
 Releases before this one differed in four ways. They sent `LLM_API_KEY` to whatever profile `active` named: set the profile's own variable or run `nib login <profile>` once. A chosen profile without a key was passed over for another built-in whose variable was set: pick that one with `/model`. Saved keys were found by profile name alone; a key saved that way is no longer used, and `nib login <profile>` saves it again the new way. And chat-completions requests carried `"store": false`; the field is no longer sent, since Google's OpenAI-compatible endpoint rejects it and false is OpenAI's documented default.
 
-A key saved with `nib login` belongs to the profile's name and its own address (its `base_url`, or the default). A profile of the same name at another address, such as another project's `work` or a project that moves a built-in profile, does not get it and asks for its own. `LLM_BASE_URL` does not change which key is found: with it set and no `LLM_API_KEY`, the profile's saved key goes to that address, as its own variable would.
+A key saved with `nib login` belongs to the profile's name and its own address (its `base_url`, or the default). A profile of the same name at another address, such as another project's `work` or a project that moves a built-in profile, does not get it and asks for its own. A saved key is used only at that address: while `LLM_BASE_URL` points anywhere else, the profile does not use its saved key, and nib's messages say so.
 
 A profile with `oauth_provider` (the built-in `chatgpt` and `copilot`) signs in instead of taking a key: `nib login <profile>` runs the provider's sign-in (ChatGPT in the browser, Copilot with a code to enter on GitHub) and keeps the token in `~/.nib/auth.json` for later sessions, which refresh it.
 

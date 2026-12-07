@@ -60,9 +60,8 @@ func runLogin(args []string) error {
 			return setupErr("API key for %s: %v", profile, err)
 		}
 		fmt.Printf("Saved the API key for %s at %s.\n", profile, endpoint)
-		// LLM_BASE_URL decides where sessions send it.
-		if base := os.Getenv("LLM_BASE_URL"); base != "" {
-			fmt.Printf("While LLM_BASE_URL is set (%s), sessions do not use this key.\n", base)
+		if base := os.Getenv("LLM_BASE_URL"); base != "" && strings.TrimRight(base, "/") != endpoint {
+			fmt.Printf("While LLM_BASE_URL points elsewhere (%s), sessions do not use this key.\n", base)
 		}
 	} else {
 		err = nib.Login(ctx, root, profile, nib.LoginOptions{
@@ -86,7 +85,7 @@ func listProfiles(root string) error {
 		}
 	}
 	fmt.Println(profileTable(root, states, current, false) + missingChoice(root))
-	// A fault here already shows on the profile's own row.
+	// With no profile starred, the start-up model is printed.
 	r, err := nib.ResolveProvider(root)
 	if err == nil && current == "" && r.HasProvider() {
 		fmt.Printf("Sessions start with %s %s.\n", r.Model, where(r))

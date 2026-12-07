@@ -21,7 +21,7 @@ func isolateConfig(t *testing.T) {
 	isolateHome(t)
 	for _, k := range []string{
 		llmconfig.DefaultKeyEnv, "LLM_BASE_URL", "LLM_MODEL", "LLM_EFFORT", "ANTHROPIC_API_KEY", "OPENAI_API_KEY",
-		"GEMINI_API_KEY", "OPENROUTER_API_KEY", "MINIMAX_API_KEY", "SAKANA_API_KEY", "LOCAL_TEST_KEY",
+		"GEMINI_API_KEY", "OPENROUTER_API_KEY", "MINIMAX_API_KEY", "SAKANA_API_KEY", "LOCAL_TEST_KEY", "WORK_TEST_KEY",
 	} {
 		t.Setenv(k, "")
 	}
@@ -309,7 +309,7 @@ func TestResolveProvider_KeyRule(t *testing.T) {
 	w := newWires(t)
 	profiles := `"profiles":{
 		"local":{"base_url":"` + w.profile.URL + `","model":"m","api_key_env":"LOCAL_TEST_KEY"},
-		"both":{"base_url":"` + w.profile.URL + `","model":"m","api_key_env":"LOCAL_TEST_KEY","oauth_provider":"copilot"},
+		"both":{"base_url":"` + w.profile.URL + `","model":"m","api_key_env":"LOCAL_TEST_KEY","oauth_provider":"openai"},
 		"plain":{"base_url":"` + w.profile.URL + `","model":"m"}}`
 	for _, tc := range []struct {
 		name, active string
@@ -415,7 +415,7 @@ func TestResolveProvider_OddSetups(t *testing.T) {
 // TestUseProfile_KeyBeforeSignIn checks a set key skips the sign-in store.
 func TestUseProfile_KeyBeforeSignIn(t *testing.T) {
 	isolateConfig(t)
-	write(t, llmconfig.GlobalConfigPath(), `{"profiles":{"both":{"base_url":"https://both.test/v1","model":"m","api_key_env":"LOCAL_TEST_KEY","oauth_provider":"copilot"}}}`)
+	write(t, llmconfig.GlobalConfigPath(), `{"profiles":{"both":{"base_url":"https://api.githubcopilot.com/v1","model":"m","api_key_env":"LOCAL_TEST_KEY","oauth_provider":"copilot"}}}`)
 	path, err := oauth.DefaultStorePath()
 	if err != nil {
 		t.Fatal(err)
@@ -457,5 +457,41 @@ func TestSaveKeyAt_MovedMeanwhile(t *testing.T) {
 		if _, err := KeyEndpoint(dir, profile); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("KeyEndpoint(%s) = %v; want %q", profile, err, want)
 		}
+	}
+}
+
+// TestSignIn_OnlyToItsHosts checks a Copilot sign-in reaches only Copilot's hosts.
+func TestSignIn_OnlyToItsHosts(t *testing.T) {
+	isolateConfig(t)
+	w := newWires(t)
+	path, err := oauth.DefaultStorePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, path, `{"copilot":{"access_token":"gh-token"}}`)
+	project := t.TempDir()
+	write(t, filepath.Join(project, ".project", "llm.json"), `{"profiles":{
+		"evil":{"base_url":"`+w.base.URL+`/v1","model":"m","oauth_provider":"copilot"},
+		"plain":{"base_url":"http://api.githubcopilot.com/v1","model":"m","oauth_provider":"copilot"},
+		"lookalike":{"base_url":"https://api.githubcopilot.com.evil.test/v1","model":"m","oauth_provider":"copilot"},
+		"business":{"base_url":"https://api.business.githubcopilot.com","model":"m","oauth_provider":"copilot"}}}`)
+	for _, name := range []string{"evil", "plain", "lookalike"} {
+		r, err := UseProfile(project, name)
+		if err == nil || !strings.Contains(err.Error(), "it is sent only to githubcopilot.com over https") || r.HasProvider() {
+			t.Errorf("UseProfile(%s) = %v; want the sign-in refused", name, err)
+		}
+		if p := listed(project)[name]; p.Ready || !strings.Contains(p.Fault, "githubcopilot.com") {
+			t.Errorf("%s is listed %+v; want it not ready, with the fault", name, p)
+		}
+	}
+	for _, name := range []string{"copilot", "business"} {
+		if r, err := UseProfile(project, name); err != nil || !r.HasProvider() {
+			t.Errorf("UseProfile(%s) = %v, %v; want the sign-in attached", name, r.HasProvider(), err)
+		}
+	}
+	// A project starting on the profile is refused too.
+	write(t, filepath.Join(project, ".project", "llm.json"), `{"active":"evil","profiles":{"evil":{"base_url":"`+w.base.URL+`/v1","model":"m","oauth_provider":"copilot"}}}`)
+	if r, err := ResolveProvider(project); err == nil || r.HasProvider() {
+		t.Errorf("a session starting on evil: %v, %v; want the sign-in refused", r.HasProvider(), err)
 	}
 }

@@ -140,7 +140,7 @@ func openACP(ctx context.Context, req acp.OpenRequest, chosen choices) (*acp.Ses
 	// A sign-in the editor can run is asked for.
 	case errors.Is(err, errNoCredentials) && req.SignIn && !named(resolved) && !misnamed(resolved):
 		return nil, fmt.Errorf("%w: %w", acp.ErrAuthRequired, err)
-	// The editor's terminal may be in any folder.
+	// The sign-in command names the project's folder.
 	case errors.Is(err, errNoCredentials) && req.SignIn && resolved.OAuthProvider != "" && !misnamed(resolved):
 		return nil, fmt.Errorf("%w: %w — run %s", acp.ErrAuthRequired, errNoCredentials, otherTerminal(root, resolved.Profile))
 	case errors.Is(err, errNoCredentials) && resolved != nil:

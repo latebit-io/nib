@@ -35,6 +35,9 @@ func attach(cfg *llmconfig.Config, resolved *llmconfig.Resolved) error {
 		return nil
 	}
 	if resolved.OAuthProvider != "" {
+		if err := signInDestination(resolved); err != nil {
+			return err
+		}
 		store, err := oauthStore()
 		if err != nil {
 			return err
@@ -59,6 +62,23 @@ func attach(cfg *llmconfig.Config, resolved *llmconfig.Resolved) error {
 		resolved.SetAPIKey(key)
 	}
 	return nil
+}
+
+// signInHosts is where a sign-in sent to base_url may go.
+var signInHosts = map[string]string{string(oauth.ProviderCopilot): "githubcopilot.com"}
+
+// signInDestination refuses a sign-in sent outside its provider's hosts.
+func signInDestination(r *llmconfig.Resolved) error {
+	domain, ok := signInHosts[r.OAuthProvider]
+	if !ok {
+		return nil
+	}
+	u, err := url.Parse(r.BaseURL)
+	if err == nil && u.Scheme == "https" && (u.Hostname() == domain || strings.HasSuffix(u.Hostname(), "."+domain)) {
+		return nil
+	}
+	return fmt.Errorf("nib: profile %s would send its %s sign-in to %s; it is sent only to %s over https",
+		r.Profile, r.OAuthProvider, r.BaseURL, domain)
 }
 
 // keyName is profile's saved-key name: its name and own endpoint.

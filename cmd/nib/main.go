@@ -347,6 +347,9 @@ func credentialHint(r *llmconfig.Resolved, root string) string {
 	if cfgPath == "" {
 		cfgPath = "~/." + brand.Name + "/llm.json"
 	}
+	if named(r) && savedKeyHidden(root, r.Profile) {
+		return hiddenKeyHint(r)
+	}
 	if named(r) && r.APIKeyEnv != "" {
 		return fmt.Sprintf("run %s, or set %s.%s", loginHint(root, r.Profile), r.APIKeyEnv, sharedKeyNote(r))
 	}

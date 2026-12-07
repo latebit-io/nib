@@ -65,11 +65,29 @@ func (s *session) signedOutHelp() string {
 		return fmt.Sprintf("Profile %s cannot be set up under that name: rename it in llm.json, or pick another profile with /model.", r.Profile)
 	case r.OAuthProvider != "":
 		return fmt.Sprintf("Profile %s is not signed in. /login %s signs in; /model lists the other profiles.", r.Profile, arg(r.Profile))
+	case named(r) && savedKeyHidden(s.root, r.Profile):
+		return fmt.Sprintf("Profile %s has no API key. %s, or pick another profile with /model.", r.Profile, hiddenKeyHint(r))
 	case named(r):
 		return fmt.Sprintf("Profile %s has no API key. Run `%s` in a terminal, or pick another profile with /model.%s",
 			r.Profile, otherTerminal(s.root, r.Profile), sharedKeyNote(r))
 	}
 	return "No model is set up. Type /model to see the profiles and how to set one up."
+}
+
+// savedKeyHidden reports LLM_BASE_URL away from profile's own address.
+func savedKeyHidden(root, profile string) bool {
+	base := os.Getenv("LLM_BASE_URL")
+	if base == "" {
+		return false
+	}
+	own, err := nib.KeyEndpoint(root, profile)
+	return err == nil && strings.TrimRight(base, "/") != own
+}
+
+// hiddenKeyHint says how r gets a key, saved ones hidden.
+func hiddenKeyHint(r *llmconfig.Resolved) string {
+	return fmt.Sprintf("LLM_BASE_URL points elsewhere, so a key saved by nib login is not used: set %s, or unset LLM_BASE_URL",
+		cmp.Or(r.APIKeyEnv, llmconfig.DefaultKeyEnv))
 }
 
 // loginHint is the nib login command for root's profile, here.
@@ -141,19 +159,12 @@ func named(r *llmconfig.Resolved) bool {
 	return r != nil && r.Profile != "" && r.Profile != envProfile
 }
 
-// sharedKeyNote says which shared variables leave r without a key.
+// sharedKeyNote says LLM_API_KEY is set but not r's key.
 func sharedKeyNote(r *llmconfig.Resolved) string {
-	if !named(r) || r.APIKeyEnv == "" || r.APIKeyEnv == llmconfig.DefaultKeyEnv {
+	if !named(r) || r.APIKeyEnv == "" || r.APIKeyEnv == llmconfig.DefaultKeyEnv || os.Getenv(llmconfig.DefaultKeyEnv) == "" {
 		return ""
 	}
-	note := ""
-	if os.Getenv(llmconfig.DefaultKeyEnv) != "" {
-		note = fmt.Sprintf(" %s is set, but %s reads its key from %s.", llmconfig.DefaultKeyEnv, r.Profile, r.APIKeyEnv)
-	}
-	if os.Getenv("LLM_BASE_URL") != "" {
-		note += " LLM_BASE_URL is set, so a key saved by nib login is not used."
-	}
-	return note
+	return fmt.Sprintf(" %s is set, but %s reads its key from %s.", llmconfig.DefaultKeyEnv, r.Profile, r.APIKeyEnv)
 }
 
 // gate refuses prompts until the session has a model.
@@ -245,6 +256,8 @@ func saveChoice(root string, chosen *llmconfig.Resolved, model string) string {
 		return "It is saved, but a new session could not read its credentials: " + err.Error()
 	case start.Profile != profile || start.Model != chosen.Model:
 		return "It is saved, but the environment or this project's llm.json sets what sessions here start with."
+	case !start.HasProvider() && savedKeyHidden(root, profile):
+		return "It is saved; sessions start with it once LLM_BASE_URL is unset."
 	case !start.HasProvider():
 		return "It is saved, but its credentials are gone: a new session would start signed out."
 	}
@@ -337,7 +350,7 @@ func nearest(word string, names []string) string {
 	}
 	best, least := "", 3
 	for _, name := range names {
-		// Another letter case is the same name mistyped.
+		// A name differing only in letter case matches.
 		if strings.EqualFold(word, name) {
 			return name
 		}
@@ -438,9 +451,8 @@ func waiting(root string, p nib.ProfileState, inSession bool) string {
 		return "cannot run: " + p.Fault
 	case p.SignIn:
 		return "sign in: " + fix(root, p.Name, true, inSession)
-	// LLM_BASE_URL leaves only a key variable to read.
-	case os.Getenv("LLM_BASE_URL") != "":
-		return "needs a key in its variable: LLM_BASE_URL is set, so saved keys are not used"
+	case savedKeyHidden(root, p.Name):
+		return "needs a key in its variable: LLM_BASE_URL points elsewhere, so saved keys are not used"
 	}
 	return "needs a key: " + fix(root, p.Name, false, inSession)
 }

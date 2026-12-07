@@ -1153,8 +1153,26 @@ func TestLogin_StartFaultAfterSetup(t *testing.T) {
 	}
 	os.Stdin = in
 	text, err = printed(t, func() error { return runLogin([]string{"--root", root, "gemini"}) })
-	if err != nil || !strings.Contains(text, "While LLM_BASE_URL is set (https://proxy.test/v1), sessions do not use this key.") {
-		t.Errorf("nib login gemini with LLM_BASE_URL set: %v, %q; want the address said", err, text)
+	if err != nil || !strings.Contains(text, "While LLM_BASE_URL points elsewhere (https://proxy.test/v1), sessions do not use this key.") ||
+		!strings.Contains(text, "sessions start with it once LLM_BASE_URL is unset") {
+		t.Errorf("nib login gemini with LLM_BASE_URL set: %v, %q; want the address and the unset said", err, text)
+	}
+	// LLM_BASE_URL at the key's own address hides nothing.
+	t.Setenv("LLM_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai/")
+	in, out, err = os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(out, "gem-key-3\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := out.Close(); err != nil {
+		t.Fatal(err)
+	}
+	os.Stdin = in
+	text, err = printed(t, func() error { return runLogin([]string{"--root", root, "gemini"}) })
+	if err != nil || strings.Contains(text, "LLM_BASE_URL") || !strings.Contains(text, "Sessions start with gemini.") {
+		t.Errorf("nib login gemini with LLM_BASE_URL at its own address: %v, %q; want no note", err, text)
 	}
 }
 
@@ -1225,18 +1243,43 @@ func TestReservedSignInProfile(t *testing.T) {
 	}
 }
 
-// TestBaseURLHidesSavedKey checks the notes when LLM_BASE_URL hides a saved key.
+// TestBaseURLHidesSavedKey checks the guidance when LLM_BASE_URL hides a saved key.
 func TestBaseURLHidesSavedKey(t *testing.T) {
 	noKeys(t)
-	t.Setenv("LLM_BASE_URL", "https://proxy.test/v1")
+	config := `{"profiles":{"loc":{"base_url":"https://a.test/v1","model":"m","api_key_env":"LOC_TEST_KEY"},
+		"plain":{"base_url":"https://a.test/v1","model":"m"}}}`
+	if err := os.MkdirAll(filepath.Dir(llmconfig.GlobalConfigPath()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(llmconfig.GlobalConfigPath(), []byte(config), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
 	loc := &llmconfig.Resolved{Profile: "loc", APIKeyEnv: "LOC_TEST_KEY"}
-	if got := (&session{root: t.TempDir(), resolved: loc}).signedOutHelp(); !strings.Contains(got, "LLM_BASE_URL is set, so a key saved by nib login is not used.") {
-		t.Errorf("help with LLM_BASE_URL set = %q; want the saved key's absence explained", got)
+	plain := &llmconfig.Resolved{Profile: "plain", APIKeyEnv: llmconfig.DefaultKeyEnv}
+	help := func(r *llmconfig.Resolved) string { return (&session{root: root, resolved: r}).signedOutHelp() }
+
+	// Elsewhere: the variable is named, nib login is not.
+	t.Setenv("LLM_BASE_URL", "https://proxy.test/v1")
+	for r, variable := range map[*llmconfig.Resolved]string{loc: "LOC_TEST_KEY", plain: "LLM_API_KEY"} {
+		want := "LLM_BASE_URL points elsewhere, so a key saved by nib login is not used: set " + variable + ", or unset LLM_BASE_URL"
+		if got := help(r); !strings.Contains(got, want) || strings.Contains(got, "Run `nib login") {
+			t.Errorf("help for %s with LLM_BASE_URL elsewhere = %q; want %q", r.Profile, got, want)
+		}
+		if got := credentialHint(r, root); got != want {
+			t.Errorf("credentialHint for %s with LLM_BASE_URL elsewhere = %q; want %q", r.Profile, got, want)
+		}
 	}
-	if got := credentialHint(loc, t.TempDir()); !strings.Contains(got, "LLM_BASE_URL is set, so a key saved by nib login is not used.") {
-		t.Errorf("credentialHint with LLM_BASE_URL set = %q; want the saved key's absence explained", got)
+	// At the profile's own address, nib login is offered.
+	t.Setenv("LLM_BASE_URL", "https://a.test/v1/")
+	if got := help(loc); !strings.Contains(got, "Run `"+otherTerminal(root, "loc")+"`") || strings.Contains(got, "points elsewhere") {
+		t.Errorf("help with LLM_BASE_URL at the own address = %q; want nib login offered", got)
 	}
-	s := &session{root: t.TempDir(), resolved: &llmconfig.Resolved{Profile: envProfile}, provider: noProvider{}}
+	if got := credentialHint(loc, root); !strings.Contains(got, "run "+loginHint(root, "loc")) {
+		t.Errorf("credentialHint with LLM_BASE_URL at the own address = %q; want nib login offered", got)
+	}
+
+	s := &session{root: root, resolved: &llmconfig.Resolved{Profile: envProfile}, provider: noProvider{}}
 	for _, args := range []string{`" "`, `"\t"`} {
 		if err := (loginCommand{s}).Handle(t.Context(), &shown{}, args); err == nil || !strings.Contains(err.Error(), "an empty name is not a profile") {
 			t.Errorf("/login %s: %v; want it refused", args, err)
@@ -1247,13 +1290,20 @@ func TestBaseURLHidesSavedKey(t *testing.T) {
 // TestWaiting_BaseURL checks the row of a key profile under LLM_BASE_URL.
 func TestWaiting_BaseURL(t *testing.T) {
 	noKeys(t)
+	config := `{"profiles":{"work":{"base_url":"https://a.test/v1","model":"m","api_key_env":"WORK_TEST_KEY"}}}`
+	if err := os.MkdirAll(filepath.Dir(llmconfig.GlobalConfigPath()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(llmconfig.GlobalConfigPath(), []byte(config), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	root := t.TempDir()
 	p := nib.ProfileState{Name: "work"}
-	if got := waiting(root, p, false); !strings.HasPrefix(got, "needs a key: nib login") {
-		t.Errorf("row without LLM_BASE_URL = %q; want nib login offered", got)
-	}
-	t.Setenv("LLM_BASE_URL", "https://proxy.test/v1")
-	if got := waiting(root, p, false); got != "needs a key in its variable: LLM_BASE_URL is set, so saved keys are not used" || strings.Contains(got, "nib login") {
-		t.Errorf("row with LLM_BASE_URL = %q; want the variable named, no nib login", got)
+	for base, hidden := range map[string]bool{"": false, "https://a.test/v1": false, "https://proxy.test/v1": true} {
+		t.Setenv("LLM_BASE_URL", base)
+		got := waiting(root, p, false)
+		if hidden != (got == "needs a key in its variable: LLM_BASE_URL points elsewhere, so saved keys are not used") || hidden == strings.HasPrefix(got, "needs a key: nib login") {
+			t.Errorf("row with LLM_BASE_URL %q = %q; want saved keys hidden %v", base, got, hidden)
+		}
 	}
 }

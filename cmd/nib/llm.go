@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/latebit-io/nib/ai/llmconfig"
@@ -31,29 +32,36 @@ func runLLM(args []string) error {
 		if err != nil {
 			return setupErr("%v", err)
 		}
-		return trustLLM(root, os.Stdin, info.Mode()&os.ModeCharDevice != 0)
+		return trustLLM(root, os.Stdin, os.Stdout, info.Mode()&os.ModeCharDevice != 0)
 	}
 	return setupErr("%s", llmUsage)
 }
 
-// trustLLM records root's llm.json after a terminal yes from in.
-func trustLLM(root string, in io.Reader, terminal bool) error {
+// trustLLM shows root's llm.json, recording it on a yes.
+func trustLLM(root string, in io.Reader, out io.Writer, terminal bool) error {
 	_, err := llmconfig.TrustProject(root, func(cfg *llmconfig.Config) error {
-		fmt.Printf(".project/llm.json in %s sets:\n", root)
+		var b strings.Builder
+		fmt.Fprintf(&b, ".project/llm.json in %s sets:\n", root)
 		set := 0
 		for _, name := range slices.Sorted(maps.Keys(cfg.Profiles)) {
 			if route := routing(cfg.Profiles[name]); route != "" {
-				fmt.Printf("  %s: %s\n", name, route)
+				fmt.Fprintf(&b, "  %s: %s\n", strconv.Quote(name), route)
 				set++
 			}
 		}
 		if set == 0 {
-			fmt.Println("  no address, key or sign-in")
+			b.WriteString("  no address, key or sign-in\n")
+		}
+		if terminal {
+			b.WriteString("Trust this file? [y/N] ")
+		}
+		// An answer counts only after the whole file was shown.
+		if _, err := io.WriteString(out, b.String()); err != nil {
+			return fmt.Errorf("not trusted: show the file: %w", err)
 		}
 		if !terminal {
 			return errors.New("not trusted: nib llm trust asks for a yes at a terminal")
 		}
-		fmt.Print("Trust this file? [y/N] ")
 		answer, err := bufio.NewReader(in).ReadString('\n')
 		if err != nil && !errors.Is(err, io.EOF) {
 			return err
@@ -66,18 +74,20 @@ func trustLLM(root string, in io.Reader, terminal bool) error {
 	if err != nil {
 		return setupErr("%v", err)
 	}
-	fmt.Printf("Trusted .project/llm.json in %s. A changed file must be trusted again.\n", root)
+	if _, err := fmt.Fprintf(out, "Trusted .project/llm.json in %s. A changed file must be trusted again.\n", root); err != nil {
+		return setupErr("trusted, but: %v", err)
+	}
 	return nil
 }
 
-// routing lists p's address, key and sign-in settings.
+// routing lists p's address, key and sign-in settings, quoted.
 func routing(p llmconfig.Profile) string {
 	var set []string
 	for _, f := range []struct{ label, value string }{
 		{"address ", p.BaseURL}, {"key from ", p.APIKeyEnv}, {"sign-in ", p.OAuthProvider}, {"api ", p.API},
 	} {
 		if f.value != "" {
-			set = append(set, f.label+f.value)
+			set = append(set, f.label+strconv.Quote(f.value))
 		}
 	}
 	return strings.Join(set, ", ")

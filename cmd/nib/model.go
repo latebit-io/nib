@@ -299,7 +299,7 @@ func saveChoice(root string, chosen *llmconfig.Resolved, model string) string {
 	// The answer says what a new session here would run.
 	switch start, err := nib.ResolveProvider(root); {
 	case errors.Is(err, llmconfig.ErrUntrusted):
-		return "It is saved, but " + heldStart(root, start.Profile).Error() + "."
+		return "It is saved, but " + trustHint(root, err).Error() + "."
 	case err != nil:
 		return "It is saved, but a new session could not read its credentials: " + err.Error()
 	case start.Profile != profile || start.Model != chosen.Model:

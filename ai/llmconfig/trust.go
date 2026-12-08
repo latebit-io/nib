@@ -36,7 +36,18 @@ type projectFile struct {
 
 // readProject reads root's llm.json; an absent file leaves cfg nil.
 func readProject(root string) (projectFile, error) {
-	data, err := os.ReadFile(projectConfigPath(root))
+	key, err := filepath.Abs(root)
+	if err != nil {
+		return projectFile{}, err
+	}
+	// The file is read through the folder's real path.
+	switch key, err = filepath.EvalSymlinks(key); {
+	case errors.Is(err, os.ErrNotExist):
+		return projectFile{}, nil
+	case err != nil:
+		return projectFile{}, err
+	}
+	data, err := os.ReadFile(projectConfigPath(key))
 	if errors.Is(err, os.ErrNotExist) {
 		return projectFile{}, nil
 	}
@@ -45,14 +56,7 @@ func readProject(root string) (projectFile, error) {
 	}
 	var cfg Config
 	if err := json.Unmarshal(data, &cfg); err != nil {
-		return projectFile{}, fmt.Errorf("%s: %w", projectConfigPath(root), err)
-	}
-	key, err := filepath.Abs(root)
-	if err != nil {
-		return projectFile{}, err
-	}
-	if key, err = filepath.EvalSymlinks(key); err != nil {
-		return projectFile{}, err
+		return projectFile{}, fmt.Errorf("%s: %w", projectConfigPath(key), err)
 	}
 	sum := sha256.Sum256(data)
 	return projectFile{key: key, sum: hex.EncodeToString(sum[:]), cfg: &cfg}, nil
@@ -114,7 +118,7 @@ func withhold(dst, src *Config) {
 		src.Profiles[name] = sp
 	}
 	// An active profile only the project defines is ignored.
-	if slices.Contains(dst.dropped, src.Active) {
+	if src.Active != "" && slices.Contains(dst.dropped, src.Active) {
 		dst.lostActive, src.Active = true, ""
 	}
 }

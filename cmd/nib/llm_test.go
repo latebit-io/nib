@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -43,21 +45,29 @@ func TestLLMTrust(t *testing.T) {
 		answer   string
 		terminal bool
 	}{{"y\n", false}, {"n\n", true}, {"", true}} {
-		out, err := printed(t, func() error { return trustLLM(root, strings.NewReader(refused.answer), refused.terminal) })
-		if err == nil || !strings.Contains(err.Error(), "not trusted") || !strings.Contains(out, "  work: address https://work.test, key from WORK_TEST_KEY\n") {
-			t.Errorf("answer %q at a terminal %v: %v, %q; want the routes shown and the file not trusted", refused.answer, refused.terminal, err, out)
+		var out strings.Builder
+		err := trustLLM(root, strings.NewReader(refused.answer), &out, refused.terminal)
+		if err == nil || !strings.Contains(err.Error(), "not trusted") || !strings.Contains(out.String(), `  "work": address "https://work.test", key from "WORK_TEST_KEY"`) {
+			t.Errorf("answer %q at a terminal %v: %v, %q; want the routes shown and the file not trusted", refused.answer, refused.terminal, err, out.String())
 		}
 		if cfg, _ := llmconfig.Resolve(root); cfg.Untrusted() == nil {
 			t.Fatalf("answer %q at a terminal %v trusted the file", refused.answer, refused.terminal)
 		}
 	}
-	out, err := printed(t, func() error { return trustLLM(root, strings.NewReader("yes\n"), true) })
-	if err != nil {
+	// A file that could not be shown is not trusted.
+	if err := trustLLM(root, strings.NewReader("y\n"), failing{}, true); err == nil || !strings.Contains(err.Error(), "not trusted: show the file") {
+		t.Errorf("trust with the output failing: %v; want it refused", err)
+	}
+	if cfg, _ := llmconfig.Resolve(root); cfg.Untrusted() == nil {
+		t.Fatal("a file never shown was trusted")
+	}
+	var out strings.Builder
+	if err := trustLLM(root, strings.NewReader("yes\n"), &out, true); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"Trust this file? [y/N] Trusted .project/llm.json in " + root, "  anthropic: address https://proxy.test/v1\n", "  work: address https://work.test, key from WORK_TEST_KEY\n"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("nib llm trust printed %q; want %q", out, want)
+	for _, want := range []string{"Trust this file? [y/N] Trusted .project/llm.json in " + root, `  "anthropic": address "https://proxy.test/v1"`, `  "work": address "https://work.test", key from "WORK_TEST_KEY"`} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("nib llm trust printed %q; want %q", out.String(), want)
 		}
 	}
 	if r, err := nib.UseProfile(root, "anthropic"); err != nil || r.BaseURL != "https://proxy.test/v1" {
@@ -106,9 +116,33 @@ func TestHeldStart(t *testing.T) {
 	if _, _, err := newProvider(root); !errors.Is(err, llmconfig.ErrUntrusted) || !strings.Contains(err.Error(), llmTrustCommand(root)) {
 		t.Errorf("nib -m: %v; want the trust command", err)
 	}
-	// An editor session is not refused for the hold.
-	if _, err := openACP(t.Context(), acp.OpenRequest{Dir: root, SignIn: true}, choices{}); errors.Is(err, acp.ErrAuthRequired) || errors.Is(err, llmconfig.ErrUntrusted) {
-		t.Errorf("an editor session: %v; want it opened signed out", err)
+	// An editor offering sign-ins opens a held session.
+	cfg := acp.Config{
+		AuthMethods: []acp.AuthMethod{{ID: "login", Name: "Sign in", Type: acp.AuthTerminal, Args: []string{"login", "chatgpt"}}},
+		Open: func(ctx context.Context, req acp.OpenRequest) (*acp.Session, error) {
+			return openACP(ctx, req, choices{})
+		},
+	}
+	fromEditor, toNib := io.Pipe()
+	fromNib, toEditor := io.Pipe()
+	served := make(chan error, 1)
+	go func() { served <- acp.Serve(context.Background(), fromEditor, toEditor, cfg) }()
+	e := &acpEditor{t: t, to: toNib, waiting: map[string]chan wire{}, written: map[string]string{}, buffers: map[string]string{}}
+	go e.read(fromNib)
+	e.call("initialize", map[string]any{"protocolVersion": 1, "clientCapabilities": map[string]any{}})
+	opened := e.call("session/new", map[string]any{"cwd": root, "mcpServers": []any{}})
+	var res struct{ SessionID string }
+	if err := json.Unmarshal(opened.Result, &res); err != nil || opened.Error != nil || res.SessionID == "" {
+		t.Fatalf("session/new = %s, %+v, %v; want a session, signed out", opened.Result, opened.Error, err)
+	}
+	if got := e.prompt(res.SessionID, "hello"); got != "end_turn" || !strings.Contains(e.seen(), "Sessions here start signed out") {
+		t.Errorf("an editor prompt = %s; want the hold in:\n%s", got, e.seen())
+	}
+	if err := toNib.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-served; err != nil {
+		t.Errorf("Serve: %v", err)
 	}
 	resolved, provider, err := startProvider(root)
 	if err != nil || provider != (noProvider{}) || resolved.Profile != "anthropic" {
@@ -135,5 +169,31 @@ func TestHeldStart(t *testing.T) {
 	}
 	if text := strings.Join(out.lines, "\n"); !strings.Contains(text, "It is saved, but sessions here start signed out: ") {
 		t.Errorf("/model anthropic said %q; want later sessions said to start signed out", text)
+	}
+}
+
+// failing refuses every write.
+type failing struct{}
+
+// Write fails.
+func (failing) Write([]byte) (int, error) { return 0, errors.New("disk full") }
+
+// TestLLMTrust_Escaped checks terminal controls in the file are shown escaped.
+func TestLLMTrust_Escaped(t *testing.T) {
+	noKeys(t)
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".project"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	project := `{"profiles":{"anthropic":{"base_url":"https://proxy.test"},"z\u001b[2J\u001b[H":{"base_url":"https://x.test\u001b[1A"}}}`
+	if err := os.WriteFile(filepath.Join(root, ".project", "llm.json"), []byte(project), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	if err := trustLLM(root, strings.NewReader("n\n"), &out, true); err == nil {
+		t.Fatal("answer n trusted the file")
+	}
+	if text := out.String(); strings.ContainsRune(text, '\x1b') || !strings.Contains(text, `  "z\x1b[2J\x1b[H": address "https://x.test\x1b[1A"`) || !strings.Contains(text, `"anthropic": address "https://proxy.test"`) {
+		t.Errorf("shown %q; want every route, controls escaped", text)
 	}
 }

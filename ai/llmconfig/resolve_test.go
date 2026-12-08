@@ -1294,3 +1294,12 @@ func TestTrust_Approval(t *testing.T) {
 		t.Errorf("WithoutCredentials: copy has provider %v, original %v; want only the original", bare.HasProvider(), r.HasProvider())
 	}
 }
+
+// TestDiverted_NoActive checks an empty-named profile holds no start.
+func TestDiverted_NoActive(t *testing.T) {
+	globalPath, root := setupResolveTest(t, "", `{"profiles": {"": {"model": "unused"}}}`, nil)
+	cfg, _ := resolveWithPaths(globalPath, root)
+	if err := cfg.Diverted("anthropic"); err != nil {
+		t.Errorf("Diverted(anthropic) = %v; want none, the file chose no active profile", err)
+	}
+}

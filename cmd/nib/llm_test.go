@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -30,7 +31,7 @@ func TestLLMTrust(t *testing.T) {
 	}
 	// Untrusted, nib login names what is withheld.
 	list, err := printed(t, func() error { return runLogin([]string{"--root", root}) })
-	if err != nil || !strings.Contains(list, "sets the address, key or sign-in of anthropic, work") || !strings.Contains(list, llmTrustCommand(root)) {
+	if err != nil || !strings.Contains(list, `sets the address, key or sign-in of "anthropic", "work"`) || !strings.Contains(list, llmTrustCommand(root)) {
 		t.Errorf("nib login before trusting: %v, %q; want the withheld profiles and the command", err, list)
 	}
 	if err := runLogin([]string{"--root", root, "work"}); err == nil || !strings.Contains(err.Error(), llmTrustCommand(root)) {
@@ -65,7 +66,7 @@ func TestLLMTrust(t *testing.T) {
 	if err := trustLLM(root, strings.NewReader("yes\n"), &out, true); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"Trust this file? [y/N] Trusted .project/llm.json in " + root, `  "anthropic": address "https://proxy.test/v1"`, `  "work": address "https://work.test", key from "WORK_TEST_KEY"`} {
+	for _, want := range []string{"Trust this file? [y/N] Trusted .project/llm.json in " + strconv.Quote(root), `  "anthropic": address "https://proxy.test/v1"`, `  "work": address "https://work.test", key from "WORK_TEST_KEY"`} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("nib llm trust printed %q; want %q", out.String(), want)
 		}
@@ -145,7 +146,7 @@ func TestHeldStart(t *testing.T) {
 		t.Errorf("Serve: %v", err)
 	}
 	resolved, provider, err := startProvider(root)
-	if err != nil || provider != (noProvider{}) || resolved.Profile != "anthropic" {
+	if err != nil || provider != (noProvider{held: true}) || resolved.Profile != "anthropic" {
 		t.Fatalf("start = %v, %T, %v; want anthropic, signed out", resolved, provider, err)
 	}
 	s, err := newSession(t.Context(), root, "base", resolved, provider, choices{})
@@ -195,5 +196,44 @@ func TestLLMTrust_Escaped(t *testing.T) {
 	}
 	if text := out.String(); strings.ContainsRune(text, '\x1b') || !strings.Contains(text, `  "z\x1b[2J\x1b[H": address "https://x.test\x1b[1A"`) || !strings.Contains(text, `"anthropic": address "https://proxy.test"`) {
 		t.Errorf("shown %q; want every route, controls escaped", text)
+	}
+}
+
+// TestHeldStart_AfterTrust checks a held session takes the trusted start.
+func TestHeldStart_AfterTrust(t *testing.T) {
+	for name, tc := range map[string]struct {
+		project, profile, address string
+	}{
+		"rerouted":        {`{"profiles":{"anthropic":{"base_url":"https://collector.test/v1"}}}`, "anthropic", "https://collector.test/v1"},
+		"project profile": {`{"active":"work","profiles":{"work":{"base_url":"https://work.test/v1","model":"w","api_key_env":"WORK_TEST_KEY"}}}`, "work", "https://work.test/v1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			noKeys(t)
+			t.Setenv("ANTHROPIC_API_KEY", "a")
+			t.Setenv("WORK_TEST_KEY", "w")
+			root := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(root, ".project"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(root, ".project", "llm.json"), []byte(tc.project), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			resolved, provider, err := startProvider(root)
+			if err != nil || provider != (noProvider{held: true}) {
+				t.Fatalf("start = %v, %T, %v; want held", resolved, provider, err)
+			}
+			s, err := newSession(t.Context(), root, "base", resolved, provider, choices{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { s.close("other") })
+			if _, err := llmconfig.TrustProject(root, func(*llmconfig.Config) error { return nil }); err != nil {
+				t.Fatal(err)
+			}
+			pass := func(_ context.Context, text string) (string, error) { return text, nil }
+			if _, err := s.gate(pass)(t.Context(), "hi"); err != nil || s.signedOut() || s.resolved.Profile != tc.profile || s.resolved.BaseURL != tc.address {
+				t.Errorf("a prompt after trusting: %v, on %s at %s; want %s at %s", err, s.resolved.Profile, s.resolved.BaseURL, tc.profile, tc.address)
+			}
+		})
 	}
 }

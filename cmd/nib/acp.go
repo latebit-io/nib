@@ -145,7 +145,7 @@ func openACP(ctx context.Context, req acp.OpenRequest, chosen choices) (*acp.Ses
 	case errors.Is(err, errNoCredentials) && req.SignIn && resolved.OAuthProvider != "" && !misnamed(resolved):
 		return nil, fmt.Errorf("%w: %w — run %s", acp.ErrAuthRequired, errNoCredentials, otherTerminal(root, resolved.Profile))
 	case (errors.Is(err, errNoCredentials) || errors.Is(err, llmconfig.ErrUntrusted)) && resolved != nil:
-		provider = noProvider{}
+		provider = signedOutBy(err)
 	case err != nil:
 		return nil, err
 	}

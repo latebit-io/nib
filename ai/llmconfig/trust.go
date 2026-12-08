@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/latebit-io/nib/ai/internal/atomicjson"
@@ -128,6 +129,9 @@ func (c *Config) Untrusted() error {
 	names := slices.Sorted(slices.Values(slices.Concat(c.withheld, c.dropped)))
 	if len(names) == 0 {
 		return nil
+	}
+	for i, name := range names {
+		names[i] = strconv.Quote(name)
 	}
 	return fmt.Errorf(".project/llm.json sets the address, key or sign-in of %s: %w", strings.Join(names, ", "), ErrUntrusted)
 }

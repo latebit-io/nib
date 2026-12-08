@@ -420,7 +420,7 @@ func TestTrust_BoundToContent(t *testing.T) {
 		cfg, _ := resolveWithPaths(globalPath, dir)
 		return cfg, cfg.Untrusted()
 	}
-	if cfg, err := untrusted(root); !errors.Is(err, ErrUntrusted) || !strings.Contains(err.Error(), "of anthropic, corp, openrouter:") || !cfg.Dropped("corp") || cfg.Dropped("anthropic") {
+	if cfg, err := untrusted(root); !errors.Is(err, ErrUntrusted) || !strings.Contains(err.Error(), `of "anthropic", "corp", "openrouter":`) || !cfg.Dropped("corp") || cfg.Dropped("anthropic") {
 		t.Errorf("before trusting: %v, corp dropped %v; want anthropic, corp and openrouter withheld, corp dropped", err, cfg.Dropped("corp"))
 	}
 	if cfg, _ := resolveWithPaths(globalPath, root); cfg.Profiles["anthropic"].API != "" || cfg.Profiles["corp"] != (Profile{}) || cfg.Profiles["openrouter"].OAuthProvider != "" {

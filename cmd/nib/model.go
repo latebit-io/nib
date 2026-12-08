@@ -36,18 +36,26 @@ const notSaved = "The choice was not saved: "
 const savedForLater = "Later sessions start with it."
 
 // noProvider is the provider of a session without credentials.
-type noProvider struct{}
+type noProvider struct {
+	// held marks a start an untrusted project file holds.
+	held bool
+}
 
 // Stream implements [llm.Provider]: it always fails.
 func (noProvider) Stream(context.Context, []llm.Message, []llm.ToolDef) (<-chan llm.StreamEvent, error) {
 	return nil, errors.New("no model is set up: type /model to see the profiles")
 }
 
+// signedOutBy is the provider for a start err stopped.
+func signedOutBy(err error) noProvider {
+	return noProvider{held: errors.Is(err, llmconfig.ErrUntrusted)}
+}
+
 // startProvider is newProvider, signed out when it cannot start.
 func startProvider(root string) (*llmconfig.Resolved, llm.Provider, error) {
 	resolved, provider, err := newProvider(root)
 	if (errors.Is(err, errNoCredentials) || errors.Is(err, llmconfig.ErrUntrusted)) && resolved != nil {
-		return resolved, noProvider{}, nil
+		return resolved, signedOutBy(err), nil
 	}
 	return resolved, provider, err
 }
@@ -189,22 +197,16 @@ func (s *session) gate(next func(context.Context, string) (string, error)) func(
 // reconnect picks up credentials added since the session started.
 func (s *session) reconnect() error {
 	read := nib.ResolveProvider
-	// A named session recovers its own profile, never another.
-	if named(s.resolved) {
-		read = func(root string) (*llmconfig.Resolved, error) { return nib.UseProfile(root, s.resolved.Profile) }
+	// Held starts resolve again; named ones keep their profile.
+	if out, _ := s.provider.(noProvider); named(s.resolved) && !out.held {
+		read = func(root string) (*llmconfig.Resolved, error) { return nib.StartProfile(root, s.resolved.Profile) }
 	}
 	r, err := read(s.root)
-	if err == nil {
-		err = heldStart(s.root, r.Profile)
-	}
 	switch {
 	case errors.Is(err, llmconfig.ErrUntrusted):
 		return fmt.Errorf("%w: %w", errNoCredentials, err)
 	case err != nil:
 		return setupErr("%v", err)
-	}
-	if err := s.keepsRunning(r); err != nil {
-		return err
 	}
 	resolved, provider, err := buildProvider(s.root, r)
 	if err != nil {
@@ -216,7 +218,8 @@ func (s *session) reconnect() error {
 
 // keepsRunning refuses r moving the running profile's address or key.
 func (s *session) keepsRunning(r *llmconfig.Resolved) error {
-	if r.Profile != s.resolved.Profile {
+	// Signed out, no route is running to keep.
+	if r.Profile != s.resolved.Profile || s.signedOut() {
 		return nil
 	}
 	if moved := strings.TrimRight(r.BaseURL, "/"); moved != strings.TrimRight(s.resolved.BaseURL, "/") {

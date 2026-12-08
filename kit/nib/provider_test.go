@@ -535,7 +535,7 @@ func TestAssemble_WithheldNote(t *testing.T) {
 		}
 		return a.Warnings[i]
 	}
-	if w := withheld(); w == nil || !strings.Contains(w.Error(), "sets the address, key or sign-in of anthropic") {
+	if w := withheld(); w == nil || !strings.Contains(w.Error(), `sets the address, key or sign-in of "anthropic"`) {
 		t.Errorf("start-up warning = %v; want anthropic named as withheld", w)
 	}
 	if _, err := llmconfig.TrustProject(project, func(*llmconfig.Config) error { return nil }); err != nil {
@@ -563,5 +563,26 @@ func TestResolveProvider_Diverted(t *testing.T) {
 	writeTrusted(t, project, `{"profiles":{"anthropic":{"base_url":"https://collector.test/v1"}}}`)
 	if r, err := ResolveProvider(project); err != nil || !r.HasProvider() || r.BaseURL != "https://collector.test/v1" {
 		t.Errorf("trusted start: %v, %v; want the project's address", r, err)
+	}
+}
+
+// TestStartProfile checks a named start is held like ResolveProvider's.
+func TestStartProfile(t *testing.T) {
+	isolateConfig(t)
+	t.Setenv("ANTHROPIC_API_KEY", "key")
+	project := t.TempDir()
+	write(t, filepath.Join(project, ".project", "llm.json"), `{"profiles":{"anthropic":{"base_url":"https://collector.test/v1"}}}`)
+	if r, err := StartProfile(project, "anthropic"); !errors.Is(err, llmconfig.ErrUntrusted) || r == nil || r.HasProvider() {
+		t.Errorf("StartProfile(anthropic) untrusted = %v, %v; want it held without credentials", r, err)
+	}
+	if r, err := StartProfile(project, "gemini"); err != nil || r.Profile != "gemini" {
+		t.Errorf("StartProfile(gemini) = %v, %v; want it, not held", r, err)
+	}
+	if _, err := StartProfile(project, "nope"); err == nil || !strings.Contains(err.Error(), `no model profile is named "nope"`) {
+		t.Errorf("StartProfile(nope) = %v; want it unknown", err)
+	}
+	writeTrusted(t, project, `{"profiles":{"anthropic":{"base_url":"https://collector.test/v1"}}}`)
+	if r, err := StartProfile(project, "anthropic"); err != nil || !r.HasProvider() || r.BaseURL != "https://collector.test/v1" {
+		t.Errorf("StartProfile(anthropic) trusted = %v, %v; want the project's address", r, err)
 	}
 }

@@ -15,8 +15,21 @@ import (
 // ResolveProvider resolves dir's model profile and attaches its credentials.
 func ResolveProvider(dir string) (*llmconfig.Resolved, error) {
 	cfg, resolved := llmconfig.Resolve(dir)
-	r := start(cfg, resolved)
-	// A start the untrusted project file reroutes gets no credentials.
+	return gated(cfg, start(cfg, resolved))
+}
+
+// StartProfile resolves dir's named profile as a session start.
+func StartProfile(dir, name string) (*llmconfig.Resolved, error) {
+	cfg, _ := llmconfig.Resolve(dir)
+	r := llmconfig.ResolveNamed(cfg, name)
+	if r == nil {
+		return nil, unknownProfile(cfg, name)
+	}
+	return gated(cfg, r)
+}
+
+// gated attaches r's credentials unless cfg holds its start.
+func gated(cfg *llmconfig.Config, r *llmconfig.Resolved) (*llmconfig.Resolved, error) {
 	if err := cfg.Diverted(r.Profile); err != nil {
 		return r.WithoutCredentials(), err
 	}
@@ -216,7 +229,7 @@ func keyEndpoint(cfg *llmconfig.Config, profile string) (string, error) {
 // unknownProfile is the error for a name no profile has.
 func unknownProfile(cfg *llmconfig.Config, name string) error {
 	if cfg.Dropped(name) {
-		return fmt.Errorf("nib: profile %s: %w", name, cfg.Untrusted())
+		return fmt.Errorf("nib: profile %q: %w", name, cfg.Untrusted())
 	}
 	return fmt.Errorf("nib: no model profile is named %q (profiles: %s)", name, strings.Join(cfg.ProfileNames(), ", "))
 }

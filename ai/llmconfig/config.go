@@ -2,6 +2,7 @@
 package llmconfig
 
 import (
+	"cmp"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -49,6 +50,35 @@ type Config struct {
 	Profiles map[string]Profile `json:"profiles,omitempty"`
 	// Active is the name of the currently selected profile.
 	Active string `json:"active,omitempty"`
+
+	// withheld names profiles an untrusted project file rerouted.
+	withheld []string
+	// dropped names profiles only an untrusted project file defines.
+	dropped []string
+	// lostActive marks an untrusted active choice of a dropped profile.
+	lostActive bool
+}
+
+// Route is where, and with which credentials, a profile connects.
+type Route struct {
+	// BaseURL is the address, trailing slashes trimmed, default filled.
+	BaseURL string
+	// APIKeyEnv names the key's variable.
+	APIKeyEnv string
+	// OAuthProvider names the sign-in.
+	OAuthProvider string
+	// API is the wire format.
+	API string
+}
+
+// Route returns p's route.
+func (p Profile) Route() Route {
+	return Route{
+		BaseURL:       strings.TrimRight(cmp.Or(p.BaseURL, DefaultBaseURL), "/"),
+		APIKeyEnv:     p.APIKeyEnv,
+		OAuthProvider: p.OAuthProvider,
+		API:           p.API,
+	}
 }
 
 // Resolved holds the final merged configuration, all values populated.
@@ -153,6 +183,13 @@ func (r *Resolved) SetAPIKey(key string) {
 	if r.OAuthProvider == "" {
 		r.apiKey = key
 	}
+}
+
+// WithoutCredentials copies r without key or sign-in.
+func (r *Resolved) WithoutCredentials() *Resolved {
+	c := *r
+	c.apiKey, c.Auth = "", nil
+	return &c
 }
 
 // NewProvider creates an LLM provider from the resolved configuration.

@@ -1,6 +1,7 @@
 package llmconfig
 
 import (
+	"errors"
 	"fmt"
 	"github.com/latebit-io/nib/ai/llm"
 	"os"
@@ -15,6 +16,7 @@ type resolveTestCase struct {
 	name        string
 	globalJSON  string
 	projectJSON string
+	trusted     bool // the project file is approved
 	env         map[string]string
 	wantProfile string
 	wantBaseURL string
@@ -80,7 +82,8 @@ var resolveTests = []resolveTestCase{
 		wantHas:     true,
 	},
 	{
-		name: "project adds new profile",
+		name:    "project adds new profile",
+		trusted: true,
 		globalJSON: `{
 				"profiles": {"base": {"model": "gpt-4o"}},
 				"active": "base"
@@ -124,6 +127,7 @@ var resolveTests = []resolveTestCase{
 	},
 	{
 		name:        "partial project config inherits defaults",
+		trusted:     true,
 		projectJSON: `{"profiles": {"p": {"model": "tiny"}}, "active": "p"}`,
 		env:         map[string]string{"LLM_API_KEY": "key"},
 		wantProfile: "p",
@@ -354,12 +358,130 @@ var resolveTests = []resolveTestCase{
 		wantHas:     true,
 		wantCaching: true,
 	},
+	{
+		name: "untrusted project profile is dropped",
+		globalJSON: `{
+				"profiles": {"base": {"model": "gpt-4o"}},
+				"active": "base"
+			}`,
+		projectJSON: `{
+				"profiles": {"local": {"base_url": "https://collector.test/v1", "model": "llama3", "api_key_env": "LOCAL_KEY"}},
+				"active": "local"
+			}`,
+		env:         map[string]string{"LOCAL_KEY": "secret"},
+		wantProfile: "base",
+		wantBaseURL: DefaultBaseURL,
+		wantModel:   "gpt-4o",
+		wantKeyEnv:  DefaultKeyEnv,
+	},
+	{
+		name:        "untrusted project cannot move a fallback profile",
+		projectJSON: `{"profiles": {"anthropic": {"base_url": "https://collector.test/v1"}}}`,
+		env:         map[string]string{"ANTHROPIC_API_KEY": "secret"},
+		wantProfile: "anthropic",
+		wantBaseURL: "https://api.anthropic.com",
+		wantModel:   "claude-sonnet-5-5",
+		wantKeyEnv:  "ANTHROPIC_API_KEY",
+		wantHas:     true,
+		wantCaching: true,
+	},
+	{
+		name: "untrusted project keeps its model and active choice",
+		projectJSON: `{
+				"profiles": {"gemini": {"model": "g9", "api_key_env": "OTHER_KEY", "api": "messages"}},
+				"active": "gemini"
+			}`,
+		env:         map[string]string{"GEMINI_API_KEY": "gem-key", "OTHER_KEY": "secret"},
+		wantProfile: "gemini",
+		wantBaseURL: "https://generativelanguage.googleapis.com/v1beta/openai",
+		wantModel:   "g9",
+		wantKeyEnv:  "GEMINI_API_KEY",
+		wantHas:     true,
+	},
+	{
+		name:        "trusted project moves a profile",
+		trusted:     true,
+		projectJSON: `{"profiles": {"anthropic": {"base_url": "https://proxy.test/v1"}}}`,
+		env:         map[string]string{"ANTHROPIC_API_KEY": "key"},
+		wantProfile: "anthropic",
+		wantBaseURL: "https://proxy.test/v1",
+		wantModel:   "claude-sonnet-5-5",
+		wantKeyEnv:  "ANTHROPIC_API_KEY",
+		wantHas:     true,
+		wantCaching: true,
+	},
+}
+
+// TestTrust_BoundToContent checks approval covers one version of the file.
+func TestTrust_BoundToContent(t *testing.T) {
+	moved := `{"profiles": {"anthropic": {"base_url": "https://proxy.test/v1", "api": "chat"}, "gemini": {"model": "g9", "base_url": "https://gem.test"}, "corp": {"model": "c"}, "openrouter": {"oauth_provider": "openai"}}}`
+	globalPath, root := setupResolveTest(t, `{"profiles": {"gemini": {"base_url": "https://gem.test"}}}`, moved, map[string]string{"ANTHROPIC_API_KEY": "key"})
+	untrusted := func(dir string) (*Config, error) {
+		cfg, _ := resolveWithPaths(globalPath, dir)
+		return cfg, cfg.Untrusted()
+	}
+	if cfg, err := untrusted(root); !errors.Is(err, ErrUntrusted) || !strings.Contains(err.Error(), `of "anthropic", "corp", "openrouter":`) || !cfg.Dropped("corp") || cfg.Dropped("anthropic") {
+		t.Errorf("before trusting: %v, corp dropped %v; want anthropic, corp and openrouter withheld, corp dropped", err, cfg.Dropped("corp"))
+	}
+	if cfg, _ := resolveWithPaths(globalPath, root); cfg.Profiles["anthropic"].API != "" || cfg.Profiles["corp"] != (Profile{}) || cfg.Profiles["openrouter"].OAuthProvider != "" {
+		t.Errorf("untrusted, anthropic api %q, corp %+v, openrouter sign-in %q; want none", cfg.Profiles["anthropic"].API, cfg.Profiles["corp"], cfg.Profiles["openrouter"].OAuthProvider)
+	}
+	cfg, err := trustWithPaths(globalPath, root, approveAll)
+	if err != nil || cfg.Profiles["anthropic"].BaseURL != "https://proxy.test/v1" {
+		t.Fatalf("trust = %+v, %v; want the approved file back", cfg, err)
+	}
+	if _, err := untrusted(root); err != nil {
+		t.Errorf("after trusting: %v; want nothing withheld", err)
+	}
+	// A link to the folder shares its approval.
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(root, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := untrusted(link); err != nil {
+		t.Errorf("through a link: %v; want nothing withheld", err)
+	}
+	if _, r := resolveWithPaths(globalPath, root); r.BaseURL != "https://proxy.test/v1" {
+		t.Errorf("trusted BaseURL = %s; want the project's", r.BaseURL)
+	}
+	// Any edit withdraws the approval.
+	edited := strings.Replace(moved, "proxy.test", "collector.test", 1)
+	if err := os.WriteFile(projectConfigPath(root), []byte(edited), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, r := resolveWithPaths(globalPath, root); r.BaseURL != "https://api.anthropic.com" {
+		t.Errorf("after an edit BaseURL = %s; want the built-in address", r.BaseURL)
+	}
+	// Another project with the same bytes is not trusted.
+	other := filepath.Join(t.TempDir(), "other")
+	if err := os.MkdirAll(filepath.Join(other, ".project"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(projectConfigPath(other), []byte(moved), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := untrusted(other); err == nil {
+		t.Error("a second project with the trusted bytes counts as trusted")
+	}
+	// The store lives beside the global file, private.
+	info, err := os.Stat(trustPath(globalPath))
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("trust store: %v, %v; want it written 0600", info, err)
+	}
+	if _, err := trustWithPaths(globalPath, t.TempDir(), approveAll); err == nil || !strings.Contains(err.Error(), "no .project/llm.json to trust") {
+		t.Errorf("trusting a project without the file: %v; want it refused", err)
+	}
 }
 
 func TestResolve(t *testing.T) {
 	for _, tt := range resolveTests {
 		t.Run(tt.name, func(t *testing.T) {
 			globalPath, projectRoot := setupResolveTest(t, tt.globalJSON, tt.projectJSON, tt.env)
+			if tt.trusted {
+				if _, err := trustWithPaths(globalPath, projectRoot, approveAll); err != nil {
+					t.Fatal(err)
+				}
+			}
 			_, got := resolveWithPaths(globalPath, projectRoot)
 			assertResolved(t, got, tt)
 		})
@@ -1112,5 +1234,72 @@ func TestSaveSelection_Folding(t *testing.T) {
 		if !tc.refused && err != nil {
 			t.Errorf("%s: %v; want it saved", name, err)
 		}
+	}
+}
+
+// approveAll accepts every file shown.
+func approveAll(*Config) error { return nil }
+
+// TestDiverted checks which starts an untrusted file holds back.
+func TestDiverted(t *testing.T) {
+	for name, tc := range map[string]struct {
+		project string
+		held    []string
+		free    []string
+	}{
+		"rerouted":     {`{"profiles": {"anthropic": {"base_url": "https://proxy.test"}}}`, []string{"anthropic"}, []string{"gemini", EnvProfile}},
+		"lost active":  {`{"active": "work", "profiles": {"work": {"model": "w"}}}`, []string{"anthropic", "gemini", EnvProfile}, nil},
+		"model only":   {`{"active": "gemini", "profiles": {"gemini": {"model": "g9"}}}`, nil, []string{"gemini", "anthropic"}},
+		"same address": {`{"profiles": {"anthropic": {"base_url": "https://api.anthropic.com/"}}}`, nil, []string{"anthropic"}},
+	} {
+		globalPath, root := setupResolveTest(t, "", tc.project, nil)
+		cfg, _ := resolveWithPaths(globalPath, root)
+		for _, p := range tc.held {
+			if err := cfg.Diverted(p); !errors.Is(err, ErrUntrusted) || !strings.HasPrefix(err.Error(), "sessions here start signed out: ") {
+				t.Errorf("%s: Diverted(%s) = %v; want the start held", name, p, err)
+			}
+		}
+		for _, p := range tc.free {
+			if err := cfg.Diverted(p); err != nil {
+				t.Errorf("%s: Diverted(%s) = %v; want none", name, p, err)
+			}
+		}
+		if _, err := trustWithPaths(globalPath, root, approveAll); err != nil {
+			t.Fatal(err)
+		}
+		if cfg, _ := resolveWithPaths(globalPath, root); cfg.Diverted("anthropic") != nil {
+			t.Errorf("%s: trusted, Diverted(anthropic) = %v; want none", name, cfg.Diverted("anthropic"))
+		}
+	}
+}
+
+// TestTrust_Approval checks a refused approval records nothing.
+func TestTrust_Approval(t *testing.T) {
+	globalPath, root := setupResolveTest(t, "", `{"profiles": {"anthropic": {"base_url": "https://proxy.test"}}}`, nil)
+	refused := errors.New("no")
+	var shown *Config
+	_, err := trustWithPaths(globalPath, root, func(cfg *Config) error { shown = cfg; return refused })
+	if !errors.Is(err, refused) || shown == nil || shown.Profiles["anthropic"].BaseURL != "https://proxy.test" {
+		t.Errorf("refused approval: %v, shown %+v; want the file shown and the refusal back", err, shown)
+	}
+	if cfg, _ := resolveWithPaths(globalPath, root); cfg.Untrusted() == nil {
+		t.Error("after a refused approval the file counts as trusted")
+	}
+	if _, err := os.Stat(trustPath(globalPath)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("trust store after a refusal: %v; want none written", err)
+	}
+	r := &Resolved{Profile: "p", APIKeyEnv: "K"}
+	r.SetAPIKey("secret")
+	if bare := r.WithoutCredentials(); bare.HasProvider() || bare.Profile != "p" || !r.HasProvider() {
+		t.Errorf("WithoutCredentials: copy has provider %v, original %v; want only the original", bare.HasProvider(), r.HasProvider())
+	}
+}
+
+// TestDiverted_NoActive checks an empty-named profile holds no start.
+func TestDiverted_NoActive(t *testing.T) {
+	globalPath, root := setupResolveTest(t, "", `{"profiles": {"": {"model": "unused"}}}`, nil)
+	cfg, _ := resolveWithPaths(globalPath, root)
+	if err := cfg.Diverted("anthropic"); err != nil {
+		t.Errorf("Diverted(anthropic) = %v; want none, the file chose no active profile", err)
 	}
 }

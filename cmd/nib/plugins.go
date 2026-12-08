@@ -127,6 +127,9 @@ func warningLine(w error, root string) string {
 	if errors.Is(w, mcp.ErrUntrusted) {
 		return fmt.Sprintf("note: %v; run %s to allow them", w, trustCommand(root))
 	}
+	if errors.Is(w, llmconfig.ErrUntrusted) {
+		return fmt.Sprintf("note: %v", trustHint(root, w))
+	}
 	if login, ok := errors.AsType[*mcp.LoginRequiredError](w); ok {
 		return fmt.Sprintf("note: %v; run nib mcp login %s%s", w, rootArg(root), shellQuote(login.Server))
 	}
@@ -162,6 +165,9 @@ func printPlugins(ctx context.Context, root string, chosen choices) error {
 		slog.Debug("plugins: oauth store unavailable", "err", err)
 	}
 	provider := kit.Plugin{Kind: kit.KindProvider, Name: "(none)", Description: "no LLM credentials — " + credentialHint(resolved, root)}
+	if held := heldStart(root, resolved.Profile); held != nil {
+		provider.Description = held.Error()
+	}
 	if resolved.HasProvider() {
 		provider = kit.Plugin{Kind: kit.KindProvider, Name: resolved.Profile, Description: resolved.DisplayModel()}
 	}

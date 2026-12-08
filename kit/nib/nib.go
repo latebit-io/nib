@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 
 	"github.com/latebit-io/nib/ai/llm"
+	"github.com/latebit-io/nib/ai/llmconfig"
 	"github.com/latebit-io/nib/kit"
 	"github.com/latebit-io/nib/kit/a2a"
 	"github.com/latebit-io/nib/kit/budget"
@@ -164,6 +165,8 @@ func Assemble(ctx context.Context, opts Options) (*Assembly, error) {
 	a.trimmer = a.newTrimmer()
 	a.machinery = machinery(a.meter, gate, a.trimmer)
 
+	llm, _ := llmconfig.Resolve(dir)
+	a.warn(llm.Untrusted())
 	a.Hooks = pluginhooks.New(root, opts.SessionID, nil)
 	tracker.Add(notifier(a.Hooks.Notification))
 	a.loadPlugins()

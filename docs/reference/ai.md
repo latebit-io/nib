@@ -108,9 +108,17 @@ Configuration comes from global and project-level config files, with environment
 - `Resolved.HasProvider`: It needs credentials (an API key, else OAuth) and a configuration [Resolved.Validate] accepts.
 - `Resolved.Validate`: Missing credentials are not reported. It reports an api or effort nib does not know, or a ChatGPT sign-in pointed away from its backend.
 - `Resolved.SetAPIKey`: No-op for OAuth profiles.
+- `Resolved.WithoutCredentials`: The copy has no API key and no Auth; r is unchanged.
 - `Resolved.NewProvider`: Profiles with both OAuthProvider and APIKeyEnv prefer the API key when available, falling back to OAuth. OAuth-only profiles require Auth. Returns nil if insufficient configuration exists.
 - `Config.ProfileNames`: Returns nil if no profiles are defined.
-- `Resolve`: Each layer goes over the one before: defaults, ~/.nib/llm.json ([brand.ConfigDir]), the project's .project/llm.json (skipped when projectRoot is ""), then LLM_* variables.
+- `Resolve`: Each layer goes over the one before: defaults, ~/.nib/llm.json ([brand.ConfigDir]), the project's .project/llm.json (skipped when projectRoot is ""), then LLM_* variables. An untrusted project file loses its `base_url`, `api_key_env`, `oauth_provider` and `api` where they differ from the layers below, its own profiles, and an `active` naming one of them; see [TrustProject].
+- `ErrUntrusted`: Wrapped by [Config.Untrusted]'s error.
+- `Config.Untrusted`: Nil unless [Resolve] left out an untrusted project file's settings; the error names those profiles, sorted, and wraps [ErrUntrusted].
+- `Config.Dropped`: Reports a profile only the untrusted project file defines, which [Resolve] left out.
+- `Config.Diverted`: Nil unless the untrusted project file reroutes profile, or named as active a profile only it defines (then every start is held). The error wraps [Config.Untrusted]'s.
+- `Route`: Two profiles with equal routes send the same credentials to the same place.
+- `Profile.Route`: The address has trailing slashes trimmed, and [DefaultBaseURL] stands in for an empty one.
+- `TrustProject`: Reads .project/llm.json once, through projectRoot's real path (links resolved), and passes it to approve; only when approve returns nil does it record the SHA-256 of those same bytes in llm-trust.json beside [GlobalConfigPath], keyed by projectRoot's absolute path with links resolved, and returns the file as approved. Any later byte change, or the same bytes in another folder, is untrusted. Writes take turns through llm-trust.json.lock where the system has flock. Refused when the file is absent or not valid JSON.
 - `ResolveProfile`: Returns nil if the profile doesn't exist. Use [Resolved.HasProvider] to check whether the returned config has an API key.
 - `ResolveNamed`: Returns nil if the profile doesn't exist. Unlike `ResolveProfile`, `LLM_API_KEY` is the key only for a profile that names no key variable, or when `LLM_BASE_URL` is set; a profile naming its own variable reads that variable. `LLM_BASE_URL` and `LLM_MODEL` apply, except to a sign-in profile; `LLM_EFFORT` always applies. No fallback to another profile.
 - `EnvProfile`: The `Profile` of a configuration [Resolve] built with no profile chosen. A profile a file names `env` shares the label.

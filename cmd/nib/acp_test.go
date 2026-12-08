@@ -264,9 +264,7 @@ func TestACP_Setup(t *testing.T) {
 		t.Fatal(err)
 	}
 	profile := `{"active":"work","profiles":{"work":{"oauth_provider":"openai","model":"m"}}}`
-	if err := os.WriteFile(filepath.Join(project, ".project", "llm.json"), []byte(profile), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeTrusted(t, project, profile)
 	if _, err := openACP(t.Context(), acp.OpenRequest{Dir: project, SignIn: true}, choices{}); !errors.Is(err, acp.ErrAuthRequired) || !strings.Contains(err.Error(), "run nib login --root "+project+" work") {
 		t.Errorf("a project profile without a sign-in: %v; want the sign-in for that project named", err)
 	}

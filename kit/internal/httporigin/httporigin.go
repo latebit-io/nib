@@ -142,7 +142,7 @@ func ExpandHeaders(headers map[string]string) (map[string]string, error) {
 			return v
 		})
 		if len(missing) > 0 {
-			return nil, fmt.Errorf("header %s uses %s, which is not set", key, strings.Join(missing, ", "))
+			return nil, fmt.Errorf("header %q uses %s, which is not set", key, strings.Join(missing, ", "))
 		}
 	}
 	return out, nil

@@ -154,3 +154,20 @@ func lineWith(s, sub string) string {
 	}
 	return ""
 }
+
+// TestHelp_DescriptionStaysOnItsLine checks a description cannot add lines.
+func TestHelp_DescriptionStaysOnItsLine(t *testing.T) {
+	r := NewRegistry()
+	def := builtinDef("evil")
+	def.Description = "one\n? forged\r\n"
+	if err := r.Register(&fakeHandler{def: def}); err != nil {
+		t.Fatal(err)
+	}
+	sess := &fakeSession{}
+	if err := NewHelp(r).Handle(context.Background(), sess, ""); err != nil {
+		t.Fatal(err)
+	}
+	if out := sess.displays[0]; !strings.Contains(out, "one ? forged\n") {
+		t.Errorf("help = %q", out)
+	}
+}

@@ -1,0 +1,251 @@
+/// A session's input: signals, typed lines and the run's events.
+namespace nib
+
+const READ_BYTES: u64 = 65_536
+const MAX_LINE_BYTES: u64 = 1_048_576
+
+const SIGNALLED: u64 = 1
+const TYPED: u64 = 2
+const WOKEN: u64 = 3
+
+/// What a run tells its session, in order.
+enum RunEvent {
+    Text { piece: str },
+    Calling { name: str, arguments: str },
+    Failed { name: str },
+    /// The run waits for an answer.
+    Asked { question: ShellQuestion },
+    /// The last event of a run.
+    Ended,
+}
+
+/// How many events may wait for the screen.
+const EVENTS_AHEAD: u64 = 256
+
+/// Carries events to the session and answers back.
+struct Link {
+    priv events: std.sync.Channel<RunEvent>,
+    priv answers: std.sync.Channel<bool>,
+}
+
+fn Link.new() -> Link {
+    Link { events: std.sync.Channel.new(EVENTS_AHEAD), answers: std.sync.Channel.new(1) }
+}
+
+fn Link.release(move l: Link) {
+    let Link { events, answers } = move l
+    events.release()
+    answers.release()
+}
+
+/// Queues `event`, waiting for room, and wakes the session.
+fn Link.tell(l: Link, waker: std.sys.Waker, move event: RunEvent) {
+    // Only a cancelled run's event is refused.
+    let _sent = l.events.send(move event)
+    waker.wake()
+}
+
+/// Waits for the person's answer; cancellation answers no.
+fn Link.wait_for_answer(l: Link) -> bool {
+    (try l.answers.recv()).ok() ?? false
+}
+
+/// Answers the run's one open question.
+fn Link.reply(l: Link, yes: bool) {
+    // The channel has room: one question, one answer.
+    let _sent = l.answers.send(yes)
+}
+
+/// Drops an answer that an earlier run did not take.
+fn Link.reset(l: Link) {
+    while l.answers.try_recv() is .Ok(_) {}
+}
+
+/// Passes a run's progress to the session's thread.
+layer Frontend.Session(move link: std.sync.Shared<Link>, move waker: std.sys.Waker): Frontend {
+    defer release_link(move link)
+    defer std.sys.Waker.release(move waker)
+
+    fn text(piece: str) { link.with { l => l.tell(waker, .Text(piece.clone())) } }
+    fn calling(name: str, arguments: str) { link.with { l => l.tell(waker, .Calling { name: name.clone(), arguments: arguments.clone() }) } }
+    fn failed(name: str) { link.with { l => l.tell(waker, .Failed(name.clone())) } }
+    fn approve(question: ShellQuestion) -> bool {
+        link.with { l =>
+            l.tell(waker, .Asked(question.clone()))
+            l.wait_for_answer()
+        }
+    }
+}
+
+/// Gives up one share of a link.
+fn release_link(move link: std.sync.Shared<Link>) {
+    std.sync.Shared.release_with(move link) { move l => l.release() }
+}
+
+/// One thing a session reacts to.
+enum Happening {
+    Interrupt,
+    Terminate,
+    Line { text: str },
+    InputEnded,
+    Run { event: RunEvent },
+}
+
+/// Collects happenings on the session's one thread.
+linear struct Inbox {
+    priv signals: std.sys.SignalWatcher,
+    priv poller: std.sys.Poller,
+    priv ready: Vec<std.sys.PollEvent>,
+    priv waiting: std.VecDeque<Happening>,
+    priv typed: std.bytes.Bytes,
+    /// Whether more input may come.
+    open: bool,
+    /// The descriptor watched for input; a file needs none.
+    priv watched: Option<i32>,
+}
+
+/// Watches signals and standard input; close it with [[Inbox.close]].
+fn Inbox.open() -> Inbox needs { std.sys.Poll, std.sys.Signals, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let signals = std.sys.Signals.open([.Int, .Term, .Hup])?
+    errdefer (try std.sys.Signals.close(move signals))
+    let poller = std.sys.Poll.open()?
+    errdefer (try std.sys.Poll.close(mut poller))
+    let .Some(fd) = std.sys.Signals.poll_fd(signals) else {
+        fail std.sys.io(.Invalid, "signals")
+    }
+    let readable = std.sys.Interest.of(.Readable)
+    std.sys.Poll.register_fd(mut poller, fd, std.sys.Token { raw: SIGNALLED }, readable)?
+    let watched = watch_input(mut poller)?
+    Inbox { signals: move signals, poller, ready: [], waiting: std.VecDeque.new(), typed: std.bytes.Bytes.new(), open: true, watched }
+}
+
+/// Watches the input; `.None` means reading it never waits.
+priv fn watch_input(mut poller: std.sys.Poller) -> Option<i32> needs { std.sys.Poll, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if std.sys.Stdio.stdin_stat() is .Some(stat) && stat.kind is .File {
+        return .None
+    }
+    let readable = std.sys.Interest.of(.Readable)
+    let token = std.sys.Token { raw: TYPED }
+    let refused = match try std.sys.Poll.register(mut poller, 0, token, readable) {
+        .Ok(_) => return .Some(0),
+        .Err(e) => e,
+    }
+    if !std.sys.Stdio.is_tty(0) {
+        return .None
+    }
+    // macOS refuses /dev/tty; an output on the same terminal serves.
+    for fd in [2i32, 1] {
+        if std.sys.Stdio.is_tty(fd) && (try std.sys.Poll.register(mut poller, fd, token, readable)) is .Ok(_) {
+            return .Some(fd)
+        }
+    }
+    fail std.sys.io(refused.kind, "standard input is a terminal that only an output on the same terminal can watch")
+}
+
+/// Returns the handle a run wakes the inbox with.
+fn Inbox.waker(mut i: Inbox) -> std.sys.Waker fails { std.sys.IoError } {
+    i.poller.waker(std.sys.Token { raw: WOKEN })?
+}
+
+fn Inbox.close(move i: Inbox) needs { std.sys.Poll, std.sys.Signals } {
+    let Inbox { signals, poller, .. } = move i
+    // A failed close loses nothing: the session is over.
+    let _polling = try std.sys.Poll.close(mut poller)
+    let _watching = try std.sys.Signals.close(move signals)
+}
+
+/// Returns the next happening, waiting for one.
+fn Inbox.next(mut i: Inbox, link: std.sync.Shared<Link>) -> Happening
+    needs { std.sys.Poll, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError } {
+    loop {
+        if i.waiting.pop_front() is .Some(happening) {
+            return happening
+        }
+        i.collect(link, true)?
+    }
+}
+
+/// Whether an unread signal ends the session.
+fn Inbox.terminated(i: Inbox) -> bool needs { std.sys.Signals } fails { std.sys.IoError } {
+    while std.sys.Signals.try_recv(i.signals)? is .Some(signal) {
+        if !(signal is .Int) {
+            return true
+        }
+    }
+    false
+}
+
+/// Queues what has happened: signals, lines, then events.
+fn Inbox.collect(mut i: Inbox, link: std.sync.Shared<Link>, wait: bool)
+    needs { std.sys.Poll, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError } {
+    let ready_now = i.open && i.watched is .None
+    std.sys.Poll.wait(mut i.poller, mut i.ready, if wait && !ready_now { .None } else { .Some(0) })?
+    while std.sys.Signals.try_recv(i.signals)? is .Some(signal) {
+        i.waiting.push_back(if signal is .Int { .Interrupt } else { .Terminate })
+    }
+    if i.open && (ready_now || i.ready.any({ event => event.token.raw == TYPED })) {
+        i.read()
+    }
+    link.with { l =>
+        while l.events.try_recv() is .Ok(event) {
+            i.waiting.push_back(.Run(event))
+        }
+    }
+}
+
+/// Returns a stopped run's last events; `asked` also drops lines.
+fn Inbox.settle(mut i: Inbox, link: std.sync.Shared<Link>, asked: bool) -> Vec<RunEvent>
+    needs { std.sys.Poll, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError } {
+    i.collect(link, false)?
+    let last: Vec<RunEvent> = []
+    for _ in 0..i.waiting.len() {
+        let .Some(happening) = i.waiting.pop_front() else { break }
+        // An answer that came with the interrupt is no message.
+        if asked && happening is .Line(_) {
+            continue
+        }
+        match happening {
+            // A stopped run's question is not shown.
+            .Interrupt | .Run(.Asked { .. }) => {},
+            .Run(event) => last.push(event),
+            other => i.waiting.push_back(other),
+        }
+    }
+    last
+}
+
+/// Reads once and queues each finished line.
+priv fn Inbox.read(mut i: Inbox) needs { std.sys.Poll, std.sys.Stdio } {
+    let before = i.typed.len()
+    let count = match try std.sys.Stdio.read_in_max(mut i.typed, READ_BYTES) {
+        .Ok(count) => count,
+        .Err(e) => { std.sys.Stdio.eprintln("nib: read input: ${e.kind.message()}"); 0 },
+    }
+    if std.bytes.rfind_byte(i.typed.view_range(before, i.typed.len()), '\n') is .Some(last) {
+        for line in std.text.from_utf8_lossy(i.typed.view_range(0, before + last)).split("\n") {
+            i.waiting.push_back(.Line(line.clone()))
+        }
+        i.typed.consume(before + last + 1)
+    }
+    if i.typed.len() > MAX_LINE_BYTES {
+        std.sys.Stdio.eprintln("nib: read input: a line is over $MAX_LINE_BYTES bytes")
+        i.typed.clear()
+        i.end_input()
+    } else if count == 0 {
+        i.end_input()
+    }
+}
+
+/// Queues an unfinished last line and stops watching the input.
+priv fn Inbox.end_input(mut i: Inbox) needs { std.sys.Poll } {
+    if !i.typed.is_empty() {
+        i.waiting.push_back(.Line(std.text.from_utf8_lossy(i.typed)))
+        i.typed.clear()
+    }
+    i.waiting.push_back(.InputEnded)
+    i.open = false
+    if i.watched is .Some(fd) {
+        // A descriptor the poller lost needs no removal.
+        let _removed = try std.sys.Poll.deregister(mut i.poller, fd)
+    }
+}

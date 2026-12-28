@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/latebit-io/nib/ai/llm"
 	"github.com/latebit-io/nib/kit"
@@ -32,12 +33,13 @@ const (
 	Waiting
 )
 
-// Conversation is one agent and its transcript; not concurrency-safe.
+// Conversation is one agent's transcript; only Flush is concurrency-safe.
 type Conversation struct {
-	agent   *kit.Agent
+	agent   atomic.Pointer[kit.Agent]
 	system  string // the agent's system prompt, resent with each run
 	sub     *kit.Subscription
-	history []llm.Message // the conversation so far, without the system message
+	events  <-chan event.Event // sub's inbox; nil once it is closed
+	history []llm.Message      // the conversation so far, without the system message
 	phase   Phase
 	// continued counts stop-hook messages since the person spoke.
 	continued int
@@ -59,18 +61,28 @@ func (c *Conversation) attach(agent *kit.Agent) error {
 	if err != nil {
 		return fmt.Errorf("subscribe: %w", err)
 	}
-	c.agent, c.sub = agent, sub
+	c.agent.Store(agent)
+	c.sub, c.events = sub, sub.Events()
 	return nil
 }
 
 // Events is the agent's event channel, replaced by Swap.
-func (c *Conversation) Events() <-chan event.Event { return c.sub.Events() }
+func (c *Conversation) Events() <-chan event.Event { return c.events }
+
+// Flush waits until [Conversation.Events] holds every event sent before.
+func (c *Conversation) Flush(ctx context.Context) error {
+	// A closed agent sends nothing more.
+	if err := c.agent.Load().Flush(ctx); !errors.Is(err, kit.ErrClosed) {
+		return err
+	}
+	return nil
+}
 
 // Phase returns where the conversation is.
 func (c *Conversation) Phase() Phase { return c.phase }
 
 // Agent returns the agent the conversation is with now.
-func (c *Conversation) Agent() *kit.Agent { return c.agent }
+func (c *Conversation) Agent() *kit.Agent { return c.agent.Load() }
 
 // Send starts a run or answers a parked one.
 func (c *Conversation) Send(ctx context.Context, text string, images ...llm.Image) error {
@@ -85,7 +97,7 @@ func (c *Conversation) Send(ctx context.Context, text string, images ...llm.Imag
 
 // Reply offers text to a run and reports acceptance.
 func (c *Conversation) Reply(ctx context.Context, text string, images ...llm.Image) bool {
-	if !c.agent.ReplyMessage(ctx, llm.Message{Content: text, Images: images}) {
+	if !c.agent.Load().ReplyMessage(ctx, llm.Message{Content: text, Images: images}) {
 		return false
 	}
 	c.phase = Running
@@ -100,16 +112,18 @@ func (c *Conversation) start(ctx context.Context, text string, images []llm.Imag
 	}
 	msgs = append(msgs, c.history...)
 	msgs = append(msgs, llm.Message{Role: "user", Content: text, Images: images})
-	if err := c.agent.PromptWithMessages(ctx, msgs); err != nil {
+	if err := c.agent.Load().PromptWithMessages(ctx, msgs); err != nil {
 		return err
 	}
 	c.phase = Running
 	return nil
 }
 
-// Observe updates phase and transcript from one run event.
+// Observe updates phase and transcript; nil means Events is closed.
 func (c *Conversation) Observe(ev event.Event) {
 	switch done := ev.(type) {
+	case nil:
+		c.events = nil
 	case event.AgentWaiting:
 		c.phase = Waiting
 	case event.AgentDone:
@@ -118,11 +132,15 @@ func (c *Conversation) Observe(ev event.Event) {
 }
 
 // CatchUp observes the events nobody has read yet.
-func (c *Conversation) CatchUp() {
+func (c *Conversation) CatchUp() { c.Drain(func(event.Event) {}) }
+
+// Drain observes each delivered event, then hands it to handle.
+func (c *Conversation) Drain(handle func(event.Event)) {
 	for {
 		select {
-		case ev := <-c.sub.Events():
+		case ev := <-c.events:
 			c.Observe(ev)
+			handle(ev)
 		default:
 			return
 		}
@@ -187,7 +205,7 @@ func (c *Conversation) dropImages() {
 func (c *Conversation) finish() {
 	c.settle()
 	c.phase = Idle
-	if msgs := c.agent.State().Messages; len(msgs) > 0 {
+	if msgs := c.agent.Load().State().Messages; len(msgs) > 0 {
 		if msgs[0].Role == "system" {
 			msgs = msgs[1:]
 		}
@@ -199,7 +217,7 @@ func (c *Conversation) finish() {
 func (c *Conversation) settle() {
 	idle := make(chan struct{})
 	go func() {
-		c.agent.WaitForIdle()
+		c.agent.Load().WaitForIdle()
 		close(idle)
 	}()
 	for {
@@ -212,14 +230,14 @@ func (c *Conversation) settle() {
 }
 
 // Cancel asks an active or parked run to stop.
-func (c *Conversation) Cancel() { c.agent.Cancel() }
+func (c *Conversation) Cancel() { c.agent.Load().Cancel() }
 
 // Stop cancels the run, waits, and returns its end.
 func (c *Conversation) Stop() (event.AgentDone, bool) {
 	if c.phase == Idle {
 		return event.AgentDone{}, false
 	}
-	c.agent.Cancel()
+	c.agent.Load().Cancel()
 	for {
 		if done, ok := (<-c.sub.Events()).(event.AgentDone); ok {
 			c.ended(done)
@@ -249,7 +267,7 @@ func (c *Conversation) Clear() {
 
 // LastAnswer is the agent's latest message to the person.
 func (c *Conversation) LastAnswer() string {
-	msgs := c.agent.State().Messages
+	msgs := c.agent.Load().State().Messages
 	for i := len(msgs) - 1; i >= 0; i-- {
 		if msgs[i].Role == "assistant" && msgs[i].Content != "" {
 			return msgs[i].Content

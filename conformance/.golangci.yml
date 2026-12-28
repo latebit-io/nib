@@ -11,6 +11,6 @@ linters:
         conformance-outside:
           deny:
             - pkg: "github.com/latebit-io/nib/cmd"
-              desc: "conformance checks the released library, not the binary"
+              desc: "conformance runs the binary, it does not import it"
             - pkg: "github.com/stretchr/testify"
               desc: "stdlib testing only — no testify"

@@ -110,7 +110,7 @@ func assemble(ctx context.Context, root, prompt string, chosen choices) (*nib.As
 		return nil, err
 	}
 	// A hook's note for the person goes to stderr.
-	a.Hooks.SetMessenger(func(plugin, text string) { fmt.Fprintf(os.Stderr, "%s: %s\n", plugin, text) })
+	a.Hooks.SetMessenger(func(plugin, text string) { fmt.Fprintln(os.Stderr, printable(plugin+": "+text)) })
 	printWarnings(a.Warnings, root)
 	return a, nil
 }
@@ -118,7 +118,7 @@ func assemble(ctx context.Context, root, prompt string, chosen choices) (*nib.As
 // printWarnings prints the warnings an assembly survived.
 func printWarnings(warnings []error, root string) {
 	for _, w := range warnings {
-		fmt.Fprintln(os.Stderr, warningLine(w, root))
+		fmt.Fprintln(os.Stderr, printable(warningLine(w, root)))
 	}
 }
 

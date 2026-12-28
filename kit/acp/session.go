@@ -118,6 +118,10 @@ type Session struct {
 	announced map[string]*sync.Once // the tool calls the editor was told of, still open
 	planned   map[string]bool       // calls held back as plans, still open
 	planShown bool                  // the editor shows a plan with steps
+
+	// results is held while a call's result is sent.
+	results sync.Mutex
+	asked   map[string]bool // the calls with an open question, by ID
 }
 
 // NewSession returns a session on opts.Agent, subscribed to its events.
@@ -129,7 +133,7 @@ func NewSession(opts SessionOptions) (*Session, error) {
 		client: opts.Client, onPrompt: opts.OnPrompt, onStop: opts.OnStop, describe: opts.Describe,
 		onMode: opts.OnMode, onOption: opts.OnOption, onClose: opts.OnClose, size: opts.ContextSize, offered: opts.Modes,
 		notes: opts.Notes, mode: opts.Mode, options: opts.Options,
-		announced: map[string]*sync.Once{}, planned: map[string]bool{},
+		announced: map[string]*sync.Once{}, planned: map[string]bool{}, asked: map[string]bool{},
 	}
 	s.free = sync.NewCond(&s.state)
 	if len(s.offered) > 0 && !s.hasMode(s.mode) {
@@ -354,6 +358,11 @@ func (s *Session) announce(tc toolCall) {
 
 // settle reports once how an announced call ended.
 func (s *Session) settle(id, status, output string) {
+	s.results.Lock()
+	defer s.results.Unlock()
+	if s.asked[id] {
+		return // the result of an earlier call with this ID
+	}
 	s.state.Lock()
 	_, known := s.announced[id]
 	delete(s.announced, id)
@@ -363,7 +372,7 @@ func (s *Session) settle(id, status, output string) {
 	}
 	tc := toolCall{ToolCallID: id, Status: status}
 	if output != "" {
-		tc.Content = []toolContent{{Type: "content", Content: textBlock(output)}}
+		tc.Content = []toolContent{textContent(output)}
 	}
 	s.client.update(toolUpdate{SessionUpdate: updateToolDone, toolCall: tc})
 }
@@ -386,18 +395,34 @@ const (
 	optionReject = "reject"
 )
 
+// openQuestion holds back results for the returned, possibly new, ID.
+func (s *Session) openQuestion(id string) string {
+	s.results.Lock()
+	defer s.results.Unlock()
+	if id == "" || s.asked[id] {
+		id = "ask_" + rand.Text()
+	}
+	s.asked[id] = true
+	return id
+}
+
+// closeQuestion lets results for id through again.
+func (s *Session) closeQuestion(id string) {
+	s.results.Lock()
+	defer s.results.Unlock()
+	delete(s.asked, id)
+}
+
 // Ask puts a tool call to the person.
 func (s *Session) Ask(ctx context.Context, req permission.Request) (permission.Decision, error) {
-	// A call without an id gets a random one.
-	tc := s.describe.call(cmp.Or(req.CallID, "ask_"+rand.Text()), req.Tool, req.Args)
+	tc := s.describe.call(req.CallID, req.Tool, req.Args)
+	tc.ToolCallID = s.openQuestion(req.CallID)
 	s.announce(tc)
 	// The preview is added only without a diff.
-	if req.Preview != "" && len(tc.Content) == 0 {
-		tc.Content = append(tc.Content, toolContent{Type: "content", Content: textBlock("```diff\n" + req.Preview + "\n```")})
+	if len(tc.Content) > 0 {
+		req.Preview = ""
 	}
-	if req.Reason != "" {
-		tc.Content = append(tc.Content, toolContent{Type: "content", Content: textBlock(req.Reason)})
-	}
+	tc.Content = append(tc.Content, about(req)...)
 	raw, err := s.client.conn.Call(ctx, "session/request_permission", permissionParams{
 		SessionID: s.client.sessionID, ToolCall: tc,
 		Options: []permissionOption{
@@ -406,6 +431,7 @@ func (s *Session) Ask(ctx context.Context, req permission.Request) (permission.D
 			{OptionID: optionReject, Name: "Reject", Kind: "reject_once"},
 		},
 	})
+	s.closeQuestion(tc.ToolCallID)
 	var res permissionResult
 	if err == nil {
 		err = json.Unmarshal(raw, &res)
@@ -429,7 +455,7 @@ func (s *Session) Ask(ctx context.Context, req permission.Request) (permission.D
 // Display shows text in the editor, bypassing the model.
 func (s *Session) Display(text string) {
 	if strings.Contains(text, "\n") {
-		text = "```\n" + text + "\n```"
+		text = fenced("", text)
 	}
 	s.client.update(chunkUpdate{SessionUpdate: updateMessage, Content: textBlock(text + "\n\n")})
 }

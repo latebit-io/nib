@@ -82,6 +82,7 @@ The events describe what the loop is doing: starting a run, finishing a turn, st
 - `ThinkingUpdate`: The reasoning is only what the provider shows and is not part of the message.
 - `MessageEnd`: The final content and tool calls are now available.
 - `ToolStart`: Emitted before the tool's Execute method is invoked.
+- `ToolStart.CallID`: The model's own ID. One already taken in the turn gets `_2`, `_3` and so on added, in events, hooks, tools and the transcript alike. A later turn may use the same ID again. It is empty when the model gave none.
 - `ToolEnd`: It follows AfterToolCall's handling of the result. Calls that ran together report as each one finishes, so their ToolEnds can arrive in any order.
 - `ToolEnd.Args`: A hook may have rewritten those its [ToolStart] carried, or blocked the call.
 - `TurnUsage`: Zero when the provider returned no usage.

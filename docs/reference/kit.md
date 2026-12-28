@@ -9,7 +9,7 @@ What a caller of the `kit` module relies on, by package and symbol. The comments
 - `NewTool`: The tool's schema and argument decoding come from the struct A.
 - `NewResultTool`: A whole result can carry [Media].
 - `ErrInvalidOptions`: Match it with errors.Is.
-- `ErrClosed`: [Agent.Prompt], [Agent.PromptWithMessages], [Agent.Run] and [Agent.Subscribe] return it after [Agent.Close]. Other methods stay safe to call.
+- `ErrClosed`: [Agent.Prompt], [Agent.PromptWithMessages], [Agent.Run], [Agent.Subscribe] and [Agent.Flush] return it after [Agent.Close]. Other methods stay safe to call.
 - `ErrAborted`: It is the [event.AgentDone.Err] of a run that [Agent.Cancel] stopped.
 - `ErrTruncated`: It is the run's error only when no OnTruncated hook takes the truncation.
 - `Config`: Provider is required; everything else is optional.
@@ -20,6 +20,7 @@ What a caller of the `kit` module relies on, by package and symbol. The comments
 - `Agent`: It is safe for concurrent use. Drive it with [Agent.Prompt], [Agent.Reply], [Agent.Cancel] or [Agent.Run], observe it through [Agent.Subscribe], and release it with [Agent.Close].
 - `New`: It returns [ErrInvalidOptions], wrapped with a reason, when cfg.Provider is nil or a tool is nil or has no name. A subscription receives events from the next publish onward. New starts a goroutine that lives until [Agent.Close]; callers must Close.
 - `Agent.Subscribe`: Earlier events are not replayed. It returns [ErrClosed] on a closed agent and [ErrInvalidPolicy] for a policy it does not know.
+- `Agent.Flush`: On a nil return, each event the agent accepted before the call is in every subscriber's inbox, or was dropped by that subscriber's policy. The agent itself does not accept a token, thought or usage event when it is far ahead of its subscribers, nor always an event of a cancelled run. A tool, a hook or an asker can call Flush to be sure its own [event.AgentToolCall] was delivered. It waits while a subscriber with [Block], the default for control events, has a full inbox, so the goroutine that reads a subscription must not call it. It returns ctx's error when ctx ends first and [ErrClosed] on a closed agent; neither says what was delivered.
 - `Agent.Prompt`: It returns [ErrRunInProgress] when a run is active and [ErrClosed] after Close. Progress flows to subscribers; [Agent.WaitForIdle] blocks until the end.
 - `Agent.PromptWithMessages`: It has the same lifecycle and errors as [Agent.Prompt].
 - `Agent.Run`: See [agent.Agent.Run] for the result and error contract. Subscribers still receive the run's events. It returns [ErrClosed] on a closed agent.
@@ -113,7 +114,7 @@ It speaks JSON-RPC on stdin and stdout with an editor, carrying the conversation
 - `SessionOptions.ContextSize`: Zero or less reports no usage.
 - `SessionOptions.OnClose`: It is called once, after the last run has ended.
 - `Session`: The server drives it. A host's commands talk to it from inside a prompt, or from work handed over with [Session.Post].
-- `Session.Ask`: It is the session's [permission.Asker]. Anything but a clear yes refuses the call.
+- `Session.Ask`: It is the session's [permission.Asker]. Anything but a clear yes refuses the call. The question always carries the Reason, then the whole Detail, then the Preview, each as a code block, so an editor never keeps an earlier question's text. While a question is open the editor gets no result under its call ID: one that comes belongs to an earlier call. A question whose ID is empty or already has an open question gets an ID of its own. Lines are folded at 60 columns: a part ends in `…` and the next starts with `↳`. Hidden characters are spelled out, as in `⟨U+200B⟩`, and so are bytes that are not UTF-8, as in `⟨byte FF⟩`; a tab is `⇥`. The lines of a Detail with several are numbered, and a question of more than 4 lines starts with their count. A Preview is as the policy made it: nib's file tools stop after 60 lines and say how many are left.
 - `Session.Display`: It implements [command.Session]. Several lines keep their layout.
 - `Session.SubmitPrompt`: It starts a new run or replies to a parked one. It implements [command.Session], for use inside a prompt.
 - `Session.Quit`: A host calls it when the session cannot go on.
@@ -123,6 +124,7 @@ It speaks JSON-RPC on stdin and stdout with an editor, carrying the conversation
 - `Session.Cancel`: The prompt's answer says it was cancelled. Any goroutine may call it.
 - `Session.Post`: fn runs now, or when the prompt in progress ends. Any goroutine may call it.
 - `Session.Close`: The host's part is released. Closing twice is harmless.
+- `View.Diffs`: Toad shows only these for a call of [KindEdit], without the question's command and reason.
 - `View.Plan`: The editor is sent these steps once the call succeeds, and no tool call.
 - `Diff`: Old is nil for a file that is new.
 - `Describer`: It is given the tool's name and the call's raw JSON arguments.
@@ -550,7 +552,7 @@ A call runs unasked in the autonomous mode, and by asking the person in the appr
 - `Check.Reason`: Empty for an ordinary call.
 - `Check.Scope`: Calls with the same tool and scope are not asked about again. Empty means this tool, always.
 - `Check.Preview`: It returns something such as a diff, shown in lines under the question. It is called only when the person is asked. It is optional.
-- `Asked`: A tool with no policy gets it.
+- `Asked`: A tool with no policy gets it. The detail is the raw JSON arguments, uncut.
 - `Request.CallID`: A frontend that shows calls puts the question with the right one.
 - `Request.Preview`: It is set when the call's policy shows it.
 - `Asker`: The run waits on it.
@@ -560,8 +562,8 @@ A call runs unasked in the autonomous mode, and by asking the person in the appr
 - `Gate.Overlay`: Its policies start as a copy of g's and stay apart. Mode, asker and "always" answers are g's session's, for both alike.
 - `Gate.SetAsker`: Without one, every call that would be asked about is refused.
 - `Gate.OnAsk`: Nil tells nobody.
-- `Gate.Register`: A tool with no policy is asked about, showing its arguments.
-- `Gate.Ask`: The question is one that is not the gate's own, such as a plugin hook's, asked in either mode. asked is false when the session has nobody to ask.
+- `Gate.Register`: A tool with no policy is asked about, showing its arguments in full.
+- `Gate.Ask`: The question is one that is not the gate's own, such as a plugin hook's, asked in either mode. Without a detail of its own or from the tool's policy, it shows the arguments in full. asked is false when the session has nobody to ask.
 - `Gate.Approved`: The call has the same ID, tool and arguments, and is still running. A tool with a refusal of its own lifts it for such a call and no other.
 - `Gate.Hooks`: They end each approval with its call, whether the tool used it or not.
 

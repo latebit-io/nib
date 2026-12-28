@@ -1,0 +1,66 @@
+/// Endpoint rules and how chunks become a reply.
+namespace nib
+
+/// Merges JSON chunks into the reply and its text.
+priv fn merged(chunks: Vec<str>) -> (Reply, str) fails { ModelError, std.json.Bad } {
+    let reply = Reply {}
+    let answer = Transcript.new()
+    for chunk in chunks {
+        provide { Frontend.Silent } { reply.merge(std.json.decode<Chunk>(chunk)?, mut answer)? }
+    }
+    (reply, answer.text)
+}
+
+test "a call's pieces join by index" {
+    let (reply, text) = merged([
+        r#"{"choices":[{"delta":{"content":"hi","tool_calls":[{"index":1,"id":"b","type":"function","function":{"name":"bash","arguments":"{\"a"}}]}}]}"#,
+        r#"{"choices":[{"delta":{"content":null,"tool_calls":[{"index":1,"function":{"arguments":"\":1}"}}]},"finish_reason":"tool_calls"}]}"#,
+        r#"{"choices":[],"usage":{"prompt_tokens":1}}"#,
+    ])?
+    assert text == "hi" && reply.text == "hi"
+    assert reply.calls.len() == 2
+    assert reply.calls[1].id == "b" && reply.calls[1].function.arguments == "{\"a\":1}"
+}
+
+test "a null index is the first call and a cut-off is noticed" {
+    let (reply, _) = merged([r#"{"choices":[{"delta":{"tool_calls":[{"index":null,"id":"a"}]},"finish_reason":"length"}]}"#])?
+    assert reply.calls[0].id == "a" && reply.truncated
+}
+
+test "a password in the address is not shown" {
+    let why = try { check_endpoint("http://user:hunter2@127.0.0.1/v1")? } catch { ModelError { why } => why }
+    assert why.contains("LLM_BASE_URL") && !why.contains("hunter2")
+}
+
+test "an index out of bounds fails" {
+    for index in ["-1", "128"] {
+        let why = try { merged(["{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":$index}]}}]}"])?; "" } catch {
+            ModelError { why } => why,
+            std.json.Bad { expected, .. } => "undecodable: $expected",
+        }
+        assert why.contains("tool call stream exceeded limits")
+    }
+}
+
+test "HTTPS anywhere and plain HTTP on this machine are accepted" {
+    assert check_endpoint("http://127.0.0.1:8080/v1//")? == "http://127.0.0.1:8080/v1"
+    assert check_endpoint("http://localhost:1/v1")? == "http://localhost:1/v1"
+    assert check_endpoint("https://example.com/v1/")? == "https://example.com/v1"
+    for url in [
+        "https://key@example.com/v1", "https://", "http://example.com/v1", "http://127.0.0.1@example.com/v1", "http://127.0.0.1.example.com/v1",
+        "http://localhost.example.com", "http://10.0.0.1/v1", "ftp://127.0.0.1", "127.0.0.1:80", "", "http://",
+        "http://127.0.0.1\\@example.com/", "http://127.0.0.1#@example.com/", "http://[::1]:80/v1", "http://127.0.0.1:80@example.com/",
+    ] {
+        let taken = try { check_endpoint(url)?; "taken" } catch { ModelError { .. } => "refused" }
+        std.test.assert_eq(url, taken, "refused")
+    }
+}
+
+test "a refusal names the provider's reason" {
+    assert refused(400, r#"{"error":{"message":"no\n such  model","code":"bad"}}"#).why == "openai-compat: api error: status 400: bad: no such model"
+    assert refused(400, r#"{"error":{"message":"no","code":17}}"#).why == "openai-compat: api error: status 400: 17: no"
+    assert !refused(401, "bad header Authorization: Bearer my-key").why.contains("my-key")
+    assert refused(500, "").why == "openai-compat: api error: status 500: (empty body)"
+    assert refused(502, "<html>").why == "openai-compat: api error: status 502: <html>"
+    assert refused(401, r#"{"error":"nope"}"#).why == "openai-compat authentication failed (nope) — re-authenticate, then restart"
+}

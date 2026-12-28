@@ -34,7 +34,7 @@ func TestDiscover_HTTPServers(t *testing.T) {
 		t.Errorf("servers = %s, want bare,local,plain,remote", got)
 	}
 	for _, s := range cfg.Servers {
-		if s.Name == "remote" && (s.Headers["X-Team"] != "core" || s.ClientID != "nib-app" || s.Target() != "https://mcp.example/mcp") {
+		if s.Name == "remote" && (s.Headers["X-Team"] != "core" || s.ClientID != "nib-app" || s.URL != "https://mcp.example/mcp") {
 			t.Errorf("remote = %+v", s)
 		}
 	}

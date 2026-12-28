@@ -1,0 +1,102 @@
+/// Refuses shell commands that bypass a tool or destroy state.
+namespace nib
+
+/// The guard a command tripped.
+@derive(Copy, Eq, Show)
+pub enum GuardClass { Search, FileWrite, Destructive }
+
+/// One refusal: its class and the message for the model.
+pub struct Refusal {
+    pub class: GuardClass,
+    pub message: str,
+}
+
+/// The compiled guard patterns.
+pub struct Guard {
+    priv search: regex.Matcher,
+    priv in_place: regex.Matcher,
+    priv tee: regex.Matcher,
+    priv redirect: regex.Matcher,
+    priv rm: regex.Matcher,
+    priv rm_split: regex.Matcher,
+    priv git: regex.Matcher,
+}
+
+/// Compiles `pattern`; `\s` is tab, newline, form feed, return, space.
+priv fn ascii_pattern(pattern: str) -> regex.Matcher fails { regex.Refused } {
+    let spaced = pattern.replace(r"\s", r"[\t\n\f\r ]").replace(r"\S", r"[^\t\n\f\r ]")
+    regex.Matcher.compile(spaced, regex.CompileOptions { unicode: false, budget: .Runtime })?
+}
+
+/// Compiles every pattern; fails on one the engine cannot read.
+pub fn Guard.new() -> Guard fails { regex.Refused } {
+    Guard {
+        search: ascii_pattern(r"(?m)(?:^|[;&|(\n])\s*\b(grep|rg|ripgrep|ag|ack|find)\b")?,
+        in_place: ascii_pattern(r"\b(sed|perl)\b[^|;&]*(?:--in-place|-[a-zA-Z0-9]*i[a-zA-Z0-9.]*)\b")?,
+        tee: ascii_pattern(r"\btee\s+(?:-a\s+)?(\S+)")?,
+        redirect: ascii_pattern(r">(?:>|\|)?\s*(\S+)")?,
+        rm: ascii_pattern(r"\brm\b\s+(?:-[a-zA-Z]*(?:rf|fr|r[a-zA-Z]+f|f[a-zA-Z]+r)[a-zA-Z]*\b|--recursive\b[^|;&]*--force\b|--force\b[^|;&]*--recursive\b)")?,
+        rm_split: ascii_pattern(r"\brm\b[^|;&]*\s-[a-zA-Z]*r[a-zA-Z]*\b[^|;&]*\s-[a-zA-Z]*f[a-zA-Z]*\b|\brm\b[^|;&]*\s-[a-zA-Z]*f[a-zA-Z]*\b[^|;&]*\s-[a-zA-Z]*r[a-zA-Z]*\b")?,
+        git: ascii_pattern(r"\bgit\s+(?:push\b|checkout\b|switch\b|reset\b[^|;&]*--hard\b|clean\b[^|;&]*(?:-[a-zA-Z]*f[a-zA-Z]*\b|--force\b))")?,
+    }
+}
+
+/// Returns the first refusal `command` earns: search, write, then destructive.
+pub fn Guard.check(g: Guard, command: str) -> Option<Refusal> {
+    if first_group(g.search, command, 1) is .Some(tool) {
+        return .Some(Refusal { class: .Search, message: search_refusal(tool) })
+    }
+    if g.write_refusal(command) is .Some(message) {
+        return .Some(Refusal { class: .FileWrite, message })
+    }
+    if g.destructive_refusal(command) is .Some(message) {
+        return .Some(Refusal { class: .Destructive, message })
+    }
+    .None
+}
+
+/// Returns group `n` of the first match in `text`.
+priv fn first_group(m: regex.Matcher, text: str, n: u64) -> Option<str> {
+    let .Some(found) = m.captures(text) else { return .None }
+    found.text(text, n)
+}
+
+priv fn search_refusal(tool: str) -> str {
+    let quoted = std.text.fmt_quoted(tool)
+    "Error: command starts with $quoted, which bypasses the structured search tools.\nUse search_project for code search (returns file:line results, respects gitignore) or glob for file-name patterns. If you must use bash for a one-off filesystem operation, ask the developer to run it themselves."
+}
+
+priv fn Guard.write_refusal(g: Guard, command: str) -> Option<str> {
+    if first_group(g.in_place, command, 0) is .Some(edit) {
+        return .Some("Error: command modifies files in-place (${edit.trim()}), bypassing the edit approval flow.\nUse edit_file or write_file instead.")
+    }
+    if first_group(g.tee, command, 1) is .Some(target) {
+        if !is_safe_target(target) {
+            return .Some("Error: command writes to $target via tee, bypassing the edit approval flow.\nUse edit_file or write_file instead.")
+        }
+    }
+    for found in g.redirect.captures_all(command) {
+        let .Some(target) = found.text(command, 1) else { continue }
+        if !is_safe_target(target) {
+            return .Some("Error: command writes to $target via shell redirect, bypassing the edit approval flow.\nUse edit_file or write_file instead.\nIf you need a scratch file, redirect to /tmp/ instead.")
+        }
+    }
+    .None
+}
+
+/// Whether a redirect to `target` writes no project file.
+priv fn is_safe_target(target: str) -> bool {
+    let bare = std.text.trim_matches(target, "\"'")
+    ["&", "/dev/", "/tmp/", "(", ">("].any { prefix => bare.starts_with(prefix) }
+}
+
+priv fn Guard.destructive_refusal(g: Guard, command: str) -> Option<str> {
+    if regex.is_match(g.rm, command) || regex.is_match(g.rm_split, command) {
+        return .Some("Error: command attempts a recursive force-delete (`rm -rf` or equivalent).\nThis is destructive and the developer has not explicitly asked for it. Ask before retrying, or limit the delete to specific files without `-rf`.")
+    }
+    if first_group(g.git, command, 0) is .Some(operation) {
+        let quoted = std.text.fmt_quoted(operation.trim())
+        return .Some("Error: command attempts a destructive git operation ($quoted).\nOperations that publish state (push), drop uncommitted changes (checkout/switch), or rewrite history (reset --hard, clean -f) are blocked unless the developer explicitly asked. Ask before retrying.")
+    }
+    .None
+}

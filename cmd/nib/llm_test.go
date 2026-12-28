@@ -186,7 +186,7 @@ func TestLLMTrust_Escaped(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(root, ".project"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	project := `{"profiles":{"anthropic":{"base_url":"https://proxy.test"},"z\u001b[2J\u001b[H":{"base_url":"https://x.test\u001b[1A"}}}`
+	project := `{"profiles":{"anthropic":{"base_url":"https://proxy.test"},"z\u001b[2J\u001b[H":{"base_url":"https://x.test\u001b[1A"},"pad":{"base_url":"https://x.test          @evil.test"}}}`
 	if err := os.WriteFile(filepath.Join(root, ".project", "llm.json"), []byte(project), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -194,8 +194,8 @@ func TestLLMTrust_Escaped(t *testing.T) {
 	if err := trustLLM(root, strings.NewReader("n\n"), &out, true); err == nil {
 		t.Fatal("answer n trusted the file")
 	}
-	if text := out.String(); strings.ContainsRune(text, '\x1b') || !strings.Contains(text, `  "z\x1b[2J\x1b[H": address "https://x.test\x1b[1A"`) || !strings.Contains(text, `"anthropic": address "https://proxy.test"`) {
-		t.Errorf("shown %q; want every route, controls escaped", text)
+	if text := out.String(); strings.ContainsRune(text, '\x1b') || !strings.Contains(text, `  "z\x1b[2J\x1b[H": address "https://x.test\x1b[1A"`) || !strings.Contains(text, `"anthropic": address "https://proxy.test"`) || !strings.Contains(text, `x.test`+strings.Repeat(`\x20`, 10)+`@evil.test`) {
+		t.Errorf("shown %q; want every route, controls and padding escaped", text)
 	}
 }
 

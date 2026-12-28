@@ -6,7 +6,7 @@ MODULES := ai agent kit cmd/nib conformance
 # Modules published for consumers, in dependency order.
 RELEASED_MODULES := ai agent kit
 
-.PHONY: all build clean install uninstall test fmt fmt-check comment-check install-check mod-tidy-check vet lint consumer-smoke api-check sync-memory-plugin run-nib
+.PHONY: all build clean install uninstall test fmt fmt-check comment-check install-check mod-tidy-check vet lint consumer-smoke api-check sync-memory-plugin run-nib blood blood-parity
 
 all: build
 
@@ -24,10 +24,12 @@ install: build
 uninstall:
 	rm -f $(BIN_DIR)/nib-code $(BIN_DIR)/nib-agent $(BIN_DIR)/nib
 
-# Tests must leave an exported settings folder empty.
+# Leaves an exported settings folder empty; parity runs uncached.
 test:
 	@set -e; guard=$$(mktemp -d); trap 'rm -rf "$$guard"' EXIT; trap 'exit 130' INT; trap 'exit 143' TERM; \
-	for mod in $(MODULES); do echo "test $$mod"; (cd $$mod && NIB_CONFIG_DIR="$$guard" go test -race ./...); done; \
+	export NIB_CONFIG_DIR="$$guard"; \
+	for mod in $(MODULES); do echo "test $$mod"; (cd $$mod; all=$$(go list ./...); go test -race $$(echo "$$all" | grep -v '/parity$$')); done; \
+	(cd conformance && go test -race -count=1 ./parity); \
 	if [ -n "$$(ls -A "$$guard")" ]; then \
 		echo "Error: tests wrote into NIB_CONFIG_DIR: $$(ls -A "$$guard" | tr '\n' ' ')" >&2; exit 1; fi
 
@@ -81,6 +83,14 @@ sync-memory-plugin:
 	git -C "$(DEMARKUS)" archive HEAD plugins/claude-code | tar -x --strip-components=2 -C cmd/nib/memoryplugin
 	git -C "$(DEMARKUS)" show HEAD:plugins/LICENSE > cmd/nib/memoryplugin/LICENSE
 	git -C "$(DEMARKUS)" rev-parse HEAD > cmd/nib/memoryplugin.commit
+
+# Check, test and build the Blood binary; needs Blood installed.
+blood:
+	@bash blood/pre-commit.sh
+
+# Run the parity tests against the Blood binary.
+blood-parity: blood
+	cd conformance && NIB_BIN=$(CURDIR)/blood/bin/nib-blood go test -count=1 -timeout 2m ./parity
 
 # Run nib from source; ARGS passes extra flags.
 run-nib:

@@ -1,0 +1,17 @@
+/// Turns SIGINT and SIGTERM into cancellation of a task scope.
+namespace nib
+
+/// Cancels `run` when a signal comes; returns once it ends.
+priv fn cancel_on_signal(fd: std.os.BorrowedFd, run: std.tasks.CancelToken)
+    needs { std.sys.Poll, std.tasks.Tasks } fails { std.sys.IoError } {
+    let poller = std.sys.Poll.open()?
+    // A failed close loses nothing: the process is ending.
+    defer (try std.sys.Poll.close(mut poller))
+    std.sys.Poll.register_fd(mut poller, fd, std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable))?
+    let events: Vec<std.sys.PollEvent> = []
+    while !run.is_cancelled() {
+        if std.sys.Poll.wait(mut poller, mut events, .None)? > 0 {
+            run.cancel()
+        }
+    }
+}

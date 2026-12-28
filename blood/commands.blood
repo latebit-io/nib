@@ -1,0 +1,70 @@
+/// The lines of a session that start with a slash.
+namespace nib
+
+/// A slash command: its lowercase name and the rest.
+struct Command { name: str, arguments: str }
+
+/// Every command and what `/help` says of it.
+const COMMANDS: [(str, str); 4] = [
+    ("approve", "Ask before commands and file changes: /approve on|off."),
+    ("clear", "Forget the conversation and start over."),
+    ("help", "List available commands."),
+    ("quit", "End the session."),
+]
+
+/// Returns the command in `line`; other lines are messages.
+fn parse_command(line: str) -> Option<Command> {
+    let .Ok(rest) = try line.strip_prefix("/") else { return .None }
+    let end = rest.find(" ") ?? rest.len()
+    let name = std.text.ascii_lower_str(rest[..end].clone())
+    if name.is_empty() || std.text.find_byte_from(name, 0, { b => !is_name_byte(b) }) is .Some(_) {
+        return .None
+    }
+    .Some(Command { name, arguments: rest[end..].trim() })
+}
+
+priv fn is_name_byte(b: u8) -> bool {
+    std.text.is_ascii_lower(b) || std.text.is_ascii_digit(b) || b == '_' || b == '-'
+}
+
+fn is_command(name: str) -> bool {
+    name == "exit" || COMMANDS.any({ entry => entry.0 == name })
+}
+
+fn unknown_command(name: str) -> str {
+    "error: command ${std.text.fmt_quoted(name)}: unknown command"
+}
+
+/// Runs a command; true forgets the conversation.
+fn Session.obey(mut s: Session, command: Command) -> bool needs { std.sys.Stdio } {
+    match command.name {
+        "approve" => s.set_mode(command.arguments),
+        "clear" => return true,
+        "help" => {
+            s.screen.line("Available commands:")
+            for (name, about) in COMMANDS {
+                let row = "  "
+                std.text.push_pad_end(mut row, "/$name", 12, std.text.Char(' '))
+                s.screen.line("$row  $about")
+            }
+        },
+        "quit" | "exit" => s.left = true,
+        name => s.screen.line(unknown_command(name)),
+    }
+    false
+}
+
+/// Sets the approve mode, or only shows it.
+priv fn Session.set_mode(mut s: Session, argument: str) needs { std.sys.Stdio } {
+    match argument {
+        "on" => s.asks = true,
+        "off" => s.asks = false,
+        "" => {},
+        _ => { s.screen.line("error: command \"approve\": usage: /approve on|off"); return },
+    }
+    s.screen.line(if s.asks {
+        "Approve mode: nib asks before each call that may change something."
+    } else {
+        "Autonomous mode: nib acts without asking. The shell still refuses risky commands."
+    })
+}

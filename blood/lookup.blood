@@ -1,0 +1,41 @@
+/// Host lookups in a child process, killed on cancellation.
+namespace nib
+
+/// The first argument that makes nib look up its second.
+const LOOKUP_FLAG: str = "--lookup-host"
+/// How long one lookup may take.
+const LOOKUP_NS: u64 = 10_000_000_000
+
+/// Resolves hosts by running `program` with [[LOOKUP_FLAG]].
+layer ChildLookup(program: str): http.HostLookup needs { std.sys.Process, std.sys.Clock } {
+    fn resolve(host: str) -> Vec<str> fails { http.FetchError } {
+        if http.parse_ip(host) is .Some(_) {
+            return [host.clone()]
+        }
+        let command = std.sys.Command { args: [LOOKUP_FLAG, host.clone()], ..std.sys.command(program) }
+        let (ended, output) = try { run_child(command, .Null, LOOKUP_NS)? } catch {
+            e => fail lookup_broken(program, e.kind),
+        }
+        if !(ended is .Exited(.Code(0)) || ended is .Cancelled || ended is .TimedOut) {
+            fail lookup_broken(program, .Invalid)
+        }
+        let found = [line.clone() for line in output.split("\n") if http.parse_ip(line) is .Some(_)]
+        if found.is_empty() {
+            fail http.FetchError.NoAddress { host: host.clone() }
+        }
+        found
+    }
+}
+
+/// The failure of a `program` that is not this one.
+priv fn lookup_broken(program: str, kind: std.sys.IoKind) -> http.FetchError {
+    .Network(std.sys.io(kind, "look up the host by running $program"))
+}
+
+/// Prints `host`'s addresses, one a line.
+fn print_addresses(host: str) needs { std.sys.Dns, std.sys.Stdio } {
+    let found = (try std.sys.Dns.resolve(host)).ok() ?? []
+    let lines = std.text.join(found, "\n")
+    // Only a parent that is gone misses the lines.
+    let _written = try std.sys.Stdio.write_out("$lines\n")
+}

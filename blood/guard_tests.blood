@@ -1,0 +1,136 @@
+/// Guard cases, the same commands as the Go shell's tests.
+namespace nib
+
+/// Fails for each command whose tripped class is not `want`.
+priv fn expect_class(want: Option<GuardClass>, commands: Vec<str>) needs { std.test.Asserts } fails { regex.Refused } {
+    let g = Guard.new()?
+    for command in commands {
+        let got: Option<GuardClass> = if g.check(command) is .Some(refusal) { .Some(refusal.class) } else { .None }
+        std.test.assert_eq(command, got, want)
+    }
+}
+
+test "writes to project files are refused" {
+    expect_class(.Some(.FileWrite), [
+        "go test -v > $$TMPDIR/out.log",
+        "echo hello > file.txt",
+        "echo hello >> file.txt",
+        "head -n -1 tui_view.go > /tmp_view.go",
+        "cat << EOF > main.go",
+        "gofmt -w . > output.go",
+        "sed -i 's/old/new/' file.go",
+        "sed -i.bak 's/old/new/' file.go",
+        "sed -ibak 's/old/new/' file.go",
+        "perl -i -pe 's/old/new/' file.go",
+        "perl -pi -e 's/old/new/' file.go",
+        "perl -ip -e 's/old/new/' file.go",
+        "perl -0777pi -e 's/old/new/' file.go",
+        "sed -E -i 's/old/new/' file.go",
+        "sed -ni 's/old/new/p' file.go",
+        "sed --in-place 's/old/new/' file.go",
+        "echo test | tee output.log",
+        "echo test | tee -a build.log",
+        "ls > listing.txt",
+        "echo test > src/file.go",
+        "echo test >| file.txt",
+        "echo test >|file.txt",
+        "sed $$(echo -i) 's/x/y/' file.go",
+        "f=file.go; echo x > $$f",
+    ])?
+}
+
+test "writes to project files leave others alone" {
+    expect_class(.None, [
+        "go build ./...",
+        "go test ./...",
+        "gofmt -l .",
+        "go test ./... | head -20",
+        "echo hello",
+        "go build ./... 2>&1",
+        "go build ./... > /dev/null",
+        "go test ./... 2>/dev/null",
+        "cmd > /dev/null 2>&1",
+        "echo test > /dev/stdout",
+        "echo test > /dev/stderr",
+        "go test -v ./... > /tmp/test-output.log",
+        "go test -v ./... > \"/tmp/test-output.log\"",
+        "go test ./... | tee /dev/null",
+        "go test ./... | tee /tmp/out.log",
+        "diff <(cmd1) <(cmd2)",
+        "cmd > >(tee /dev/null)",
+        "git diff HEAD~1",
+        "make build",
+        "cmd > /dev/fd/1",
+        "cmd | tee /dev/null file2.go",
+    ])?
+}
+
+test "search commands are refused" {
+    expect_class(.Some(.Search), [
+        "grep -r TODO .",
+        "rg pattern",
+        "ripgrep pattern",
+        "ag pattern .",
+        "ack TODO",
+        "find . -name '*.go'",
+        "cd src && grep TODO .",
+        "cd src; grep TODO .",
+        "cat *.go | grep TODO",
+        "cd src\ngrep TODO .",
+        "echo hi\nfind . -name '*.go'",
+        "set -e\n  rg pattern",
+    ])?
+}
+
+test "search commands leave others alone" {
+    expect_class(.None, [
+        "go build ./...",
+        "echo grep is a word",
+        "go test ./agent/...",
+        "make build",
+    ])?
+}
+
+test "destructive commands are refused" {
+    expect_class(.Some(.Destructive), [
+        "rm -rf build/",
+        "rm -fr build/",
+        "rm -vrf build/",
+        "rm --recursive --force build/",
+        "rm --force --recursive build/",
+        "rm -r -f build/",
+        "rm -f -r build/",
+        "rm -r -v -f build/",
+        "rm -v -r -f build/",
+        "git push origin main",
+        "git push --force origin main",
+        "git checkout -- file.go",
+        "git checkout main",
+        "git switch main",
+        "git reset --hard HEAD~1",
+        "git clean -fd",
+        "git clean --force",
+        "git clean --force -d",
+        "git clean -f -d",
+        "rm --recursive\n--force build/",
+        "rm -r\n-f build/",
+        "git reset\n--hard HEAD",
+    ])?
+}
+
+test "destructive commands leave others alone" {
+    expect_class(.None, [
+        "rm /tmp/scratch.log",
+        "rm -f /tmp/scratch.log",
+        "rm --recursive build/",
+        "git status",
+        "git diff HEAD~1",
+        "git log --oneline -5",
+        "git fetch",
+        "rm -r foo; cmd -f bar",
+    ])?
+}
+
+test "a vertical tab is a file name, not a space" {
+    expect_class(.Some(.FileWrite), ["echo x >\u{b} && true"])?
+}

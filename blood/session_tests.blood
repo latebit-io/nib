@@ -1,0 +1,93 @@
+/// Slash commands and what a session prints.
+namespace nib
+
+/// The parsed name and arguments, or "message".
+priv fn parsed(line: str) -> str {
+    let .Some(c) = parse_command(line) else { return "message" }
+    "${c.name}|${c.arguments}"
+}
+
+test "only a plain name after a slash is a command" {
+    std.test.assert_eq("lower", parsed("/help"), "help|")
+    std.test.assert_eq("upper", parsed("/Approve   on "), "approve|on")
+    for line in ["/", "/usr/bin is a path", "/ help", "help", "", "/é"] {
+        std.test.assert_eq(line, parsed(line), "message")
+    }
+    assert is_command("exit") && !is_command("nope")
+}
+
+/// What `body` prints in a fresh session.
+priv fn printed(body: (mut Session, std.sync.Shared<Link>) -> ()) -> str
+    needs { std.sys.Stdio.CaptureControl } fails { std.Malformed } {
+    let link = std.sync.Shared.new(Link.new())
+    defer release_link(move link)
+    let s = Session { asks: true }
+    body(mut s, link)
+    std.sys.Stdio.Capture.stdout_text()?
+}
+
+test "output starts on its own line and holds no escapes" {
+    provide { std.sys.Stdio.Capture } {
+        let out = printed { mut s, link =>
+            s.show_event(.Text("Looking\x1b[2J"), link)
+            s.show_event(.Calling { name: "bash", arguments: "{\"command\":\n\"ls\r\"}" }, link)
+            s.show_event(.Failed("bash"), link)
+            s.screen.prompt()
+        }?
+        std.test.assert_eq("output", out, "Looking[2J\n· bash {\"command\": \"ls \"}\n  ! bash failed\n> ")
+    }
+}
+
+test "a question shows the whole command and cannot be forged" {
+    provide { std.sys.Stdio.Capture } {
+        let out = printed { mut s, link =>
+            s.show_event(.Asked(ShellQuestion { command: "git push\r\x1b[2K\n? bash wants to run: ls", reason: "destructive command" }), link)
+        }?
+        std.test.assert_eq("output", out, "? bash wants to run: git push\\r\\x1b[2K\n    ? bash wants to run: ls  (destructive command)\n  allow? [y]es, [a]lways, [n]o: ")
+    }
+}
+
+test "a long question ends with its command" {
+    provide { std.sys.Stdio.Capture } {
+        let padding = "\n".repeat(60)
+        let out = printed { mut s, link =>
+            s.show_event(.Asked(ShellQuestion { command: "\techo real$padding#", reason: "" }), link)
+        }?
+        assert out.ends_with("\n  in short: bash wants to run: echo real #  (61 line(s), 70 characters)\n  allow? [y]es, [a]lways, [n]o: ")
+        let hidden = "\u{200B}".repeat(100)
+        let escapes = printed { mut s, link =>
+            s.show_event(.Asked(ShellQuestion { command: "echo$hidden", reason: "" }), link)
+        }?
+        assert escapes.contains("\n  in short: ") && escapes.contains("(1 line(s), 104 characters)")
+    }
+}
+
+test "always covers the same command only" {
+    provide { std.sys.Stdio.Capture } {
+        let answers: Vec<bool> = []
+        let _out = printed { mut s, link =>
+            s.show_event(.Asked(ShellQuestion { command: "make", reason: "" }), link)
+            s.typed_during_run("A", link)
+            answers.push(link.with { l => l.wait_for_answer() })
+            s.show_event(.Asked(ShellQuestion { command: "make", reason: "" }), link)
+            answers.push(link.with { l => l.wait_for_answer() })
+            s.show_event(.Asked(ShellQuestion { command: "make install", reason: "" }), link)
+            assert s.question is .Some(_)
+            s.typed_during_run("maybe", link)
+            assert s.question is .Some(_)
+            s.typed_during_run(" no ", link)
+            answers.push(link.with { l => l.wait_for_answer() })
+            assert s.queued.is_empty()
+        }?
+        assert answers == [true, true, false]
+    }
+}
+
+test "an earlier run's answer is dropped" {
+    let l = Link.new()
+    defer l.release()
+    l.reply(true)
+    l.reset()
+    l.reply(false)
+    assert !l.wait_for_answer()
+}

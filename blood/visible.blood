@@ -1,0 +1,88 @@
+/// Text from the model, made safe for a terminal.
+namespace nib
+
+/// Whether `c` could move the cursor or reorder text.
+priv fn is_unsafe(c: std.text.Char) -> bool {
+    let control = c < 0x20 || (c >= 0x7F && c <= 0x9F)
+    let direction = c == 0x061C || c == 0x200E || c == 0x200F || (c >= 0x202A && c <= 0x202E) || (c >= 0x2066 && c <= 0x2069)
+    control || direction
+}
+
+/// Returns `text` without unsafe characters; newlines and tabs stay.
+fn visible(text: str) -> str {
+    let out = std.text.with_capacity(text.len())
+    for c in std.text.chars(text) {
+        if c == '\n' || c == '\t' || !is_unsafe(c) {
+            std.text.push_char(mut out, c)
+        }
+    }
+    out
+}
+
+/// Returns `text` on one line, cut to `limit` characters.
+fn visible_line(text: str, limit: u64) -> str {
+    let out = ""
+    let count: u64 = 0
+    let gap = false
+    for c in std.text.chars(text) {
+        if c == ' ' || is_unsafe(c) {
+            gap = !out.is_empty()
+            continue
+        }
+        let needed: u64 = if gap { 2 } else { 1 }
+        if count + needed > limit {
+            out.push("…")
+            break
+        }
+        if gap {
+            out.push(" ")
+            gap = false
+        }
+        std.text.push_char(mut out, c)
+        count += needed
+    }
+    out
+}
+
+/// Ranges of characters that show nothing or move others.
+const HIDDEN: Vec<(u32, u32)> = [
+    (0x00, 0x1F), (0x7F, 0xA0), (0xAD, 0xAD), (0x034F, 0x034F), (0x0600, 0x0605), (0x061C, 0x061C), (0x06DD, 0x06DD), (0x070F, 0x070F), (0x115F, 0x1160), (0x1680, 0x1680),
+    (0x17B4, 0x17B5), (0x180B, 0x180F), (0x2000, 0x200F), (0x2028, 0x202F), (0x205F, 0x206F), (0x2800, 0x2800),
+    (0x3000, 0x3000), (0x3164, 0x3164), (0xE000, 0xF8FF), (0xFE00, 0xFE0F), (0xFEFF, 0xFEFF), (0xFFA0, 0xFFA0),
+    (0xFFF0, 0xFFFB), (0xFFFE, 0xFFFF),
+    (0x13430, 0x1345F), (0x1BCA0, 0x1BCA3), (0x1D159, 0x1D159), (0x1D173, 0x1D17A), (0xE0000, 0x10FFFF),
+]
+
+/// Returns `text` with hidden characters escaped and later lines indented.
+fn escaped(text: str) -> str {
+    let out = std.text.with_capacity(text.len())
+    for c in std.text.chars(text) {
+        if c == '\n' {
+            out.push("\n    ")
+        } else if HIDDEN.any({ range => c >= range.0 && c <= range.1 }) {
+            out.push(escape_of(c))
+        } else {
+            std.text.push_char(mut out, c)
+        }
+    }
+    out
+}
+
+/// Returns `c` as Go writes it in a string.
+priv fn escape_of(c: std.text.Char) -> str {
+    match c {
+        0x07 => "\\a",
+        0x08 => "\\b",
+        0x09 => "\\t",
+        0x0B => "\\v",
+        0x0C => "\\f",
+        0x0D => "\\r",
+        _ => if c < 0x20 || c == 0x7F {
+            "\\x${std.text.fmt_hex_u64(c.to_u64(), 2)}"
+        } else if c > 0xFFFF {
+            "\\U${std.text.fmt_hex_u64(c.to_u64(), 8)}"
+        } else {
+            "\\u${std.text.fmt_hex_u64(c.to_u64(), 4)}"
+        },
+    }
+}

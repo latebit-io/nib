@@ -15,6 +15,8 @@ func TestSettle(t *testing.T) {
 
 	user := llm.Message{Role: "user", Content: "q"}
 	asks := llm.Message{Role: "assistant", ToolCalls: callsOf("echo", 3)}
+	twins := llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{llmtest.Call("c0", "echo", "{}"), llmtest.Call("c0", "echo", "{}")}}
+	unnamed := llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{llmtest.Call("", "echo", "{}"), llmtest.Call("", "echo", "{}")}}
 	result := func(id string) llm.Message { return llm.Message{Role: "tool", ToolCallID: id, Content: "ok"} }
 	open := func(id string) llm.Message {
 		return llm.Message{Role: "tool", ToolCallID: id, Content: unfinishedToolResult}
@@ -41,6 +43,16 @@ func TestSettle(t *testing.T) {
 			name: "batch cut short",
 			msgs: []llm.Message{user, asks, result("c0")},
 			want: []llm.Message{user, asks, result("c0"), open("c1"), open("c2")},
+		},
+		{
+			name: "one ID, one result",
+			msgs: []llm.Message{user, twins, result("c0")},
+			want: []llm.Message{user, twins, result("c0"), open("c0")},
+		},
+		{
+			name: "no IDs, one result",
+			msgs: []llm.Message{user, unnamed, result("")},
+			want: []llm.Message{user, unnamed, result(""), open("")},
 		},
 		{
 			name: "results go before what a hook appended later",

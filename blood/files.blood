@@ -1,0 +1,100 @@
+/// The read_file tool: numbered lines of a project file.
+namespace nib
+
+const MAX_FILE_BYTES: u64 = 262_144
+const MAX_REPLY_BYTES: u64 = 65_536
+const DEFAULT_LINES: i64 = 2000
+
+@derive(std.Json)
+priv struct ReadArgs { path: str = "", offset: Option<i64>, limit: Option<i64> }
+
+/// Why a file could not be read, for the model.
+struct ReadError { why: str }
+
+/// Reads a file under `root`, an absolute path without links.
+fn read_file(root: str, args_json: str) -> ToolResult needs { std.sys.Fs } {
+    let args = try { std.json.decode<ReadArgs>(args_json)? } catch {
+        bad => return invalid_arguments(bad),
+    }
+    let first = args.offset ?? 1
+    let limit = args.limit ?? DEFAULT_LINES
+    if first < 1 || limit < 1 {
+        return tool_error("Error: invalid arguments: offset and limit start at 1")
+    }
+    try {
+        ToolResult { content: window(args.path, load(root, args.path)?, first.to_u64(), limit.to_u64())? }
+    } catch {
+        ReadError { why } => tool_error("Error: $why"),
+    }
+}
+
+/// Returns `text`'s lines from `first`, at most `limit`, numbered.
+priv fn window(path: str, text: str, first: u64, limit: u64) -> str fails { ReadError } {
+    if text.is_empty() {
+        return "The file is empty."
+    }
+    let body = text.strip_suffix("\n") ?? text.clone()
+    let rows = body.split("\n")
+    if first > rows.len() {
+        fail ReadError { why: "$path has ${rows.len()} lines; offset $first is past the end" }
+    }
+    let out = ""
+    let next = first
+    while next <= rows.len() && next - first < limit {
+        let row = rows.get_view(next - 1) ?? ""
+        // One line always goes out, whatever its length.
+        if next > first && out.len() + row.len() > MAX_REPLY_BYTES {
+            break
+        }
+        std.text.push_u64_pad_start(mut out, next, 6, std.text.Char(' '))
+        out.push("\t$row\n")
+        next += 1
+    }
+    let left = rows.len() - (next - 1)
+    if left > 0 {
+        out.push("[$left more lines; continue with offset $next]\n")
+    }
+    out
+}
+
+/// Loads `path` as text; refuses it when links leave `root`.
+priv fn load(root: str, path: str) -> str needs { std.sys.Fs } fails { ReadError } {
+    if path.is_empty() {
+        fail ReadError { why: "path is empty" }
+    }
+    let outside = ReadError { why: "$path is outside the project" }
+    let full = std.path.normalize(std.path.join(root, path))
+    if !is_within(root, full) {
+        fail outside
+    }
+    let real = try { std.path.resolve(full)? } catch { e => fail io_refusal(path, e.kind) }
+    if !is_within(root, real) {
+        fail outside
+    }
+    let stat = try { std.sys.Fs.lstat(real)? } catch { e => fail io_refusal(path, e.kind) }
+    if !(stat.kind is .File) {
+        fail ReadError { why: "$path: not a regular file" }
+    }
+    if stat.len > MAX_FILE_BYTES {
+        fail ReadError { why: "$path: over the read cap ($MAX_FILE_BYTES bytes allowed); search it or read it with a shell command" }
+    }
+    let data = try { std.sys.Fs.read_regular_bounded_nofollow(real, MAX_FILE_BYTES)? } catch {
+        e => fail io_refusal(path, e.kind),
+    }
+    if std.bytes.find_byte_opt(data, 0) is .Some(_) {
+        fail ReadError { why: "$path is a binary file" }
+    }
+    data.into_str_lossy()
+}
+
+/// Whether `path` is `root` or under it; both normalized.
+priv fn is_within(root: str, path: str) -> bool {
+    path == root || std.path.is_under_in(.Posix, path, root)
+}
+
+priv fn io_refusal(path: str, kind: std.sys.IoKind) -> ReadError {
+    if kind is .NotFound {
+        return ReadError { why: "$path: no such file or directory" }
+    }
+    ReadError { why: "$path: ${kind.message()}" }
+}

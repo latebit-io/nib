@@ -120,10 +120,11 @@ func operand(profile string) string {
 	return shellQuote(profile)
 }
 
-// arg is name as typed in a slash command.
+// arg is name as typed in a slash command, printable.
 func arg(name string) string {
-	if name == "" || strings.HasPrefix(name, `"`) || strings.ContainsFunc(name, unicode.IsSpace) {
-		return strconv.Quote(name)
+	unsafe := func(c rune) bool { return c == ' ' || hidden(c) }
+	if name == "" || strings.HasPrefix(name, `"`) || strings.ContainsFunc(name, unsafe) {
+		return quote(name)
 	}
 	return name
 }

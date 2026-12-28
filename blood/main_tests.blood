@@ -1,0 +1,26 @@
+/// Command-line forms.
+namespace nib
+
+test "Go's flag forms are read" {
+    let forms: Vec<Vec<str>> = [["-m", "x"], ["--m", "x"], ["-m=x"], ["--message=x"], ["-message", "x"]]
+    for args in forms {
+        assert (cli.parse<Flags>(long_flags(args))?.message ?? "") == "x"
+    }
+    let flags = cli.parse<Flags>(long_flags(["-output", "json", "-root", "-d", "-m", "a", "-m", "--output"]))?
+    assert (flags.output ?? "") == "json" && (flags.root ?? "") == "-d" && (flags.message ?? "") == "--output"
+}
+
+test "a switch takes Go's true and false" {
+    let forms: Vec<(Vec<str>, bool)> = [([], false), (["-approve"], true), (["--approve"], true), (["-approve=true"], true), (["--approve=0"], false)]
+    for (args, want) in forms {
+        assert cli.parse<Flags>(long_flags(args))?.approve == want
+    }
+}
+
+test "a missing value and unknown flags are refused" {
+    let forms: Vec<Vec<str>> = [["-m"], ["--output"], ["--nope"], ["-m", "x", "extra"], ["-mx"], ["-m", "x", "-model=y"], ["-m", "x", "-mcp=off"], ["--approve=maybe"]]
+    for args in forms {
+        let taken = try { cli.parse<Flags>(long_flags(args))?; true } catch { cli.Usage { .. } => false }
+        assert !taken
+    }
+}

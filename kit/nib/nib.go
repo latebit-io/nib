@@ -568,7 +568,7 @@ func (a *Assembly) warnRefused() {
 			untrusted++
 			continue
 		}
-		a.warn(fmt.Errorf("MCP server %s not started: %w", r.Server.Name, r.Err))
+		a.warn(fmt.Errorf("MCP server %q not started: %w", r.Server.Name, r.Err))
 	}
 	if untrusted > 0 {
 		a.warn(fmt.Errorf("%d server(s) in %s not started: %w", untrusted, mcp.ProjectConfigName, mcp.ErrUntrusted))

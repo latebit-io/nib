@@ -1,0 +1,203 @@
+/// The bash tool: one guarded shell command in the project.
+namespace nib
+
+const DEFAULT_TIMEOUT_S: i64 = 30
+const MAX_TIMEOUT_S: i64 = 120
+/// How long open pipes may drain once the shell exits.
+const DRAIN_NS: u64 = 1_000_000_000
+/// How often a silent command is checked for having exited.
+const EXIT_CHECK_NS: u64 = 50_000_000
+/// Bytes kept from each end of a long output.
+const KEEP_BYTES: u64 = 4096
+
+@derive(std.Json)
+priv struct ShellArgs { command: Option<str>, timeout: Option<i64> }
+
+/// The first and last [[KEEP_BYTES]] of a stream.
+struct HeadTail {
+    priv head: std.bytes.Bytes,
+    priv tail: std.bytes.Bytes,
+    priv total: u64,
+}
+
+fn HeadTail.new() -> HeadTail {
+    HeadTail { head: std.bytes.Bytes.new(), tail: std.bytes.Bytes.new(), total: 0 }
+}
+
+/// Appends `chunk`, dropping what falls between head and tail.
+fn HeadTail.add(mut h: HeadTail, chunk: [u8]) {
+    h.total += chunk.len()
+    let to_head = std.num.min(KEEP_BYTES - h.head.len(), chunk.len())
+    h.head.push_bytes(chunk[..to_head])
+    h.tail.push_bytes(chunk[to_head..])
+    if h.tail.len() > KEEP_BYTES {
+        h.tail.consume(h.tail.len() - KEEP_BYTES)
+    }
+}
+
+/// The kept text, saying how many bytes were dropped.
+fn HeadTail.text(h: HeadTail) -> str {
+    let kept = h.head.len() + h.tail.len()
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(h.head.view_of())
+    if h.total > kept {
+        out.push_str("\n\n[... ${h.total - kept} bytes collapsed — showing first ${h.head.len()} and last ${h.tail.len()} bytes ...]\n\n")
+    }
+    out.push_bytes(h.tail.view_of())
+    out.into_str_lossy()
+}
+
+/// How a command's run ended.
+priv enum Ended {
+    Exited { exit: std.sys.Exit },
+    /// The shell exited; a child still holds its output.
+    Held { exit: std.sys.Exit },
+    TimedOut,
+    Cancelled,
+    Broken { why: str },
+}
+
+const CANCELLED: str = "Error: cancelled"
+
+/// A command to approve; `reason` says what is risky.
+struct ShellQuestion { command: str, reason: str }
+
+/// Returns what to ask before running, or `.None`.
+fn shell_question(guard: Guard, args_json: str) -> Option<ShellQuestion> {
+    // Arguments that do not decode are refused by run_shell.
+    let .Ok(args) = try std.json.decode<ShellArgs>(args_json) else { return .None }
+    let command = args.command ?? ""
+    if shown_command(command).is_empty() {
+        return .None
+    }
+    let reason = match guard.check(command) {
+        .Some(refusal) => match refusal.class {
+            .Search => return .None,
+            .FileWrite => "writes project files outside the edit flow",
+            .Destructive => "destructive command",
+        },
+        .None => "",
+    }
+    .Some(ShellQuestion { command, reason })
+}
+
+/// Returns `command` without the outer blanks a shell skips.
+fn shown_command(command: str) -> str {
+    std.text.trim_matches(command, " \t\n")
+}
+
+/// Runs a command until done or cancelled; `approved` skips refusals.
+fn run_shell(project: Project, args_json: str, approved: bool) -> ToolResult needs { std.sys.Process, std.sys.Clock } {
+    let args = try { std.json.decode<ShellArgs>(args_json)? } catch {
+        bad => return invalid_arguments(bad),
+    }
+    let text = args.command ?? ""
+    if text.is_empty() {
+        return tool_error("Error: command is required")
+    }
+    if project.guard.check(text) is .Some(refusal) && (!approved || refusal.class is .Search) {
+        return tool_error(refusal.message)
+    }
+    let seconds = timeout_seconds(args.timeout ?? 0)
+
+    let command = std.sys.Command {
+        args: ["-c", text], cwd: project.root.clone(), env: .Some(project.environment.clone()), ..std.sys.command("sh")
+    }
+    let (ended, shown) = try { run_child(command, .MergeStdout, seconds.to_u64() * 1_000_000_000)? } catch {
+        std.sys.IoError { kind, .. } => return tool_error("Error: start the shell: ${kind.message()}"),
+    }
+    let failed = !(ended is .Exited(.Code(0)))
+    ToolResult { content: result_text(ended, move shown, seconds), failed }
+}
+
+/// Runs `command` up to `limit_ns`; returns its end and output.
+fn run_child(command: std.sys.Command, move stderr: std.sys.Stream, limit_ns: u64) -> (Ended, str)
+    needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let options = std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Capture, stderr, own_group: true, reset_sigpipe: true, detached: false,
+    }
+    let child = std.sys.spawn_io(command, options)?
+    let output = HeadTail.new()
+    let ended = watch(mut child, mut output, std.sys.Clock.now() + limit_ns)
+    if ended is .Exited(_) {
+        // The exit is known; a failed close is dropped.
+        let _closed = try child.close_exit()
+    } else {
+        child.abort()
+    }
+    (ended, output.text())
+}
+
+/// Returns the seconds to allow; `asked` 0 is none.
+fn timeout_seconds(asked: i64) -> i64 {
+    if asked > 0 { std.num.min(asked, MAX_TIMEOUT_S) } else { DEFAULT_TIMEOUT_S }
+}
+
+/// Returns nib's environment plus the variables that name `root`.
+fn shell_environment(root: str) -> Vec<str> needs { std.sys.Env } {
+    let env = [environment_entry(pair) for pair in std.sys.Env.vars_bytes()]
+    env.push("NIB_PROJECT_DIR=$root")
+    env.push("CLAUDE_PROJECT_DIR=$root")
+    env
+}
+
+priv fn environment_entry(pair: std.sys.EnvEntryBytes) -> str {
+    "${std.text.from_utf8_lossy(pair.key)}=${std.text.from_utf8_lossy(pair.value)}"
+}
+
+/// Reads `child` into `output` until it ends or `deadline` passes.
+priv fn watch(mut child: std.sys.IoChild, mut output: HeadTail, deadline: u64) -> Ended needs { std.sys.Clock } {
+    let exit: Option<std.sys.Exit> = .None
+    let until = deadline
+    let chunk = std.bytes.Bytes.new()
+    loop {
+        if std.tasks.scope_cancelled() {
+            return .Cancelled
+        }
+        let now = std.sys.Clock.now()
+        if now >= until {
+            return if exit is .Some(done) { .Held(done) } else { .TimedOut }
+        }
+        chunk.clear()
+        match try child.read_stdout_within(mut chunk, std.num.min(until - now, EXIT_CHECK_NS)) {
+            .Ok(0) => break,
+            .Ok(_) => output.add(chunk),
+            .Err(e) => if !(e.kind is .TimedOut) && !std.tasks.scope_cancelled() {
+                return .Broken(e.kind.message())
+            },
+        }
+        if exit is .None {
+            exit = try { child.try_wait()? } catch { e => return .Broken(e.kind.message()) }
+            if exit is .Some(_) {
+                until = std.sys.Clock.now() + DRAIN_NS
+            }
+        }
+    }
+    if exit is .Some(done) {
+        return .Exited(done)
+    }
+    // The output is closed; the shell itself may still run.
+    match try child.wait_within(deadline.saturating_sub(std.sys.Clock.now())) {
+        .Ok(.Some(done)) => .Exited(done),
+        .Ok(.None) => if std.tasks.scope_cancelled() { .Cancelled } else { .TimedOut },
+        .Err(e) => .Broken(e.kind.message()),
+    }
+}
+
+/// Words the tool result.
+priv fn result_text(ended: Ended, move output: str, seconds: i64) -> str {
+    match ended {
+        .Exited(.Code(0)) => if output.is_empty() { "(no output)" } else { output },
+        .Exited(.Code(code)) | .Held(.Code(code)) if code != 0 => "Exit code: $code\n\n$output",
+        .Exited(_) | .Held(.Signal(_)) | .Held(.Unknown) => "Exit code: -1\n\n$output",
+        .Held(_) => "Error: the shell exited but a process it started kept its output open, and was stopped\n\n$output",
+        .TimedOut => "Error: command timed out after ${go_seconds(seconds)}\n\n$output",
+        .Cancelled => CANCELLED,
+        .Broken(why) => "Error: $why\n\n$output",
+    }
+}
+
+/// Formats seconds as Go prints a duration: 1s, 1m0s, 2m0s.
+priv fn go_seconds(seconds: i64) -> str {
+    if seconds < 60 { "${seconds}s" } else { "${seconds / 60}m${seconds % 60}s" }
+}

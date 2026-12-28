@@ -18,6 +18,39 @@ reviews:
         the requirement and the pull request says why. Never propose a
         timer, timeout or polling loop as the fix for a finding; when no
         event exists, say so.
+    # One entry holds every rule for Blood files.
+    - path: "**/*.blood"
+      instructions: |
+        These files are Blood (https://blood-lang.org), at the version that
+        blood/package.blood pins: a young language that is not Rust, Swift or
+        Go. blood/AGENTS.md explains the syntax that looks odd but is right,
+        the runtime traps, and the rules of this folder.
+
+        Leave to the compiler: syntax, types, ownership, unhandled failures,
+        undeclared services, unused code. blood/pre-commit.sh checks them.
+        Never propose syntax from another language, or a std function that
+        neither this folder nor that version's documentation shows. When
+        unsure how to write a fix, describe the problem in words, without a
+        code suggestion.
+
+        Look for:
+        - Text from the model, a command or a server printed without
+          visible, visible_line or escaped.
+        - A way past the shell guard or the approval question, a path that
+          leaves the project, a key in output or in an error.
+        - A trap that text from outside can reach: a slice that cuts a
+          character, an index past the end, overflow, a wrapped conversion.
+        - A failure dropped without a comment saying what is lost.
+        - Behaviour that differs from the Go binary and is neither listed in
+          blood/README.md nor stated in the pull request, and new behaviour
+          without a case in conformance/parity.
+
+        Question every timer: a deadline from std.sys.Clock, a timeout given
+        to std.sys.Poll.wait, a sleep, a polling loop. Ask what event the
+        code is waiting for and whether it can wait on that event instead.
+        The 50 ms exit check in shell.blood is known and explained in
+        blood/AGENTS.md. Never propose a timer, timeout or polling loop as
+        the fix for a finding; when no event exists, say so.
   pre_merge_checks:
     custom_checks:
       - name: "Comments document, never justify"

@@ -1,0 +1,258 @@
+/// Streams answers from an OpenAI-compatible chat-completions endpoint.
+namespace nib
+
+const MAX_TOOL_CALLS: u64 = 128
+const MAX_ARGUMENT_BYTES: u64 = 10_485_760
+const MAX_ERROR_BODY_BYTES: u64 = 2048
+const MAX_DETAIL: u64 = 256
+
+/// The endpoint and the credentials sent to it.
+pub struct Endpoint { pub url: str, pub key: str, pub model: str }
+
+@derive(std.Json)
+pub struct FunctionCall { pub name: str = "", pub arguments: str = "" }
+
+@derive(std.Json)
+pub struct ToolCall {
+    pub id: str = "",
+    @std.Json(rename: "type")
+    pub kind: str = "",
+    pub function: FunctionCall = FunctionCall {},
+}
+
+/// One message of the conversation, as the endpoint reads it.
+@derive(std.Json)
+pub struct Message {
+    pub role: str,
+    @std.Json(omit_empty)
+    pub content: str = "",
+    @std.Json(omit_empty)
+    pub tool_calls: Vec<ToolCall> = [],
+    @std.Json(omit_empty)
+    pub tool_call_id: str = "",
+}
+
+/// A request that failed, worded for the person.
+pub struct ModelError { pub why: str }
+
+/// A failure with the provider's name in front.
+priv fn model_error(why: str) -> ModelError {
+    ModelError { why: "openai-compat: $why" }
+}
+
+@derive(std.Json)
+priv struct FunctionDelta { name: Option<str>, arguments: Option<str> }
+
+@derive(std.Json)
+priv struct CallDelta {
+    index: Option<i64>,
+    id: Option<str>,
+    @std.Json(rename: "type")
+    kind: Option<str>,
+    function: Option<FunctionDelta>,
+}
+
+@derive(std.Json)
+priv struct Delta { content: Option<str>, tool_calls: Option<Vec<CallDelta>> }
+
+@derive(std.Json)
+priv struct Choice { delta: Option<Delta>, finish_reason: Option<str> }
+
+@derive(std.Json)
+priv struct Chunk { choices: Option<Vec<Choice>>, error: Option<std.json.Value> }
+
+/// Returns `base` without trailing slashes: HTTPS, or HTTP on loopback.
+pub fn check_endpoint(base: str) -> str fails { ModelError } {
+    let trimmed = base[..std.text.rskip_bytes(base, base.len(), { b => b == '/' })].clone()
+    // The address is not shown: "@" may follow a password.
+    if ["@", "#", "?", "\\", " ", "\t", "\n", "\r"].any({ mark => trimmed.contains(mark) }) {
+        fail ModelError { why: "LLM_BASE_URL is not a plain URL: write only scheme, host, port and path" }
+    }
+    let url = try { http.parse_url(trimmed)? } catch {
+        _ => fail ModelError { why: "LLM_BASE_URL is not a URL: $base" },
+    }
+    let loopback = ["127.0.0.1", "localhost"].any { host => host == url.host }
+    if url.scheme is .Http && !loopback {
+        fail ModelError { why: "LLM_BASE_URL $base: use https; plain http is only for 127.0.0.1 and localhost" }
+    }
+    trimmed
+}
+
+/// Returns the request; `max_tokens` 0 leaves the limit out.
+priv fn request_for(at: Endpoint, messages: Vec<Message>, max_tokens: u64) -> http.ClientRequest fails { ModelError } {
+    let limit = if max_tokens > 0 { ",\"max_tokens\":$max_tokens" } else { "" }
+    let body = "{\"model\":${std.json.encode(at.model)},\"messages\":${std.json.encode(messages)},\"stream\":true,\"tools\":$TOOLS_JSON,\"stream_options\":{\"include_usage\":true}$limit}"
+    try {
+        http.ClientRequest.post("${at.url}/chat/completions")
+            .with_json_body(body)
+            .with_bearer(at.key)?
+            .with_header("Accept", "text/event-stream")?
+            .with_timeout(http.ClientTimeout.streaming())
+    } catch {
+        _ => fail ModelError { why: "LLM_API_KEY cannot be sent in a header" },
+    }
+}
+
+/// Fails when `at`'s key cannot be sent.
+pub fn check_key(at: Endpoint) fails { ModelError } {
+    let _request = request_for(at, [], 0)?
+}
+
+/// Streams one turn; `answer` keeps partial text on failure.
+fn ask(at: Endpoint, messages: Vec<Message>, max_tokens: u64, mut answer: Transcript, run: std.tasks.CancelToken) -> Reply
+    needs { Frontend, http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks }
+    fails { ModelError } {
+    let request = request_for(at, messages, max_tokens)?
+    let config = http.StreamConfig { allow_http: true, allow_private_ips: true, ..http.StreamConfig.default() }
+    let stream = try { http.HttpStream.open_with_cancel(request, config, run)? } catch {
+        e => fail model_error("http request: ${e.describe()}"),
+    }
+    defer http.HttpStream.close(move stream)
+    if stream.status() != 200 {
+        fail refused(stream.status(), error_body(mut stream, run))
+    }
+
+    let parser = http.SseParser.new()
+    let reply = Reply {}
+    let answered = false
+    loop {
+        let event = try { stream.next_sse_with_cancel(mut parser, run)? } catch {
+            e => fail model_error("read stream: ${e.describe()}"),
+        }
+        // A clean end also ends the event being read.
+        let data = if event is .Some(got) { got.data } else { last_event(mut parser) }
+        if !data.is_empty() {
+            answered = true
+            if data == "[DONE]" {
+                break
+            }
+            let chunk = try { std.json.decode<Chunk>(data)? } catch {
+                std.json.Bad { at: byte, expected, .. } => fail model_error("unreadable event: want $expected at byte $byte"),
+            }
+            reply.merge(chunk, mut answer)?
+        }
+        if event is .None {
+            break
+        }
+    }
+    if !answered {
+        fail model_error("the endpoint answered without an event stream")
+    }
+    reply
+}
+
+/// Returns the data of an event no blank line ended.
+priv fn last_event(mut parser: http.SseParser) -> str {
+    let at: u64 = 0
+    // Data the parser cannot end is dropped with it.
+    let ended = (try parser.step(b"\n\n", mut at)).ok() ?? .None
+    if ended is .Some(event) { event.data } else { "" }
+}
+
+/// One finished turn of the model.
+struct Reply { text: str = "", calls: Vec<ToolCall> = [], truncated: bool = false }
+
+/// Adds `chunk` to the reply; fails on an in-stream error.
+fn Reply.merge(mut r: Reply, chunk: Chunk, mut answer: Transcript) needs { Frontend } fails { ModelError } {
+    if chunk.error is .Some(error) {
+        fail model_error("stream error: ${detail_of(error)}")
+    }
+    let choices = chunk.choices ?? []
+    if choices.is_empty() {
+        return
+    }
+    if (choices[0].finish_reason ?? "") == "length" {
+        r.truncated = true
+    }
+    let .Some(delta) = choices[0].delta else { return }
+    if delta.content is .Some(text) {
+        r.text.push(text)
+        answer.add(text)
+        Frontend.text(text)
+    }
+    for part in delta.tool_calls ?? [] {
+        r.merge_call(part)?
+    }
+}
+
+/// Adds one piece of a tool call at its index.
+priv fn Reply.merge_call(mut r: Reply, part: CallDelta) fails { ModelError } {
+    let limits = "tool call stream exceeded limits (max $MAX_TOOL_CALLS calls, $MAX_ARGUMENT_BYTES arg bytes)"
+    let index = part.index ?? 0
+    if index < 0 || index.to_u64() >= MAX_TOOL_CALLS {
+        fail model_error(limits)
+    }
+    let at = index.to_u64()
+    if at >= r.calls.len() {
+        r.calls.append_move(Vec.filled(at + 1 - r.calls.len(), ToolCall {}))
+    }
+    if part.id is .Some(id) && !id.is_empty() {
+        r.calls[at].id = id.clone()
+    }
+    if part.kind is .Some(kind) && !kind.is_empty() {
+        r.calls[at].kind = kind.clone()
+    }
+    let .Some(function) = part.function else { return }
+    if function.name is .Some(name) && !name.is_empty() {
+        r.calls[at].function.name = name.clone()
+    }
+    if function.arguments is .Some(piece) {
+        if r.calls[at].function.arguments.len() + piece.len() > MAX_ARGUMENT_BYTES {
+            fail model_error(limits)
+        }
+        r.calls[at].function.arguments.push(piece)
+    }
+}
+
+/// Reads a refusal's body, at most [[MAX_ERROR_BODY_BYTES]].
+priv fn error_body(mut stream: http.HttpStream, run: std.tasks.CancelToken) -> str
+    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
+    let body = std.bytes.Bytes.new()
+    while body.len() < MAX_ERROR_BODY_BYTES {
+        // A body cut short still words the error.
+        let .Ok(.Some(chunk)) = try stream.next_chunk_with_cancel(run) else { break }
+        body.push_bytes(chunk)
+    }
+    body.into_str_lossy()
+}
+
+/// Words a non-200 answer.
+priv fn refused(status: u16, body: str) -> ModelError {
+    let error: Option<std.json.Value> = match try std.json.decode<Chunk>(body) {
+        .Ok(chunk) => chunk.error,
+        .Err(_) => .None,
+    }
+    // Plain text is not shown: it may repeat the key.
+    let plain = if status == 401 { "status 401" } else { visible_line(body, MAX_DETAIL) }
+    let detail = if error is .Some(value) { detail_of(value) } else { plain }
+    if status == 401 {
+        return ModelError { why: "openai-compat authentication failed ($detail) — re-authenticate, then restart" }
+    }
+    model_error("api error: status $status: ${if detail.is_empty() { "(empty body)" } else { detail }}")
+}
+
+/// Words a provider's error value: its code and message.
+priv fn detail_of(error: std.json.Value) -> str {
+    if error is .Str(text) {
+        return visible_line(text, MAX_DETAIL)
+    }
+    let message = member_text(error, "message")
+    let code = member_text(error, "code")
+    if code.is_empty() {
+        code = member_text(error, "type")
+    }
+    if message.is_empty() {
+        message = "(no message)"
+    }
+    if code.is_empty() { message } else { "$code: $message" }
+}
+
+/// A member's text or number, else "".
+priv fn member_text(object: std.json.Value, key: str) -> str {
+    match object.get_view(key) {
+        .Some(.Str(text)) => visible_line(text, MAX_DETAIL),
+        .Some(.Number(n)) => n.text.clone(),
+        _ => "",
+    }
+}
+

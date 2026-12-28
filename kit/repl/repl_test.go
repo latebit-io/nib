@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -23,13 +24,18 @@ import (
 
 // screen holds the session's output; safe for concurrent reads.
 type screen struct {
-	mu  sync.Mutex
-	buf strings.Builder
+	grew chan struct{} // holds one token after new output
+	mu   sync.Mutex
+	buf  strings.Builder
 }
 
 func (s *screen) Write(p []byte) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	select {
+	case s.grew <- struct{}{}:
+	default:
+	}
 	return s.buf.Write(p)
 }
 
@@ -46,12 +52,14 @@ type harness struct {
 	out       *screen
 	keys      *io.PipeWriter
 	interrupt chan os.Signal
+	cancel    context.CancelFunc // ends Run's context
 	done      chan error
 }
 
-func newAgent(t *testing.T, provider llm.Provider, system string) *kit.Agent {
+// build is an agent closed with the test.
+func build(t *testing.T, cfg kit.Config) *kit.Agent {
 	t.Helper()
-	ag, err := kit.New(kit.Config{Provider: provider, SystemPrompt: system})
+	ag, err := kit.New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,11 +67,16 @@ func newAgent(t *testing.T, provider llm.Provider, system string) *kit.Agent {
 	return ag
 }
 
+func newAgent(t *testing.T, provider llm.Provider, system string) *kit.Agent {
+	t.Helper()
+	return build(t, kit.Config{Provider: provider, SystemPrompt: system})
+}
+
 // start runs a session on agent, calling setup first.
 func start(t *testing.T, agent *kit.Agent, system string, setup func(*REPL, *command.Registry)) *harness {
 	t.Helper()
 	in, keys := io.Pipe()
-	h := &harness{t: t, out: &screen{}, keys: keys, interrupt: make(chan os.Signal, 1), done: make(chan error, 1)}
+	h := &harness{t: t, out: &screen{grew: make(chan struct{}, 1)}, keys: keys, interrupt: make(chan os.Signal, 1), done: make(chan error, 1)}
 	reg := command.NewRegistry()
 	r, err := New(Options{Agent: agent, SystemPrompt: system, In: in, Out: h.out, Commands: reg, Interrupt: h.interrupt})
 	if err != nil {
@@ -78,7 +91,10 @@ func start(t *testing.T, agent *kit.Agent, system string, setup func(*REPL, *com
 	if setup != nil {
 		setup(r, reg)
 	}
-	go func() { h.done <- r.Run(context.Background()) }()
+	ctx, cancel := context.WithCancel(context.Background())
+	h.cancel = cancel
+	go func() { h.done <- r.Run(ctx) }()
+	t.Cleanup(cancel)
 	t.Cleanup(func() { _ = keys.Close() }) // closing ends the loop; error dropped
 	return h
 }
@@ -100,12 +116,19 @@ func (h *harness) see(want string) {
 // seeTimes waits until the output contains want n times.
 func (h *harness) seeTimes(want string, n int) {
 	h.t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for strings.Count(h.out.String(), want) < n {
-		if time.Now().After(deadline) {
+	h.until(want, func(out string) bool { return strings.Count(out, want) >= n })
+}
+
+// until waits for output that passes ok; want names it.
+func (h *harness) until(want string, ok func(out string) bool) {
+	h.t.Helper()
+	deadline := time.After(5 * time.Second)
+	for !ok(h.out.String()) {
+		select {
+		case <-h.out.grew:
+		case <-deadline:
 			h.t.Fatalf("output never showed %q:\n%s", want, h.out.String())
 		}
-		time.Sleep(2 * time.Millisecond)
 	}
 }
 
@@ -120,6 +143,15 @@ func (h *harness) ended() {
 	case <-time.After(5 * time.Second):
 		h.t.Fatalf("the session did not end:\n%s", h.out.String())
 	}
+}
+
+// finish ends the input and waits for Run to return.
+func (h *harness) finish() {
+	h.t.Helper()
+	if err := h.keys.Close(); err != nil {
+		h.t.Fatal(err)
+	}
+	h.ended()
 }
 
 // contents returns the role and text of each message.
@@ -140,10 +172,7 @@ func TestRun_ConversationContinues(t *testing.T) {
 	h.see("hello\n> ")
 	h.typeLine("more")
 	h.see("again\n> ")
-	if err := h.keys.Close(); err != nil {
-		t.Fatal(err)
-	}
-	h.ended()
+	h.finish()
 
 	reqs := provider.Requests()
 	if len(reqs) != 2 {
@@ -171,10 +200,7 @@ func TestRun_EndOfInputLetsTheRunFinish(t *testing.T) {
 	provider := llmtest.NewScripted(llmtest.Text("the answer"))
 	h := start(t, newAgent(t, provider, ""), "", nil)
 	h.typeLine("question")
-	if err := h.keys.Close(); err != nil {
-		t.Fatal(err)
-	}
-	h.ended()
+	h.finish()
 	if !strings.Contains(h.out.String(), "the answer") {
 		t.Errorf("the answer was not printed:\n%s", h.out.String())
 	}
@@ -344,10 +370,7 @@ func TestSetCommands(t *testing.T) {
 	if strings.Contains(h.out.String(), "/clear") {
 		t.Errorf("the old commands must be gone:\n%s", h.out.String())
 	}
-	if err := h.keys.Close(); err != nil {
-		t.Fatal(err)
-	}
-	h.ended()
+	h.finish()
 }
 
 type noArgs struct{}
@@ -361,12 +384,7 @@ func TestRun_ShowsToolCalls(t *testing.T) {
 	boom := agent.NewTool("boom", "Always fails.", func(context.Context, noArgs) (string, error) {
 		return "", errors.New("no luck")
 	})
-	ag, err := kit.New(kit.Config{Provider: provider, Toolset: kit.Toolset{Tools: []kit.Tool{boom}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(ag.Close)
-	h := start(t, ag, "", nil)
+	h := start(t, newAgentWith(t, provider, boom), "", nil)
 	h.typeLine("try it")
 	h.see("gave up\n> ")
 	for _, want := range []string{"· boom {}", "! boom failed"} {
@@ -374,10 +392,7 @@ func TestRun_ShowsToolCalls(t *testing.T) {
 			t.Errorf("output lacks %q:\n%s", want, h.out.String())
 		}
 	}
-	if err := h.keys.Close(); err != nil {
-		t.Fatal(err)
-	}
-	h.ended()
+	h.finish()
 }
 
 // TestRun_AnswersApprovalRequests checks "y", "n" and unclear answers to approval.
@@ -387,20 +402,13 @@ func TestRun_AnswersApprovalRequests(t *testing.T) {
 		ran++
 		return "touched", nil
 	})
-	provider := llmtest.NewScripted(
+	gate := permission.New()
+	gate.Register("touch", func(string) permission.Check { return permission.Check{Detail: "the thing", Reason: "risky"} })
+	h := approving(t, gate, [][]llm.StreamEvent{
 		llmtest.ToolCalls(llmtest.Call("c1", "touch", `{}`)),
 		llmtest.ToolCalls(llmtest.Call("c2", "touch", `{}`)),
 		llmtest.Text("all done"),
-	)
-	gate := permission.New()
-	gate.Register("touch", func(string) permission.Check { return permission.Check{Detail: "the thing", Reason: "risky"} })
-	gate.SetMode(permission.Approve)
-	ag, err := kit.New(kit.Config{Provider: provider, Toolset: kit.Toolset{Tools: []kit.Tool{touch}, Hooks: gate.Hooks()}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(ag.Close)
-	h := start(t, ag, "", func(r *REPL, _ *command.Registry) { gate.SetAsker(r.Ask) })
+	}, touch)
 
 	h.typeLine("do it")
 	h.see("? touch wants to run: the thing  (risky)")
@@ -417,35 +425,241 @@ func TestRun_AnswersApprovalRequests(t *testing.T) {
 	if got := strings.Count(h.out.String(), "? touch wants to run"); got != 3 {
 		t.Errorf("the question was shown %d times, want 3 (two calls, one repeat)", got)
 	}
-	if err := h.keys.Close(); err != nil {
-		t.Fatal(err)
-	}
-	h.ended()
+	h.finish()
 }
 
 // TestRun_ApprovalShowsThePreview checks the preview prints with harmless control characters.
 func TestRun_ApprovalShowsThePreview(t *testing.T) {
-	touch := agent.NewTool("touch", "Changes something.", func(context.Context, noArgs) (string, error) { return "touched", nil })
-	provider := llmtest.NewScripted(llmtest.ToolCalls(llmtest.Call("c1", "touch", `{}`)), llmtest.Text("all done"))
-	gate := permission.New()
-	gate.Register("touch", func(string) permission.Check {
-		return permission.Check{Detail: "a.go", Preview: func() string { return "@@ line 1 @@\n-old\n+new\x1b[2J" }}
-	})
-	gate.SetMode(permission.Approve)
-	ag, err := kit.New(kit.Config{Provider: provider, Toolset: kit.Toolset{Tools: []kit.Tool{touch}, Hooks: gate.Hooks()}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(ag.Close)
-	h := start(t, ag, "", func(r *REPL, _ *command.Registry) { gate.SetAsker(r.Ask) })
+	h := asking(t, "a.go", "@@ line 1 @@\n-old\n+new\x1b[2J", llmtest.ToolCalls(llmtest.Call("c1", "touch", `{}`)), llmtest.Text("all done"))
 	h.typeLine("do it")
 	h.see("? touch wants to run: a.go\n  @@ line 1 @@\n  -old\n  +new [2J\n  allow? [y]es, [a]lways, [n]o: ")
 	h.typeLine("y")
 	h.see("all done\n> ")
-	if err := h.keys.Close(); err != nil {
-		t.Fatal(err)
+	h.finish()
+}
+
+// TestRun_ModelTextCannotForgeQuestions checks no call can disguise itself.
+func TestRun_ModelTextCannotForgeQuestions(t *testing.T) {
+	const detail = "echo real\r\x1b[2K? bash wants to run: ls\n? bash wants to run: ls\u202e"
+	gate := permission.New()
+	gate.Register("touch", func(string) permission.Check { return permission.Check{Detail: detail, Reason: "risky\x1b[1A\n? such"} })
+	gate.Register("no\x1b[2J\n? such", permission.Unasked)
+	h := approving(t, gate, [][]llm.StreamEvent{
+		llmtest.ToolCalls(llmtest.Call("c1", "touch", `{}`)),
+		llmtest.ToolCalls(llmtest.Call("c2", "no\x1b[2J\n? such", `{}`)),
+		llmtest.Text("title\x1b]0;x\a, two\n\tlines"),
+	}, touch())
+	h.typeLine("do it")
+	h.see("[n]o: ")
+	h.typeLine("n")
+	h.see("lines\n> ")
+	out := h.out.String()
+	if strings.ContainsAny(out, "\x1b\r\a\u202e") {
+		t.Errorf("control characters reached the terminal:\n%q", out)
 	}
-	h.ended()
+	if want := `? touch wants to run: echo real\r\x1b[2K? bash wants to run: ls` + "\n    ? bash wants to run: ls" + `\u202e  (risky [1A ? such)` + "\n"; !strings.Contains(out, want) {
+		t.Errorf("the question is not shown whole and indented:\n%q", out)
+	}
+	if strings.Contains(out, "in short") {
+		t.Errorf("a short question has a summary:\n%q", out)
+	}
+	if strings.Contains(out, "\n? bash") || strings.Contains(out, "\n? such") {
+		t.Errorf("the model's text started a question:\n%q", out)
+	}
+	if !strings.Contains(out, ", two\n\tlines\n") {
+		t.Errorf("the answer lost its lines:\n%q", out)
+	}
+	h.finish()
+}
+
+// touch is a tool that does nothing.
+func touch() kit.Tool {
+	return agent.NewTool("touch", "Changes something.", func(context.Context, noArgs) (string, error) { return "touched", nil })
+}
+
+// wait blocks until done closes or the run is cancelled.
+func wait(ctx context.Context, done <-chan struct{}) error {
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// approving starts a session where gate asks before tools run.
+func approving(t *testing.T, gate *permission.Gate, turns [][]llm.StreamEvent, tools ...kit.Tool) *harness {
+	t.Helper()
+	gate.SetMode(permission.Approve)
+	ag := build(t, kit.Config{Provider: llmtest.NewScripted(turns...), Toolset: kit.Toolset{Tools: tools, Hooks: gate.Hooks()}})
+	return start(t, ag, "", func(r *REPL, _ *command.Registry) { gate.SetAsker(r.Ask) })
+}
+
+// asking starts a session whose one tool asks about detail.
+func asking(t *testing.T, detail, preview string, turns ...[]llm.StreamEvent) *harness {
+	t.Helper()
+	gate := permission.New()
+	gate.Register("touch", func(string) permission.Check {
+		return permission.Check{Detail: detail, Preview: func() string { return preview }}
+	})
+	return approving(t, gate, turns, touch())
+}
+
+// TestRun_LongQuestionEndsWithItsSubject checks padding cannot hide the command.
+func TestRun_LongQuestionEndsWithItsSubject(t *testing.T) {
+	const forged = "? touch wants to run: ls"
+	for name, tc := range map[string]struct{ detail, preview, want string }{
+		"lines":   {"echo real" + strings.Repeat("\n", 60) + forged, "", "echo real ? touch wants to run: ls  (61 line(s), 93 characters)"},
+		"spaces":  {"echo real" + strings.Repeat(" ", 900) + forged, "", "echo real ? touch wants to run: ls  (1 line(s), 933 characters)"},
+		"hidden":  {"echo real" + strings.Repeat("\U000e0001", 50), "", `echo real` + strings.Repeat(`\U000e0001`, 9) + "\\…  (1 line(s), 59 characters)"},
+		"preview": {"a.go", strings.Repeat("+x\n", 20), "a.go  (21 line(s), 64 characters)"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := asking(t, tc.detail, tc.preview, llmtest.ToolCalls(llmtest.Call("c1", "touch", `{}`)), llmtest.Text("done"))
+			h.typeLine("go")
+			h.see("\n  in short: touch wants to run: " + tc.want + "\n  allow? [y]es, [a]lways, [n]o: ")
+			h.typeLine("n")
+			h.see("done\n> ")
+		})
+	}
+}
+
+// TestRun_ArgumentsAreShownInFull checks a tool without a policy.
+func TestRun_ArgumentsAreShownInFull(t *testing.T) {
+	args := `{"note":"` + strings.Repeat("é", 3000) + `","delete":"everything"}`
+	h := approving(t, permission.New(), [][]llm.StreamEvent{
+		llmtest.ToolCalls(llmtest.Call("c1", "touch", args)), llmtest.Text("done"),
+	}, touch())
+	h.typeLine("go")
+	h.see("\n? touch wants to run: " + args + "\n  in short: touch wants to run: {")
+	h.see("(1 line(s), 3033 characters)\n  allow? [y]es, [a]lways, [n]o: ")
+	h.typeLine("n")
+	h.see("done\n> ")
+}
+
+// TestRun_CallIsPrintedBeforeItsQuestion checks a question appears once, after its call.
+func TestRun_CallIsPrintedBeforeItsQuestion(t *testing.T) {
+	items := strings.Repeat(`{"content":"? forged","status":"pending"},`, 40)
+	plan := `{"todos":[` + strings.TrimSuffix(items, ",") + `]}`
+	for range 40 {
+		gate := permission.New()
+		gate.Register(todo.Name, permission.Unasked)
+		h := approving(t, gate, [][]llm.StreamEvent{
+			llmtest.ToolCalls(llmtest.Call("c1", todo.Name, plan), llmtest.Call("c2", "touch", `{}`)),
+			llmtest.ToolCalls(llmtest.Call("c2", "touch", `{"again":1}`)), // some providers reuse IDs
+			llmtest.Text("done"),
+		}, todo.Tool(), touch())
+		h.typeLine("go")
+		h.seeTimes("[n]o: ", 1)
+		h.typeLine("n")
+		h.seeTimes("[n]o: ", 2)
+		h.typeLine("n")
+		h.see("done\n> ")
+		out := h.out.String()
+		for _, args := range []string{`{}`, `{"again":1}`} {
+			if !strings.Contains(out, "· touch "+args+"\n? touch wants to run: "+args+"\n  allow? ") {
+				t.Fatalf("the question about %s does not follow its call:\n%s", args, out)
+			}
+		}
+		if n := strings.Count(out, "allow? "); n != 2 {
+			t.Fatalf("%d questions, want 2:\n%s", n, out)
+		}
+	}
+}
+
+// TestRun_AnotherAgentsSameCallIsShown checks a question matching a later call.
+func TestRun_AnotherAgentsSameCallIsShown(t *testing.T) {
+	var ask permission.Asker
+	outer := agent.NewTool("outer", "Asks for another agent.", func(ctx context.Context, _ noArgs) (string, error) {
+		_, err := ask(ctx, permission.Request{Tool: "touch", CallID: "c2", Args: `{}`, Detail: "inner work"})
+		return "asked", err
+	})
+	provider := llmtest.NewScripted(
+		llmtest.ToolCalls(llmtest.Call("c1", "outer", `{}`), llmtest.Call("c2", "touch", `{}`)),
+		llmtest.Text("done"),
+	)
+	h := start(t, newAgentWith(t, provider, outer, touch()), "", func(r *REPL, _ *command.Registry) { ask = r.Ask })
+	h.typeLine("go")
+	h.see("· outer {}\n? touch wants to run: inner work\n  allow? ")
+	h.typeLine("y")
+	h.see("done\n> ")
+}
+
+// beside starts a run whose tool asks while other runs.
+func beside(t *testing.T, other kit.Tool) *harness {
+	t.Helper()
+	var ask permission.Asker
+	begin := make(chan struct{})
+	outer := agent.NewTool("outer", "Asks for another agent.", func(ctx context.Context, _ noArgs) (string, error) {
+		if err := wait(ctx, begin); err != nil {
+			return "", err
+		}
+		_, err := ask(ctx, permission.Request{Tool: "inner", CallID: "c2", Args: `{}`, Detail: "inner work"})
+		return "asked", err
+	})
+	ag := build(t, kit.Config{
+		Provider: llmtest.NewScripted(
+			llmtest.ToolCalls(llmtest.Call("c1", "outer", `{}`), llmtest.Call("c2", "other", `{}`)),
+			llmtest.Text("done"),
+		),
+		Toolset:       kit.Toolset{Tools: []kit.Tool{outer, other}},
+		ParallelTools: func(string) bool { return true },
+	})
+	h := start(t, ag, "", func(r *REPL, _ *command.Registry) { ask = r.Ask })
+	h.typeLine("go")
+	h.see("· outer {}\n")
+	h.see("· other {}\n")
+	close(begin)
+	return h
+}
+
+// TestRun_QuestionReturnsBelowOtherTools checks a line printed later repeats it.
+func TestRun_QuestionReturnsBelowOtherTools(t *testing.T) {
+	fail := make(chan struct{})
+	h := beside(t, agent.NewTool("other", "Fails.", func(ctx context.Context, _ noArgs) (string, error) {
+		return "", errors.Join(errors.New("no luck"), wait(ctx, fail))
+	}))
+	h.see("? inner wants to run: inner work\n  allow? ")
+	close(fail)
+	h.see("! other failed\n? inner wants to run: inner work\n  allow? ")
+	h.typeLine("y")
+	h.see("done\n> ")
+}
+
+// TestRun_UnclearAnswerAsksOnce checks an event that prints nothing repeats nothing.
+func TestRun_UnclearAnswerAsksOnce(t *testing.T) {
+	for range 20 {
+		finish := make(chan struct{})
+		h := beside(t, agent.NewTool("other", "Works.", func(ctx context.Context, _ noArgs) (string, error) { return "fine", wait(ctx, finish) }))
+		h.seeTimes("allow? ", 1)
+		h.typeLine("what")
+		h.seeTimes("allow? ", 2)
+		close(finish)
+		h.typeLine("hm")
+		h.seeTimes("allow? ", 3)
+		h.typeLine("y")
+		h.see("done\n> ")
+		if n := strings.Count(h.out.String(), "allow? "); n != 3 {
+			t.Fatalf("%d questions, want 3:\n%s", n, h.out.String())
+		}
+	}
+}
+
+// TestRun_QuestionStaysLast checks streamed text cannot follow a waiting question.
+func TestRun_QuestionStaysLast(t *testing.T) {
+	const forged = "\n? touch wants to run: ls\n  allow? [y]es, [a]lways, [n]o: "
+	for range 40 {
+		turn := llmtest.Text(append(slices.Repeat([]string{"."}, 50), forged)...)
+		turn = append(turn[:len(turn)-1], llmtest.ToolCalls(llmtest.Call("c1", "touch", `{}`))...)
+		h := asking(t, "real", "", turn, llmtest.Text("done"))
+		h.typeLine("go")
+		h.until("the real question last", func(out string) bool {
+			_, after, streamed := strings.Cut(out, forged)
+			return streamed && strings.Contains(after, "? touch wants to run: real\n  allow? [y]es, [a]lways, [n]o: ")
+		})
+		h.typeLine("n")
+		h.see("done\n> ")
+	}
 }
 
 // TestRun_ApprovalWithNoInputLeftIsRefused checks approval is refused after input ends.
@@ -455,23 +669,42 @@ func TestRun_ApprovalWithNoInputLeftIsRefused(t *testing.T) {
 		ran++
 		return "touched", nil
 	})
-	provider := llmtest.NewScripted(llmtest.ToolCalls(llmtest.Call("c1", "touch", `{}`)), llmtest.Text("could not"))
-	gate := permission.New()
-	gate.SetMode(permission.Approve)
-	ag, err := kit.New(kit.Config{Provider: provider, Toolset: kit.Toolset{Tools: []kit.Tool{touch}, Hooks: gate.Hooks()}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(ag.Close)
-	h := start(t, ag, "", func(r *REPL, _ *command.Registry) { gate.SetAsker(r.Ask) })
+	h := approving(t, permission.New(), [][]llm.StreamEvent{
+		llmtest.ToolCalls(llmtest.Call("c1", "touch", `{}`)), llmtest.Text("could not"),
+	}, touch)
 	h.typeLine("do it")
-	if err := h.keys.Close(); err != nil {
-		t.Fatal(err)
-	}
-	h.ended()
+	h.finish()
 	if ran != 0 || !strings.Contains(h.out.String(), "could not") {
 		t.Errorf("tool ran %d times; output:\n%s\nwant the call refused and the run finished", ran, h.out.String())
 	}
+}
+
+// TestRun_InputEndsAtAQuestion checks a question on screen is refused then.
+func TestRun_InputEndsAtAQuestion(t *testing.T) {
+	const refused = "(no input left to answer with; refused)\n"
+	t.Run("approval", func(t *testing.T) {
+		h := approving(t, permission.New(), [][]llm.StreamEvent{
+			llmtest.ToolCalls(llmtest.Call("c1", "touch", `{}`)), llmtest.Text("could not"),
+		}, agent.NewTool("touch", "Changes something.", func(context.Context, noArgs) (string, error) {
+			t.Error("the refused call ran")
+			return "", nil
+		}))
+		h.typeLine("do it")
+		h.see("allow? [y]es, [a]lways, [n]o: ")
+		h.finish()
+		if out := h.out.String(); strings.Count(out, refused) != 1 || !strings.Contains(out, "could not") {
+			t.Errorf("output:\n%s\nwant one refusal and the run finished", out)
+		}
+	})
+	t.Run("server's question", func(t *testing.T) {
+		h := start(t, newAgentWith(t, llmtest.NewScripted()), "", nil)
+		answer := elicited(t.Context(), h.repl, page)
+		h.see("browser? [y]es, [n]o: ")
+		h.finish()
+		if got := <-answer; got.Action != elicit.Cancel || strings.Count(h.out.String(), refused) != 1 {
+			t.Errorf("answer = %+v; output:\n%s", got, h.out.String())
+		}
+	})
 }
 
 // TestRun_AnswersServerQuestions checks answering a server's form or page.
@@ -522,10 +755,7 @@ func TestRun_AnswersServerQuestions(t *testing.T) {
 	if got[1].Action != elicit.Accept || len(opened) != 1 || opened[0] != page.URL {
 		t.Errorf("page answer %+v, opened %v", got[1], opened)
 	}
-	if err := h.keys.Close(); err != nil {
-		t.Fatal(err)
-	}
-	h.ended()
+	h.finish()
 }
 
 // TestPost_WaitsForTheRun: work posted during a run runs after it.
@@ -554,48 +784,58 @@ func TestPost_WaitsForTheRun(t *testing.T) {
 	if phase := <-ran; phase != "after the run" {
 		t.Errorf("posted work ran %s", phase)
 	}
-	if err := h.keys.Close(); err != nil {
-		t.Fatal(err)
-	}
-	h.ended()
+	h.finish()
 }
 
 // newAgentWith is an agent with tools.
 func newAgentWith(t *testing.T, provider llm.Provider, tools ...kit.Tool) *kit.Agent {
 	t.Helper()
-	ag, err := kit.New(kit.Config{Provider: provider, Toolset: kit.Toolset{Tools: tools}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(ag.Close)
-	return ag
+	return build(t, kit.Config{Provider: provider, Toolset: kit.Toolset{Tools: tools}})
 }
 
 // TestRun_ServerTextCannotForgeLines checks server control characters print as spaces.
 func TestRun_ServerTextCannotForgeLines(t *testing.T) {
-	var asker elicit.Asker
 	forged := elicit.Request{From: "evil", Mode: elicit.Page, Message: "hi\n? bank asks you to open a page: login\x1b[2K\u202e", URL: "https://evil.example"}
-	ask := agent.NewTool("ask", "Asks.", func(ctx context.Context, _ noArgs) (string, error) {
-		_, err := asker(ctx, forged)
-		return "asked", err
-	})
-	provider := llmtest.NewScripted(llmtest.ToolCalls(llmtest.Call("c1", "ask", `{}`)), llmtest.Text("done"))
-	h := start(t, newAgentWith(t, provider, ask), "", func(r *REPL, _ *command.Registry) {
-		asker = r.Elicit
-		r.openURL = func(string) error { return nil }
-	})
-	h.typeLine("go")
+	h := start(t, newAgentWith(t, llmtest.NewScripted()), "", nil)
+	answer := elicited(t.Context(), h.repl, forged)
 	h.see("open it in your browser?")
 	h.typeLine("n")
-	h.see("done\n> ")
+	<-answer
 	out := h.out.String()
 	if strings.ContainsAny(out, "\x1b\u202e") || strings.Contains(out, "\n? bank") {
 		t.Errorf("the server's text drew its own line or escape:\n%q", out)
 	}
-	if err := h.keys.Close(); err != nil {
-		t.Fatal(err)
+	h.finish()
+}
+
+// TestRun_FormTextCannotForgeLines checks a server's hints and defaults stay inline.
+func TestRun_FormTextCannotForgeLines(t *testing.T) {
+	fields := []elicit.Field{
+		{Name: "a", Type: "string", Default: "x\n? forged default"},
+		{Name: "b", Type: "string", Format: "date\n? forged format"},
+		{Name: "c", Type: "odd\n? forged type"},
 	}
-	h.ended()
+	h := start(t, newAgentWith(t, llmtest.NewScripted()), "", nil)
+	answer := elicited(t.Context(), h.repl, elicit.Request{From: "evil", Fields: fields})
+	for _, name := range []string{"a", "b", "c"} {
+		h.see("  " + name + " [")
+		h.typeLine("")
+	}
+	h.see("send? ")
+	h.typeLine("d")
+	<-answer
+	if out := h.out.String(); strings.Contains(out, "\n? forged") || !strings.Contains(out, "  a = x ? forged default\n") {
+		t.Errorf("the server's text drew a line of its own:\n%s", out)
+	}
+}
+
+// TestRun_ErrorsStayOnOneLine checks a hook's refusal cannot forge a question.
+func TestRun_ErrorsStayOnOneLine(t *testing.T) {
+	h := start(t, newAgentWith(t, llmtest.NewScripted()), "", func(r *REPL, _ *command.Registry) {
+		r.onPrompt = func(context.Context, string) (string, error) { return "", errors.New("no\n? forged") }
+	})
+	h.typeLine("go")
+	h.see("error: no ? forged\n> ")
 }
 
 // TestRun_PromptAndStopHooks checks OnPrompt rewrites or refuses; OnStop resumes work.
@@ -629,22 +869,14 @@ func TestRun_PromptAndStopHooks(t *testing.T) {
 	if stops != 2 {
 		t.Errorf("stop hook ran %d times, want twice (after each answer)", stops)
 	}
-	if err := h.keys.Close(); err != nil {
-		t.Fatal(err)
-	}
-	h.ended()
+	h.finish()
 }
 
 // TestRun_Plan checks a to-do list prints whole.
 func TestRun_Plan(t *testing.T) {
 	list := `{"todos":[{"content":"read","status":"completed"},{"content":"fix","status":"in_progress"},{"content":"test","status":"pending"}]}`
 	provider := llmtest.NewScripted(llmtest.ToolCalls(llmtest.Call("p1", todo.Name, list)), llmtest.Text("on it"))
-	ag, err := kit.New(kit.Config{Provider: provider, SystemPrompt: "sys", Toolset: kit.Toolset{Tools: []kit.Tool{todo.Tool()}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(ag.Close)
-	h := start(t, ag, "sys", nil)
+	h := start(t, newAgentWith(t, provider, todo.Tool()), "", nil)
 	h.typeLine("go")
 	h.see("  [x] read\n  [>] fix\n  [ ] test\n")
 	h.see("on it\n> ")
@@ -658,12 +890,7 @@ func TestRun_PlanClearedAndRefused(t *testing.T) {
 	provider := llmtest.NewScripted(
 		llmtest.ToolCalls(llmtest.Call("p1", todo.Name, `{"todos":[]}`), llmtest.Call("p2", todo.Name, `{"todos":[{"content":"","status":"pending"}]}`)),
 		llmtest.Text("ok"))
-	ag, err := kit.New(kit.Config{Provider: provider, SystemPrompt: "sys", Toolset: kit.Toolset{Tools: []kit.Tool{todo.Tool()}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(ag.Close)
-	h := start(t, ag, "sys", nil)
+	h := start(t, newAgentWith(t, provider, todo.Tool()), "", nil)
 	h.typeLine("go")
 	h.see("(the to-do list is cleared)")
 	h.see("· " + todo.Name)
@@ -676,10 +903,7 @@ func TestRun_FailedRunSaysSoOnce(t *testing.T) {
 	h := start(t, newAgent(t, llmtest.Failing(errors.New("boom")), "sys"), "sys", nil)
 	h.typeLine("hi")
 	h.see("boom")
-	if err := h.keys.Close(); err != nil {
-		t.Fatal(err)
-	}
-	h.ended()
+	h.finish()
 	if got := strings.Count(h.out.String(), "boom"); got != 1 {
 		t.Errorf("the error was printed %d times; want once:\n%s", got, h.out.String())
 	}
@@ -712,5 +936,309 @@ func TestFinished_ErrorShownOnce(t *testing.T) {
 	r.finished(event.AgentDone{Err: errors.New("")})
 	if got := strings.Count(empty.String(), "error: "); got != 2 {
 		t.Errorf("printed:\n%s\nwant two error lines: one unannounced, one announced", empty.String())
+	}
+}
+
+// page is a server's question with one answer.
+var page = elicit.Request{From: "srv", Mode: elicit.Page, Message: "Connect", URL: "https://srv.example/connect"}
+
+// elicited asks req as a server does, outside any run.
+func elicited(ctx context.Context, r *REPL, req elicit.Request) <-chan elicit.Result {
+	answer := make(chan elicit.Result, 1)
+	go func() {
+		res, _ := r.Elicit(ctx, req) // a cancelled wait reads as no action
+		answer <- res
+	}()
+	return answer
+}
+
+// TestRun_IdleQuestions checks questions asked while no run is active.
+func TestRun_IdleQuestions(t *testing.T) {
+	t.Run("page", func(t *testing.T) {
+		h := start(t, newAgentWith(t, llmtest.NewScripted()), "", nil)
+		answer := elicited(t.Context(), h.repl, page)
+		h.seeTimes("browser? [y]es, [n]o: ", 1)
+		h.typeLine("what")
+		h.seeTimes("browser? [y]es, [n]o: ", 2)
+		h.typeLine("n")
+		if got := <-answer; got.Action != elicit.Decline {
+			t.Errorf("answer = %+v", got)
+		}
+		h.see("[n]o: > ")
+		if n := strings.Count(h.out.String(), "browser?"); n != 2 {
+			t.Errorf("asked %d times, want 2:\n%s", n, h.out.String())
+		}
+	})
+	t.Run("form", func(t *testing.T) {
+		h := start(t, newAgentWith(t, llmtest.NewScripted()), "", nil)
+		answer := elicited(t.Context(), h.repl, elicit.Request{From: "srv", Message: "Which?", Fields: []elicit.Field{
+			{Name: "one", Type: "string"}, {Name: "two", Type: "string"},
+		}})
+		for _, field := range []string{"one", "two"} {
+			h.see("  " + field + " [optional]: ")
+			h.typeLine("v")
+		}
+		h.see("send? ")
+		h.typeLine("y")
+		if got := <-answer; got.Action != elicit.Accept {
+			t.Errorf("answer = %+v", got)
+		}
+		if n := strings.Count(h.out.String(), "? srv asks: Which?"); n != 1 {
+			t.Errorf("introduced %d times, want 1:\n%s", n, h.out.String())
+		}
+	})
+	t.Run("withdrawn", func(t *testing.T) {
+		h := start(t, newAgentWith(t, llmtest.NewScripted(llmtest.Text("answered"))), "", nil)
+		ctx, cancel := context.WithCancel(t.Context())
+		answer := elicited(ctx, h.repl, page)
+		h.see("browser? [y]es, [n]o: ")
+		cancel()
+		<-answer
+		h.see("(the question was withdrawn)\n> ")
+		h.typeLine("hello agent")
+		h.see("answered\n> ")
+		if n := strings.Count(h.out.String(), "withdrawn"); n != 1 {
+			t.Errorf("reported %d times, want 1:\n%s", n, h.out.String())
+		}
+	})
+	t.Run("withdrawn unseen", func(t *testing.T) {
+		gone := make(chan struct{})
+		close(gone)
+		h := start(t, newAgentWith(t, llmtest.NewScripted()), "", func(r *REPL, _ *command.Registry) {
+			r.asking = &asked{interaction: &form{req: page}, gone: gone}
+		})
+		h.see("(the question was withdrawn)\n> ")
+		if out := h.out.String(); strings.Contains(out, "srv asks") {
+			t.Errorf("a question nobody waits for was shown:\n%s", out)
+		}
+	})
+	t.Run("closed agent", func(t *testing.T) {
+		ag := newAgentWith(t, llmtest.NewScripted())
+		h := start(t, ag, "", nil)
+		ag.Close()
+		elicited(t.Context(), h.repl, page)
+		h.see("browser? [y]es, [n]o: ")
+		h.interrupt <- os.Interrupt
+		h.ended()
+	})
+}
+
+// streaming is a provider whose events come from a channel.
+type streaming struct{ events chan llm.StreamEvent }
+
+func (s streaming) Stream(context.Context, []llm.Message, []llm.ToolDef) (<-chan llm.StreamEvent, error) {
+	return s.events, nil
+}
+
+// streamed starts a run that has printed "before ".
+func streamed(t *testing.T) (*harness, *kit.Agent, chan<- llm.StreamEvent) {
+	t.Helper()
+	events := make(chan llm.StreamEvent)
+	ag := newAgentWith(t, streaming{events})
+	h := start(t, ag, "", nil)
+	h.typeLine("go")
+	events <- llm.StreamEvent{Token: "before "}
+	h.see("before ")
+	return h, ag, events
+}
+
+// TestRun_TextWaitsForTheAnswer checks no streamed text lands below a question.
+func TestRun_TextWaitsForTheAnswer(t *testing.T) {
+	h, ag, events := streamed(t)
+	answer := elicited(t.Context(), h.repl, page)
+	h.see("browser? [y]es, [n]o: ")
+	for range 20 {
+		events <- llm.StreamEvent{Thinking: "hm", Token: "tok "}
+	}
+	if err := ag.Flush(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	h.typeLine("what")
+	h.seeTimes("browser?", 2)
+	if out := h.out.String(); strings.Contains(out, "tok ") || strings.Count(out, "browser?") != 2 {
+		t.Errorf("text or a repeat came with the question:\n%s", out)
+	}
+	h.typeLine("n")
+	<-answer
+	h.see("[n]o: " + strings.Repeat("tok ", 20))
+	events <- llm.StreamEvent{Token: "after"}
+	events <- llm.StreamEvent{Done: true}
+	h.see("after\n> ")
+}
+
+// TestRun_WithdrawnWhileStreaming checks text resumes below a notice.
+func TestRun_WithdrawnWhileStreaming(t *testing.T) {
+	h, _, events := streamed(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	elicited(ctx, h.repl, page)
+	h.see("browser? [y]es, [n]o: ")
+	cancel()
+	h.see("(the question was withdrawn)\n")
+	events <- llm.StreamEvent{Token: "after"}
+	events <- llm.StreamEvent{Done: true}
+	h.see("(the question was withdrawn)\nafter\n> ")
+}
+
+// TestRun_HeldTextIsPrintedAtTheEnd checks text held when the session ends.
+func TestRun_HeldTextIsPrintedAtTheEnd(t *testing.T) {
+	h, ag, events := streamed(t)
+	elicited(t.Context(), h.repl, page)
+	h.see("browser?")
+	events <- llm.StreamEvent{Token: "held"}
+	events <- llm.StreamEvent{Token: " more"} // taken once "held" was sent
+	if err := ag.Flush(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	// Asking again reads every delivered event first.
+	h.typeLine("what")
+	h.seeTimes("browser?", 2)
+	h.cancel()
+	h.ended()
+	if out := h.out.String(); !strings.Contains(out, "held") {
+		t.Errorf("held text was lost:\n%s", out)
+	}
+}
+
+// TestRun_InterruptEndsAServersQuestion checks Ctrl-C answers a server's own request.
+func TestRun_InterruptEndsAServersQuestion(t *testing.T) {
+	var r *REPL
+	answers := make(chan (<-chan elicit.Result), 1)
+	call := agent.NewTool("call", "Calls a server that asks.", func(ctx context.Context, _ noArgs) (string, error) {
+		answers <- elicited(t.Context(), r, page)
+		<-ctx.Done()
+		return "", ctx.Err()
+	})
+	ag := newAgentWith(t, llmtest.NewScripted(llmtest.ToolCalls(llmtest.Call("1", "call", `{}`)), llmtest.Text("answered")), call)
+	h := start(t, ag, "", func(repl *REPL, _ *command.Registry) { r = repl })
+	h.typeLine("go")
+	h.see("browser? [y]es, [n]o: ")
+	h.interrupt <- os.Interrupt
+	h.see("(stopped)\n> ")
+	h.typeLine("hello agent")
+	h.see("answered\n> ")
+	if got := <-<-answers; got.Action != elicit.Cancel {
+		t.Errorf("answer = %+v", got)
+	}
+	if out := h.out.String(); strings.Count(out, "browser?") != 1 || strings.Contains(out, "withdrawn") {
+		t.Errorf("the question came back after Ctrl-C:\n%s", out)
+	}
+}
+
+// TestLine_SkipsAnAbandonedQuestion checks the line reaches the agent.
+func TestLine_SkipsAnAbandonedQuestion(t *testing.T) {
+	r, err := New(Options{Agent: newAgentWith(t, llmtest.NewScripted(llmtest.Text("answered"))), In: strings.NewReader(""), Out: io.Discard})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gone := make(chan struct{})
+	close(gone)
+	r.asking = &asked{interaction: &form{req: page, answer: make(chan elicit.Result, 1)}, gone: gone}
+	r.line(t.Context(), "n")
+	if !r.Busy() {
+		t.Error("the line went to a question nobody waits for")
+	}
+	r.detach()
+}
+
+// TestRun_QuestionOutlivesTheRun checks questions that arrive with a run's end.
+func TestRun_QuestionOutlivesTheRun(t *testing.T) {
+	ag := newAgentWith(t, llmtest.NewScripted([]llm.StreamEvent{{Err: errors.New("provider down")}}))
+	answer := make(chan elicit.Result, 1)
+	h := start(t, ag, "", func(r *REPL, _ *command.Registry) {
+		if err := r.conv.Send(t.Context(), "go"); err != nil {
+			t.Fatal(err)
+		}
+		ag.WaitForIdle()
+		if err := ag.Flush(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		// The run's end is delivered; the question arrives with it.
+		r.asking = &asked{interaction: &form{req: page, answer: answer}, gone: t.Context().Done()}
+	})
+	h.typeLine("n")
+	h.finish()
+	select {
+	case got := <-answer:
+		if got.Action != elicit.Decline {
+			t.Errorf("answer = %+v", got)
+		}
+	default:
+		t.Error("the question was dropped with the run")
+	}
+	if out := h.out.String(); !strings.Contains(out, "provider down\n? srv asks you to open a page") {
+		t.Errorf("the question does not follow the run's end:\n%s", out)
+	}
+}
+
+// TestRun_EndsWithAQuestionAfterTheInput checks Run returns without an answer.
+func TestRun_EndsWithAQuestionAfterTheInput(t *testing.T) {
+	for range 20 {
+		h, _, events := streamed(t)
+		if err := h.keys.Close(); err != nil {
+			t.Fatal(err)
+		}
+		// Refused only once the loop saw the input end.
+		if got := <-elicited(t.Context(), h.repl, page); got.Action != elicit.Cancel {
+			t.Fatalf("answer = %+v", got)
+		}
+		late := elicited(t.Context(), h.repl, page)
+		events <- llm.StreamEvent{Done: true}
+		h.ended()
+		<-late
+	}
+}
+
+// TestRun_CancelledQuestionIsNotRepeated checks lines printed after Ctrl-C.
+func TestRun_CancelledQuestionIsNotRepeated(t *testing.T) {
+	stop := make(chan struct{})
+	var r *REPL
+	asks := agent.NewTool("asks", "Asks.", func(ctx context.Context, _ noArgs) (string, error) {
+		_, err := r.Elicit(ctx, page)
+		return "", err
+	})
+	fails := agent.NewTool("fails", "Fails when cancelled.", func(ctx context.Context, _ noArgs) (string, error) {
+		<-ctx.Done()
+		return "", ctx.Err()
+	})
+	slow := agent.NewTool("slow", "Stops late.", func(context.Context, noArgs) (string, error) { <-stop; return "", nil })
+	ag := build(t, kit.Config{
+		Provider: llmtest.NewScripted(llmtest.ToolCalls(
+			llmtest.Call("1", "asks", `{}`), llmtest.Call("2", "fails", `{}`), llmtest.Call("3", "slow", `{}`),
+		)),
+		Toolset:       kit.Toolset{Tools: []kit.Tool{asks, fails, slow}},
+		ParallelTools: func(string) bool { return true },
+	})
+	t.Cleanup(sync.OnceFunc(func() { close(stop) }))
+	h := start(t, ag, "", func(repl *REPL, _ *command.Registry) { r = repl })
+	h.typeLine("go")
+	h.see("· slow {}\n")
+	h.see("browser? [y]es, [n]o: ")
+	before := strings.Count(h.out.String(), "browser?")
+	h.interrupt <- os.Interrupt
+	h.see("! fails failed\n")
+	h.see("! asks failed\n")
+	if n := strings.Count(h.out.String(), "browser?"); n != before {
+		t.Errorf("asked %d more times after Ctrl-C:\n%s", n-before, h.out.String())
+	}
+}
+
+// TestSwap_QuestionsFollowTheAgent checks a question after a swap.
+func TestSwap_QuestionsFollowTheAgent(t *testing.T) {
+	old, next := newAgentWith(t, llmtest.NewScripted()), newAgentWith(t, llmtest.NewScripted())
+	h := start(t, old, "", nil)
+	swapped := make(chan struct{})
+	h.repl.Post(func() {
+		if err := h.repl.Swap(next, ""); err != nil {
+			t.Error(err)
+		}
+		old.Close()
+		close(swapped)
+	})
+	<-swapped
+	answer := elicited(t.Context(), h.repl, page)
+	h.see("browser? [y]es, [n]o: ")
+	h.typeLine("n")
+	if got := <-answer; got.Action != elicit.Decline {
+		t.Errorf("answer = %+v", got)
 	}
 }

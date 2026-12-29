@@ -90,7 +90,7 @@ func TestPolicies(t *testing.T) {
 	if run("4", `\n  rm -rf build\\ \n`); asked[len(asked)-1].Detail != `rm -rf build\ ` {
 		t.Errorf("request = %+v, want the escaped space kept", asked[len(asked)-1])
 	}
-	// The policy judges the command as the shell runs it.
+	// Unicode spaces are part of the command's first word.
 	for i, space := range []string{"\\u000b", "\\u0085", "\\u00a0", "\\u2003"} {
 		before := len(asked)
 		if run(fmt.Sprint("s", i), space+"grep x; echo y"); len(asked) != before+1 {

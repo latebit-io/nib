@@ -3,21 +3,41 @@ package bash
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
 
 // Bash command guards refuse commands that bypass dedicated tools.
 
+// Parts of a shell word, without separators or redirects.
+const (
+	substitution = `\$\([^()|;&<>]*\)`
+	quoted       = `"(?:` + substitution + `|\\.|[^"\\|;&<>])*"|'[^'|;&<>]*'`
+	wordPart     = `(?:` + substitution + "|`[^`\\s|;&<>][^`|;&<>\n]*`|" + `[^\s|;&<>()])`
+)
+
+// word matches one shell word; an opening quote is honoured.
+const word = `(?:(?:` + quoted + `)` + wordPart + `*|` + wordPart + `+)`
+
 var (
-	// redirectRe matches >, >> or >| and its target.
-	redirectRe = regexp.MustCompile(`>(?:>|\|)?\s*(\S+)`)
+	wordRe = regexp.MustCompile(word)
+
+	// redirectRe matches >, >>, >| or >& and its target.
+	redirectRe = regexp.MustCompile(`>([>|&]?)\s*(` + word + `)`)
+
+	// anyRedirectRe matches a whole redirect, input or output.
+	anyRedirectRe = regexp.MustCompile(`(?:&|\d+)?(?:<{1,3}[&-]?|>[>|&]?)\s*` + word)
+
+	// descriptorRe matches what follows >& to name a descriptor.
+	descriptorRe = regexp.MustCompile("^(?:\\d+-?|-)(?:\\.?[\\\\\"'`}\\],]*$|\\\\[nrt])")
+
+	// teeRe matches tee and its arguments, teeOptionRe one option.
+	teeRe       = regexp.MustCompile(`\btee((?:[ \t]+` + word + `)+)`)
+	teeOptionRe = regexp.MustCompile(`^-[a-zA-Z=-]+$`)
 
 	// inPlaceEditRe matches sed/perl in-place flags, short, combined or --in-place.
 	inPlaceEditRe = regexp.MustCompile(`\b(sed|perl)\b[^|;&]*(?:--in-place|-[a-zA-Z0-9]*i[a-zA-Z0-9.]*)\b`)
-
-	// teeRe matches tee, optional -a, and the first target.
-	teeRe = regexp.MustCompile(`\btee\s+(?:-a\s+)?(\S+)`)
 
 	// searchCmdRe matches a search tool starting any command segment.
 	searchCmdRe = regexp.MustCompile(`(?m)(?:^|[;&|(\n])\s*\b(grep|rg|ripgrep|ag|ack|find)\b`)
@@ -32,21 +52,41 @@ var (
 
 // safeRedirectTarget reports whether target writes no project file.
 func safeRedirectTarget(target string) bool {
-	target = strings.Trim(target, `"'`)
-
-	switch {
-	case strings.HasPrefix(target, "&"):
-		return true // fd dup: >&1, >&2
-	case strings.HasPrefix(target, "/dev/"):
-		return true // /dev/null, /dev/stdout, /dev/stderr, /dev/fd/N
-	case strings.HasPrefix(target, "/tmp/"):
-		return true // scratch space outside the project
-	case strings.HasPrefix(target, "("),
-		strings.HasPrefix(target, ">("):
-		return true // process substitution: >(cmd)
-	default:
+	// The name goes on after a quoted or escaped blank.
+	if strings.HasSuffix(target, `\`) || strings.ContainsAny(target[:1], `"'`) && strings.Count(target, target[:1]) == 1 {
 		return false
 	}
+	path := strings.NewReplacer(`"`, "", "'", "", `\`, "").Replace(target)
+	if !strings.HasPrefix(path, "/dev/") && !strings.HasPrefix(path, "/tmp/") {
+		return false
+	}
+	return !slices.Contains(strings.FieldsFunc(path, func(r rune) bool { return strings.ContainsRune("/{},", r) }), "..")
+}
+
+// teeTargets returns the files every tee in command writes.
+func teeTargets(command string) []string {
+	var targets []string
+	command = anyRedirectRe.ReplaceAllStringFunc(command, func(redirect string) string {
+		// A substitution in its word may hold a tee.
+		if inner := strings.TrimLeft(redirect, "&0123456789<>|- \t\r\n\f"); strings.Contains(inner, "tee") {
+			targets = append(targets, teeTargets(inner)...)
+		}
+		return " "
+	})
+	for _, m := range teeRe.FindAllStringSubmatch(command, -1) {
+		options := true
+		for _, arg := range wordRe.FindAllString(m[1], -1) {
+			if arg[0] == '#' {
+				break // the rest is a comment
+			}
+			if options && teeOptionRe.MatchString(arg) {
+				options = arg != "--"
+				continue
+			}
+			targets = append(targets, arg)
+		}
+	}
+	return targets
 }
 
 // firstLine returns the first line of s, whitespace trimmed.
@@ -154,6 +194,7 @@ func destructiveCommandGuard(command string) string {
 
 // fileWriteGuard returns a message refusing approval-bypassing writes, or "".
 func fileWriteGuard(command string) string {
+	command = strings.ReplaceAll(command, "\\\n", "") // joins continued lines
 	// In-place editing: sed -i, perl -i
 	if m := inPlaceEditRe.FindString(command); m != "" {
 		return fmt.Sprintf(
@@ -164,19 +205,22 @@ func fileWriteGuard(command string) string {
 	}
 
 	// tee to a project file
-	if m := teeRe.FindStringSubmatch(command); m != nil {
-		if !safeRedirectTarget(m[1]) {
+	for _, target := range teeTargets(command) {
+		if !safeRedirectTarget(target) {
 			return fmt.Sprintf(
 				"Error: command writes to %s via tee, bypassing the edit approval flow.\n"+
 					"Use edit_file or write_file instead.",
-				m[1],
+				target,
 			)
 		}
 	}
 
 	// Output redirects to non-safe targets
 	for _, m := range redirectRe.FindAllStringSubmatch(command, -1) {
-		target := m[1]
+		operator, target := m[1], m[2]
+		if operator == "&" && descriptorRe.MatchString(target) {
+			continue // names an open descriptor
+		}
 		if !safeRedirectTarget(target) {
 			return fmt.Sprintf(
 				"Error: command writes to %s via shell redirect, bypassing the edit approval flow.\n"+

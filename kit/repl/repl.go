@@ -117,7 +117,7 @@ func (r *REPL) Run(ctx context.Context) error {
 				return nil
 			}
 			r.conv.Cancel()
-			// A server's question does not end with the run's context.
+			// Cancels a server's question, which outlives the run.
 			if r.waiting() {
 				r.asking.cancel()
 			}
@@ -315,7 +315,7 @@ func (r *REPL) event(ctx context.Context, ev event.Event) {
 				return
 			}
 		}
-		// The model wrote both: each stays on one line.
+		// Prints the model's name and arguments on one line.
 		r.println("· " + termsafe.Line(e.Name, maxArgPreview) + " " + termsafe.Line(e.Args, maxArgPreview))
 	case event.AgentToolResult:
 		if e.Name == todo.Name && !e.IsError {

@@ -174,7 +174,7 @@ func target(s mcp.Server) string {
 // serverLine is s's name, target and any project-set environment.
 func serverLine(s mcp.Server) string {
 	line := arg(s.Name) + ": " + target(s)
-	// Values the person or a plugin set may be secret.
+	// Leaves out values the person or a plugin set.
 	if s.Origin != mcp.OriginProject || len(s.Env) == 0 {
 		return line
 	}

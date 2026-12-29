@@ -63,7 +63,7 @@ struct Session {
 
 /// Runs a session until it is left or signalled.
 fn run_session(at: Endpoint, project: Project, asks: bool)
-    needs { http.Tls, http.HostLookup, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.tasks.Tasks }
+    needs { http.Tls, http.HostLookup, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.tasks.Tasks, Terminal }
     fails { std.sys.IoError } {
     let inbox = Inbox.open()?
     defer Inbox.close(move inbox)
@@ -95,12 +95,12 @@ fn run_session(at: Endpoint, project: Project, asks: bool)
             .InputEnded => s.input_over = true,
             .Interrupt => s.left = true,
             .Terminate => s.terminate(),
-            // Every run's events are shown before it returns.
+            // Shows every event of the run first.
             .Run(_) => {},
         }
     }
     s.screen.end_line()
-    // A closed terminal loses its last lines and sends SIGHUP.
+    // Drops the error of a closed terminal.
     if s.screen.trouble is .Some(kind) && !s.terminated && !inbox.terminated()? {
         fail std.sys.io(kind, "standard output")
     }
@@ -141,7 +141,7 @@ priv fn Session.converse(mut s: Session, at: Endpoint, project: Project, said: V
                 .Err(e) => { trouble = .Some(e); break },
             }
         }
-        // A run that has ended is not affected.
+        // Has no effect on a run that ended.
         run.cancel()
         std.tasks.Task.join_ok(move task)
     }

@@ -546,7 +546,7 @@ func TestRun_CallIsPrintedBeforeItsQuestion(t *testing.T) {
 		gate.Register(todo.Name, permission.Unasked)
 		h := approving(t, gate, [][]llm.StreamEvent{
 			llmtest.ToolCalls(llmtest.Call("c1", todo.Name, plan), llmtest.Call("c2", "touch", `{}`)),
-			llmtest.ToolCalls(llmtest.Call("c2", "touch", `{"again":1}`)), // some providers reuse IDs
+			llmtest.ToolCalls(llmtest.Call("c2", "touch", `{"again":1}`)), // repeats an earlier turn's ID
 			llmtest.Text("done"),
 		}, todo.Tool(), touch())
 		h.typeLine("go")

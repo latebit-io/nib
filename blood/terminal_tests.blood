@@ -1,0 +1,10 @@
+/// Limits of the typed input.
+namespace nib
+
+test "a line's length counts up to its end, not past it" {
+    let typed = std.bytes.Bytes.new()
+    typed.push_str("four\nmore than four")
+    std.test.assert_eq("finished", first_line_bytes(typed, 0), 4)
+    std.test.assert_eq("searched from its middle", first_line_bytes(typed, 2), 4)
+    std.test.assert_eq("unfinished", first_line_bytes(typed, 5), typed.len())
+}

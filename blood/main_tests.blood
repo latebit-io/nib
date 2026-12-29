@@ -11,7 +11,7 @@ test "Go's flag forms are read" {
 }
 
 test "a switch takes Go's true and false" {
-    let forms: Vec<(Vec<str>, bool)> = [([], false), (["-approve"], true), (["--approve"], true), (["-approve=true"], true), (["--approve=0"], false)]
+    let forms: Vec<(Vec<str>, bool)> = [([], false), (["-approve"], true), (["--approve"], true), (["-approve=true"], true), (["--approve=0"], false), (["--approve", "--approve=false"], false), (["--approve", "-m", "x"], true), (["--approve=false", "--approve=true"], true)]
     for (args, want) in forms {
         assert cli.parse<Flags>(long_flags(args))?.approve == want
     }
@@ -22,5 +22,12 @@ test "a missing value and unknown flags are refused" {
     for args in forms {
         let taken = try { cli.parse<Flags>(long_flags(args))?; true } catch { cli.Usage { .. } => false }
         assert !taken
+    }
+}
+
+test "a printed summary cannot steer the terminal" {
+    provide { std.sys.Stdio.Capture } {
+        print_report(Report { success: true, summary: "one\x1b]0;x\x07\r\n\ttwo\n\n", errors: [] }, false)?
+        std.test.assert_eq("output", std.sys.Stdio.Capture.stdout_text()?, "one]0;x\n\ttwo\n")
     }
 }

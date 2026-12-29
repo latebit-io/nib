@@ -83,7 +83,7 @@ func newTLSModel(t *testing.T, cert tls.Certificate, turns ...turn) *model {
 	m := &model{t: t, turns: turns}
 	m.Server = httptest.NewUnstartedServer(m)
 	m.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
-	// Refused handshakes are expected here.
+	// Drops the reports of refused handshakes.
 	m.Config.ErrorLog = log.New(io.Discard, "", 0)
 	m.StartTLS()
 	t.Cleanup(m.Close)
@@ -155,7 +155,7 @@ func delta(text string, calls ...call) string {
 func event(v any) string {
 	data, err := json.Marshal(v)
 	if err != nil {
-		panic(err) // test values always encode
+		panic(err) // a test value that cannot be encoded
 	}
 	return "data: " + string(data) + "\n\n"
 }
@@ -210,7 +210,7 @@ func use(id, name string, args any) call {
 	}
 	data, err := json.Marshal(args)
 	if err != nil {
-		panic(err) // test values always encode
+		panic(err) // a test value that cannot be encoded
 	}
 	c.Function.Arguments = string(data)
 	return c
@@ -223,7 +223,7 @@ func bash(id, command string) call { return use(id, "bash", map[string]any{"comm
 func refuse(status int, body string) turn {
 	return func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(status)
-		_, _ = fmt.Fprint(w, body) // the run reports a lost answer
+		_, _ = fmt.Fprint(w, body) // drops the error of a hung-up client
 	}
 }
 

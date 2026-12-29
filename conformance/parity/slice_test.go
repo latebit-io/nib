@@ -96,6 +96,8 @@ func TestSlice_Refused(t *testing.T) {
 		{name: "unknown flag", args: []string{"--no-such-flag"}, stderr: "no-such-flag"},
 		{name: "flag that starts like -m", args: []string{"-m", "x", "-model=y"}, stderr: "model"},
 		{name: "approve with a message", args: []string{"--approve", "-m", "x"}, stderr: "--approve"},
+		{name: "approve before a missing message", args: []string{"--approve", "-m"}, stderr: "-m"},
+		{name: "approve turned on again", args: []string{"--approve=false", "--approve=true", "-m", "x"}, stderr: "--approve"},
 		{name: "no key", args: []string{"-m", "hi"}, unset: []string{"LLM_API_KEY"}, stderr: "LLM_API_KEY"},
 	}
 	for _, tc := range cases {
@@ -113,6 +115,29 @@ func TestSlice_Refused(t *testing.T) {
 			}
 			m.seen(0)
 		})
+	}
+}
+
+// TestSlice_LastFlagWins checks a switch given twice.
+func TestSlice_LastFlagWins(t *testing.T) {
+	t.Parallel()
+	m := newModel(t, say("ok"))
+	if got := newProject(t, m).nib("--approve=true", "--approve=false", "-m", "x").want(t, 0); got.stdout != "ok\n" {
+		t.Errorf("stdout = %q", got.stdout)
+	}
+}
+
+// TestSlice_RepeatedIDs checks two calls that share an ID.
+func TestSlice_RepeatedIDs(t *testing.T) {
+	t.Parallel()
+	m := newModel(t, ask("", bash("c1", "echo one"), bash("c1", "echo two")), say("ok"))
+	newProject(t, m).nib("-m", "go").want(t, 0)
+	calls := m.seen(2)[1].Body.Messages[2].ToolCalls
+	if len(calls) != 2 || calls[0].ID != "c1" || calls[1].ID != "c1_2" {
+		t.Fatalf("calls = %+v", calls)
+	}
+	if a, b := m.result(2, "c1"), m.result(2, "c1_2"); a != "one\n" || b != "two\n" {
+		t.Errorf("results = %q, %q", a, b)
 	}
 }
 
@@ -319,8 +344,8 @@ func TestSlice_BashGuard(t *testing.T) {
 		command string
 		refused string // part of the refusal, or "" when it runs
 	}{
-		{"grep -r x .", "search_project"},
-		{"true; find . -name x", "search_project"},
+		{"grep -r x .", "command starts with"},
+		{"true; find . -name x", "command starts with"},
 		{"rm -rf keep", "recursive force-delete"},
 		{"rm -r -f keep", "recursive force-delete"},
 		{"git push origin main", "destructive git operation"},
@@ -328,6 +353,16 @@ func TestSlice_BashGuard(t *testing.T) {
 		{"sed -i s/a/b/ keep/file", "in-place"},
 		{"echo x > keep/file", "shell redirect"},
 		{"echo x | tee keep/file", "via tee"},
+		{"echo x | tee /dev/null keep/file", "via tee"},
+		{"echo x | tee /dev/null; echo x | tee keep/file", "via tee"},
+		{"echo x >&keep/file", "shell redirect"},
+		{"echo x > /tmp/../$PWD/keep/file", "shell redirect"},
+		{"echo x > /dev/../$PWD/keep/file", "shell redirect"},
+		{"echo x 2>/dev/null>keep/file", "shell redirect"},
+		{"echo x | tee /dev/null >&2", ""},
+		{"echo x >& /dev/null", ""},
+		{`echo x > "/dev/null" # keep`, ""},
+		{"echo x | tee /dev/$(echo null) keep/file", "via tee"},
 		{"ls keep 2>&1 >/dev/null", ""},
 		{"rm keep/file && ls keep", ""},
 	}
@@ -471,7 +506,7 @@ type witness struct {
 // newWitness makes the pipes the command uses.
 func newWitness(t *testing.T) *witness {
 	t.Helper()
-	// The guard lets a command write under /tmp only.
+	// A directory the guard lets commands write to.
 	dir, err := os.MkdirTemp("/tmp", "nib-parity-")
 	if err != nil {
 		t.Fatal(err)
@@ -500,13 +535,13 @@ func (w *witness) started(run *process) {
 		}
 	}()
 	run.until(up)
-	// With pipe closed, only the command can write to rest.
+	// Closing pipe leaves the command as rest's only writer.
 	rest, err := os.Open(w.pipe.Name())
 	if err != nil {
 		w.t.Fatal(err)
 	}
 	w.rest = rest
-	w.t.Cleanup(func() { _ = rest.Close() }) // read-only: nothing to lose
+	w.t.Cleanup(func() { _ = rest.Close() }) // drops the error of closing an input
 	if err := w.pipe.Close(); err != nil {
 		w.t.Fatal(err)
 	}

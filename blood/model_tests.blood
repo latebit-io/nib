@@ -57,10 +57,38 @@ test "HTTPS anywhere and plain HTTP on this machine are accepted" {
 }
 
 test "a refusal names the provider's reason" {
-    assert refused(400, r#"{"error":{"message":"no\n such  model","code":"bad"}}"#).why == "openai-compat: api error: status 400: bad: no such model"
-    assert refused(400, r#"{"error":{"message":"no","code":17}}"#).why == "openai-compat: api error: status 400: 17: no"
-    assert !refused(401, "bad header Authorization: Bearer my-key").why.contains("my-key")
-    assert refused(500, "").why == "openai-compat: api error: status 500: (empty body)"
-    assert refused(502, "<html>").why == "openai-compat: api error: status 502: <html>"
-    assert refused(401, r#"{"error":"nope"}"#).why == "openai-compat authentication failed (nope) — re-authenticate, then restart"
+    assert refused(400, r#"{"error":{"message":"no\n such  model","code":"bad"}}"#, "my-key").why == "openai-compat: api error: status 400: bad: no such model"
+    assert refused(400, r#"{"error":{"message":"no","code":17}}"#, "my-key").why == "openai-compat: api error: status 400: 17: no"
+    assert !refused(401, "bad header Authorization: Bearer my-key", "my-key").why.contains("my-key")
+    assert refused(500, "", "my-key").why == "openai-compat: api error: status 500: (empty body)"
+    assert refused(502, "<html>", "my-key").why == "openai-compat: api error: status 502: <html>"
+    assert refused(401, r#"{"error":"nope"}"#, "my-key").why == "openai-compat authentication failed (nope) — re-authenticate, then restart"
+}
+
+test "an error repeats no key" {
+    let key = "sk-secret-1"
+    for body in [
+        r#"{"error":{"message":"bad key sk-secret-1","code":"sk-secret-1"}}"#, r#"{"error":{"type":"sk-secret-1"}}"#,
+        r#"{"error":"bad key sk-secret-1"}"#, "bad key sk-secret-1",
+    ] {
+        for status in [400u16, 401, 500] {
+            let why = refused(status, body, key).why
+            std.test.assert_msg(!why.contains("secret"), "$status $body: $why")
+        }
+    }
+    let long = "x".repeat(MAX_DETAIL - 4)
+    assert !refused(500, "$long$key", key).why.contains("sk-")
+    assert refused(500, "no model x", "x").why.ends_with("no model x")
+    let escaped = refused(500, r#"{"detail":"Invalid key sk-abc\/def+ghi=="}"#, "sk-abc/def+ghi==").why
+    std.test.assert_msg(escaped.contains("[key]") && !escaped.contains("def"), escaped)
+    let cut = refused(500, "Invalid key sk-secret-", key).why
+    std.test.assert_msg(cut.ends_with("Invalid key [key]"), cut)
+    let number = refused(400, r#"{"error":{"message":"bad","code":123456789012}}"#, "123456789012").why
+    std.test.assert_msg(number.ends_with("[key]: bad"), number)
+}
+
+test "repeated call IDs are told apart" {
+    let calls = [ToolCall { id: id.clone(), function: FunctionCall { name: "bash", arguments: "{}" } } for id in ["a", "a", "a_2", "", "", "a"]]
+    rename_repeats(mut calls)
+    std.test.assert_eq("ids", std.text.join([call.id.clone() for call in calls], " "), "a a_2 a_2_2   a_3")
 }

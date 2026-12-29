@@ -62,7 +62,7 @@ func build(_ context.Context, env extension.Env) (extension.Extension, error) {
 // shellPolicy shows the command and the shell's refusal reason.
 func shellPolicy(args string) permission.Check {
 	command := bash.CommandOf(args)
-	// Only what a shell skips is trimmed; last spaces stay.
+	// Trims blanks a shell skips; trailing spaces stay.
 	shown := strings.TrimRight(strings.TrimLeft(command, " \t\n"), "\n")
 	if shown == "" {
 		// Bad arguments skip the question; the shell reports them.

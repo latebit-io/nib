@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	// maxColumns bounds a question's lines; editors may cut longer ones.
+	// maxColumns is the widest line of a question.
 	maxColumns = 60
 	// longLines is the most lines shown without their count.
 	longLines = 4
@@ -68,7 +68,7 @@ func numbered(text string) string {
 	return strings.Join(lines, "\n")
 }
 
-// spelled shows line's hidden characters, no two lines alike.
+// spelled shows line's hidden characters; distinct lines stay distinct.
 func spelled(line string) string {
 	// A diff's empty context line is one space.
 	line, space := strings.CutSuffix(line, " ")
@@ -121,9 +121,9 @@ func fold(line string) string {
 	for _, c := range line {
 		width := 1
 		if c > unicode.MaxASCII {
-			width = 2 // the most a character takes
+			width = 2 // a wide character's columns
 		}
-		if column+width >= maxColumns { // one column is the mark's
+		if column+width >= maxColumns { // leaves a column for the mark
 			b.WriteString(folded)
 			column = 2
 		}

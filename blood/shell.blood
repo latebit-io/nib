@@ -7,6 +7,8 @@ const MAX_TIMEOUT_S: i64 = 120
 const DRAIN_NS: u64 = 1_000_000_000
 /// How often a silent command is checked for having exited.
 const EXIT_CHECK_NS: u64 = 50_000_000
+/// A limit of 146 years, for a child without one.
+const NO_LIMIT_NS: u64 = 4_611_686_018_427_387_904
 /// Bytes kept from each end of a long output.
 const KEEP_BYTES: u64 = 4096
 
@@ -64,7 +66,7 @@ struct ShellQuestion { command: str, reason: str }
 
 /// Returns what to ask before running, or `.None`.
 fn shell_question(guard: Guard, args_json: str) -> Option<ShellQuestion> {
-    // Arguments that do not decode are refused by run_shell.
+    // Leaves undecodable arguments for run_shell to refuse.
     let .Ok(args) = try std.json.decode<ShellArgs>(args_json) else { return .None }
     let command = args.command ?? ""
     if shown_command(command).is_empty() {
@@ -120,7 +122,7 @@ fn run_child(command: std.sys.Command, move stderr: std.sys.Stream, limit_ns: u6
     let output = HeadTail.new()
     let ended = watch(mut child, mut output, std.sys.Clock.now() + limit_ns)
     if ended is .Exited(_) {
-        // The exit is known; a failed close is dropped.
+        // Drops the error of a failed close.
         let _closed = try child.close_exit()
     } else {
         child.abort()
@@ -176,7 +178,7 @@ priv fn watch(mut child: std.sys.IoChild, mut output: HeadTail, deadline: u64) -
     if exit is .Some(done) {
         return .Exited(done)
     }
-    // The output is closed; the shell itself may still run.
+    // Waits for a shell that closed its output.
     match try child.wait_within(deadline.saturating_sub(std.sys.Clock.now())) {
         .Ok(.Some(done)) => .Exited(done),
         .Ok(.None) => if std.tasks.scope_cancelled() { .Cancelled } else { .TimedOut },

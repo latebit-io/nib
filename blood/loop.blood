@@ -100,7 +100,7 @@ fn answer(at: Endpoint, project: Project, said: Vec<Message>, asks: bool, run: s
                 return Outcome { messages, text: shown.text, end }
             },
         }
-        // Endpoints refuse a message that holds nothing.
+        // An empty reply adds no message.
         if !reply.text.is_empty() || !reply.calls.is_empty() {
             messages.push(Message { role: "assistant", content: reply.text.clone(), tool_calls: reply.calls.clone() })
         }

@@ -5,6 +5,8 @@ const MAX_TOOL_CALLS: u64 = 128
 const MAX_ARGUMENT_BYTES: u64 = 10_485_760
 const MAX_ERROR_BODY_BYTES: u64 = 2048
 const MAX_DETAIL: u64 = 256
+/// Shorter keys, such as placeholders, stay in error messages.
+const MIN_HIDDEN_KEY: u64 = 8
 
 /// The endpoint and the credentials sent to it.
 pub struct Endpoint { pub url: str, pub key: str, pub model: str }
@@ -64,7 +66,7 @@ priv struct Chunk { choices: Option<Vec<Choice>>, error: Option<std.json.Value> 
 /// Returns `base` without trailing slashes: HTTPS, or HTTP on loopback.
 pub fn check_endpoint(base: str) -> str fails { ModelError } {
     let trimmed = base[..std.text.rskip_bytes(base, base.len(), { b => b == '/' })].clone()
-    // The address is not shown: "@" may follow a password.
+    // The error leaves out the address and any password.
     if ["@", "#", "?", "\\", " ", "\t", "\n", "\r"].any({ mark => trimmed.contains(mark) }) {
         fail ModelError { why: "LLM_BASE_URL is not a plain URL: write only scheme, host, port and path" }
     }
@@ -98,18 +100,31 @@ pub fn check_key(at: Endpoint) fails { ModelError } {
     let _request = request_for(at, [], 0)?
 }
 
+/// Answers every lookup with `addresses`.
+priv layer Found(addresses: Vec<str>): http.HostLookup {
+    fn resolve(_host: str) -> Vec<str> fails { http.FetchError } {
+        addresses.clone()
+    }
+}
+
 /// Streams one turn; `answer` keeps partial text on failure.
 fn ask(at: Endpoint, messages: Vec<Message>, max_tokens: u64, mut answer: Transcript, run: std.tasks.CancelToken) -> Reply
     needs { Frontend, http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks }
     fails { ModelError } {
     let request = request_for(at, messages, max_tokens)?
+    let found = try { http.HostLookup.resolve(http.parse_url(at.url)?.host)? } catch {
+        http.BadUrl { .. } => fail model_error("LLM_BASE_URL is not a URL"),
+        e => fail model_error("http request: $e"),
+    }
     let config = http.StreamConfig { allow_http: true, allow_private_ips: true, ..http.StreamConfig.default() }
-    let stream = try { http.HttpStream.open_with_cancel(request, config, run)? } catch {
-        e => fail model_error("http request: ${e.describe()}"),
+    let stream = provide { Found(found) } {
+        try { http.HttpStream.open_with_cancel(request, config, run)? } catch {
+            e => fail model_error("http request: ${e.describe()}"),
+        }
     }
     defer http.HttpStream.close(move stream)
     if stream.status() != 200 {
-        fail refused(stream.status(), error_body(mut stream, run))
+        fail refused(stream.status(), error_body(mut stream, run), at.key)
     }
 
     let parser = http.SseParser.new()
@@ -119,7 +134,7 @@ fn ask(at: Endpoint, messages: Vec<Message>, max_tokens: u64, mut answer: Transc
         let event = try { stream.next_sse_with_cancel(mut parser, run)? } catch {
             e => fail model_error("read stream: ${e.describe()}"),
         }
-        // A clean end also ends the event being read.
+        // A clean end also ends the last event.
         let data = if event is .Some(got) { got.data } else { last_event(mut parser) }
         if !data.is_empty() {
             answered = true
@@ -128,6 +143,9 @@ fn ask(at: Endpoint, messages: Vec<Message>, max_tokens: u64, mut answer: Transc
             }
             let chunk = try { std.json.decode<Chunk>(data)? } catch {
                 std.json.Bad { at: byte, expected, .. } => fail model_error("unreadable event: want $expected at byte $byte"),
+            }
+            if chunk.error is .Some(error) {
+                fail model_error("stream error: ${detail_of(error, at.key)}")
             }
             reply.merge(chunk, mut answer)?
         }
@@ -138,13 +156,29 @@ fn ask(at: Endpoint, messages: Vec<Message>, max_tokens: u64, mut answer: Transc
     if !answered {
         fail model_error("the endpoint answered without an event stream")
     }
+    rename_repeats(mut reply.calls)
     reply
+}
+
+/// Renames repeated call IDs; empty ones stay empty.
+priv fn rename_repeats(mut calls: Vec<ToolCall>) {
+    let seen: Vec<str> = []
+    for i in 0..calls.len() {
+        let id = calls[i].id.clone()
+        let n: u64 = 2
+        while !id.is_empty() && seen.contains(id) {
+            id = "${calls[i].id}_$n"
+            n += 1
+        }
+        calls[i].id = id.clone()
+        seen.push(id)
+    }
 }
 
 /// Returns the data of an event no blank line ended.
 priv fn last_event(mut parser: http.SseParser) -> str {
     let at: u64 = 0
-    // Data the parser cannot end is dropped with it.
+    // Drops data the parser cannot end.
     let ended = (try parser.step(b"\n\n", mut at)).ok() ?? .None
     if ended is .Some(event) { event.data } else { "" }
 }
@@ -152,11 +186,8 @@ priv fn last_event(mut parser: http.SseParser) -> str {
 /// One finished turn of the model.
 struct Reply { text: str = "", calls: Vec<ToolCall> = [], truncated: bool = false }
 
-/// Adds `chunk` to the reply; fails on an in-stream error.
+/// Adds `chunk` to the reply; fails past the limits.
 fn Reply.merge(mut r: Reply, chunk: Chunk, mut answer: Transcript) needs { Frontend } fails { ModelError } {
-    if chunk.error is .Some(error) {
-        fail model_error("stream error: ${detail_of(error)}")
-    }
     let choices = chunk.choices ?? []
     if choices.is_empty() {
         return
@@ -209,37 +240,61 @@ priv fn error_body(mut stream: http.HttpStream, run: std.tasks.CancelToken) -> s
     needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
     let body = std.bytes.Bytes.new()
     while body.len() < MAX_ERROR_BODY_BYTES {
-        // A body cut short still words the error.
+        // Keeps what arrived of a body cut short.
         let .Ok(.Some(chunk)) = try stream.next_chunk_with_cancel(run) else { break }
         body.push_bytes(chunk)
     }
     body.into_str_lossy()
 }
 
-/// Words a non-200 answer.
-priv fn refused(status: u16, body: str) -> ModelError {
+/// Words a non-200 answer without `key`.
+priv fn refused(status: u16, body: str, key: str) -> ModelError {
     let error: Option<std.json.Value> = match try std.json.decode<Chunk>(body) {
         .Ok(chunk) => chunk.error,
         .Err(_) => .None,
     }
-    // Plain text is not shown: it may repeat the key.
-    let plain = if status == 401 { "status 401" } else { visible_line(body, MAX_DETAIL) }
-    let detail = if error is .Some(value) { detail_of(value) } else { plain }
+    // A plain-text 401 is reduced to its status.
+    let plain = if status == 401 { "status 401" } else { shown_detail(body, key) }
+    let detail = if error is .Some(value) { detail_of(value, key) } else { plain }
     if status == 401 {
         return ModelError { why: "openai-compat authentication failed ($detail) — re-authenticate, then restart" }
     }
     model_error("api error: status $status: ${if detail.is_empty() { "(empty body)" } else { detail }}")
 }
 
-/// Words a provider's error value: its code and message.
-priv fn detail_of(error: std.json.Value) -> str {
-    if error is .Str(text) {
-        return visible_line(text, MAX_DETAIL)
+/// Returns `text` on one line, without `key`.
+priv fn shown_detail(text: str, key: str) -> str {
+    visible_line(without_key(text, key), MAX_DETAIL)
+}
+
+/// Replaces `key`, also JSON-escaped or cut short by the end.
+priv fn without_key(text: str, key: str) -> str {
+    if key.len() < MIN_HIDDEN_KEY {
+        return text.clone()
     }
-    let message = member_text(error, "message")
-    let code = member_text(error, "code")
+    let out = text.clone()
+    for form in [key.clone(), key.replace("/", "\\/")] {
+        out = out.replace(form, "[key]")
+        for missing in 1..form.len() - MIN_HIDDEN_KEY + 1 {
+            let start = std.text.floor_char_boundary(form, form.len() - missing)
+            if out.ends_with(form[..start]) {
+                out = "${out[..out.len() - start]}[key]"
+                break
+            }
+        }
+    }
+    out
+}
+
+/// Words a provider's error value without `key`: code and message.
+priv fn detail_of(error: std.json.Value, key: str) -> str {
+    if error is .Str(text) {
+        return shown_detail(text, key)
+    }
+    let message = member_text(error, "message", key)
+    let code = member_text(error, "code", key)
     if code.is_empty() {
-        code = member_text(error, "type")
+        code = member_text(error, "type", key)
     }
     if message.is_empty() {
         message = "(no message)"
@@ -247,11 +302,11 @@ priv fn detail_of(error: std.json.Value) -> str {
     if code.is_empty() { message } else { "$code: $message" }
 }
 
-/// A member's text or number, else "".
-priv fn member_text(object: std.json.Value, key: str) -> str {
-    match object.get_view(key) {
-        .Some(.Str(text)) => visible_line(text, MAX_DETAIL),
-        .Some(.Number(n)) => n.text.clone(),
+/// Member `name`'s text or number without `key`, else "".
+priv fn member_text(object: std.json.Value, name: str, key: str) -> str {
+    match object.get_view(name) {
+        .Some(.Str(text)) => shown_detail(text, key),
+        .Some(.Number(n)) => shown_detail(n.text, key),
         _ => "",
     }
 }

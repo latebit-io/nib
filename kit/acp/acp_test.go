@@ -643,8 +643,24 @@ func TestServe_EachQuestionHasItsOwnText(t *testing.T) {
 	}
 }
 
-// TestServe_LateResultLeavesAQuestionAlone checks an earlier call's queued result.
-func TestServe_LateResultLeavesAQuestionAlone(t *testing.T) {
+// kinds lists updates as "tool_call c1 make", in order.
+func kinds(updates []seen) []string {
+	var out []string
+	for _, u := range updates {
+		switch u.SessionUpdate {
+		case updateToolCall:
+			out = append(out, "call "+u.ToolCallID+" "+u.Title)
+		case updateToolDone:
+			out = append(out, "done "+u.ToolCallID+" "+u.Status)
+		case updateMessage:
+			out = append(out, "text")
+		}
+	}
+	return out
+}
+
+// TestServe_QuestionFollowsEarlierEvents checks a lagging editor with one ID twice.
+func TestServe_QuestionFollowsEarlierEvents(t *testing.T) {
 	gate := permission.New()
 	gate.Register("look", func(string) permission.Check { return permission.Check{Skip: true} })
 	gate.SetMode(permission.Approve)
@@ -656,66 +672,323 @@ func TestServe_LateResultLeavesAQuestionAlone(t *testing.T) {
 		append([]llm.StreamEvent{{Token: "after look"}}, llmtest.ToolCalls(llmtest.Call("c1", "make", `{}`))...),
 		llmtest.Text("done"),
 	)
-	open, answer := make(chan struct{}), make(chan struct{})
+	lag, asked := make(chan struct{}), make(chan []string, 1)
 	h := &host{t: t, agent: newAgent(t, provider, kit.Toolset{Tools: []kit.Tool{does("look"), does("make")}, Hooks: gate.Hooks()}),
 		opts: SessionOptions{Describe: func(name, _ string) View {
 			if name == "look" {
-				<-open // the editor lags until the question is there
+				<-lag
 			}
 			return View{Title: name}
 		}},
 		setup: func(s *Session) { gate.SetAsker(s.Ask) }}
 	e := connect(t, Config{Open: h.open}, "{}")
-	e.onAsk = func() { close(open); <-answer }
+	e.onAsk = func() {
+		updates, _ := e.snapshot()
+		asked <- kinds(updates)
+	}
 	id := e.open(t.TempDir())
 	ended := make(chan StopReason, 1)
 	go func() { ended <- e.prompt(id, "go") }()
 
-	e.until("the text after look", func([]seen) bool { return strings.Contains(e.said(), "after look") })
-	updates, _ := e.snapshot()
-	if u, ok := find(updates, updateToolDone, "c1"); ok {
-		t.Errorf("the open question's call became %+v", u)
+	// The question waits for earlier events, shown after the lag.
+	select {
+	case mark := <-h.session.marks:
+		close(lag)
+		h.session.marks <- mark
+	case got := <-asked:
+		t.Fatalf("asked before earlier events were shown: %q", got)
 	}
-	close(answer)
+	want := []string{"call c1 look", "done c1 completed", "text", "call c1 make"}
+	if got := <-asked; !slices.Equal(got, want) {
+		t.Errorf("before the question the editor got %q; want %q", got, want)
+	}
 	if got := <-ended; got != EndTurn {
 		t.Errorf("prompt = %s", got)
 	}
 	updates, raw := e.snapshot()
-	if u, ok := find(updates, updateToolDone, "c1"); !ok || u.Status != statusCompleted || !strings.Contains(fmt.Sprint(u.Content), "make output") {
-		t.Errorf("the approved call ended as %+v, %v; want its own output\n%s", u, ok, raw)
+	if got := kinds(updates); !slices.Equal(got, append(want, "done c1 completed", "text")) || !strings.Contains(raw, "make output") {
+		t.Errorf("updates = %q\n%s", got, raw)
 	}
 }
 
-// TestSession_AskTwiceAtOnce checks open questions have distinct IDs, never empty.
+// TestServe_QuestionsWithoutEvents checks how calls no event reports end.
+func TestServe_QuestionsWithoutEvents(t *testing.T) {
+	for _, tc := range []struct {
+		name, id, answer string
+		stop             bool // the prompt is cancelled after the answer
+		want             string
+	}{
+		{name: "allowed", id: "c9", answer: optionAllow, want: statusCompleted},
+		{name: "always allowed", id: "c9", answer: optionAlways, want: statusCompleted},
+		{name: "refused", id: "c9", answer: optionReject, want: statusFailed},
+		{name: "no ID", answer: optionAllow, want: statusCompleted},
+		{name: "the parent's ID", id: "c1", answer: optionAllow, want: statusCompleted},
+		{name: "the parent's ID, refused", id: "c1", answer: optionReject, want: statusFailed},
+		{name: "cancelled", id: "c9", answer: optionAllow, stop: true, want: statusFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var h *host
+			var e *client
+			var id string
+			// The tool asks for another agent's call.
+			helper := agent.NewTool("helper", "Helps.", func(ctx context.Context, _ noArgs) (string, error) {
+				_, err := h.session.Ask(ctx, permission.Request{Tool: "bash", CallID: tc.id, Args: `{}`})
+				if tc.stop {
+					if err := e.conn.Notify("session/cancel", sessionParams{SessionID: id}); err != nil {
+						t.Error(err)
+					}
+					<-ctx.Done()
+				}
+				return "helped", err
+			})
+			h = &host{t: t, agent: newAgent(t, llmtest.NewScripted(llmtest.ToolCalls(llmtest.Call("c1", "helper", `{}`)), llmtest.Text("done")), kit.Toolset{Tools: []kit.Tool{helper}})}
+			e = connect(t, Config{Open: h.open}, "{}")
+			e.answer = tc.answer
+			id = e.open(t.TempDir())
+			e.prompt(id, "go")
+
+			asked := e.asked[0].ToolCall.ToolCallID
+			updates, raw := e.snapshot()
+			if u, _ := find(updates, updateToolCall, asked); u.Title != "bash" || asked == "c1" || asked == "" {
+				t.Errorf("the question is about %q, shown as %+v", asked, u)
+			}
+			if u, _ := find(updates, updateToolDone, asked); u.Status != tc.want {
+				t.Errorf("the call asked about ended as %q; want %q\n%s", u.Status, tc.want, raw)
+			}
+			if u, _ := find(updates, updateToolDone, "c1"); !tc.stop && (u.Status != statusCompleted || !strings.Contains(fmt.Sprint(u.Content), "helped")) {
+				t.Errorf("the parent's call ended as %+v\n%s", u, raw)
+			}
+		})
+	}
+}
+
+// asks is a command that does what the test needs.
+type asks func(ctx context.Context, sess command.Session) error
+
+func (asks) Definition() command.Definition { return command.Definition{Name: "asks"} }
+
+func (a asks) Handle(ctx context.Context, sess command.Session, _ string) error { return a(ctx, sess) }
+
+// TestServe_CommandAsks checks questions around a command, no pump running.
+func TestServe_CommandAsks(t *testing.T) {
+	var h *host
+	// question asks as the command's own call.
+	question := func(ctx context.Context) error {
+		_, err := h.session.Ask(ctx, permission.Request{Tool: "bash", CallID: "directive-1", Args: `{}`})
+		return err
+	}
+	for _, tc := range []struct {
+		name string
+		do   asks
+		want string // the call asked about
+	}{
+		{"alone", func(ctx context.Context, _ command.Session) error { return question(ctx) }, "directive-1"},
+		{"after sending a prompt", func(ctx context.Context, sess command.Session) error {
+			return errors.Join(sess.SubmitPrompt(ctx, "go"), question(ctx))
+		}, "directive-1"},
+		{"by the agent, from posted work", func(ctx context.Context, sess command.Session) error {
+			sess.(command.Poster).Post(func() {
+				if err := sess.SubmitPrompt(ctx, "go"); err != nil {
+					t.Error(err)
+				}
+			})
+			return nil
+		}, "c1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			asker := agent.NewTool("asker", "Asks.", func(ctx context.Context, _ noArgs) (string, error) {
+				_, err := h.session.Ask(ctx, permission.Request{Tool: "asker", CallID: "c1", Args: `{}`})
+				return "", err
+			})
+			provider := llmtest.NewScripted(llmtest.Text("done"))
+			if tc.want == "c1" {
+				provider = llmtest.NewScripted(llmtest.ToolCalls(llmtest.Call("c1", "asker", `{}`)), llmtest.Text("done"))
+			}
+			h = &host{t: t, agent: newAgent(t, provider, kit.Toolset{Tools: []kit.Tool{asker}})}
+			h.setup = func(s *Session) {
+				commands := command.NewRegistry()
+				if err := commands.Register(tc.do); err != nil {
+					t.Fatal(err)
+				}
+				s.SetCommands(commands)
+			}
+			e := connect(t, Config{Open: h.open}, "{}")
+			asked := make(chan struct{}, 1)
+			e.onAsk = func() { asked <- struct{}{} }
+			if got := e.prompt(e.open(t.TempDir()), "/asks"); got != EndTurn {
+				t.Errorf("prompt = %s", got)
+			}
+			<-asked
+			updates, raw := e.snapshot()
+			if u, ok := find(updates, updateToolCall, tc.want); !ok || u.Status != statusPending {
+				t.Errorf("call %s was not shown as asked about\n%s", tc.want, raw)
+			}
+		})
+	}
+}
+
+// TestServe_AskedTwice checks two questions about one announced call.
+func TestServe_AskedTwice(t *testing.T) {
+	var h *host
+	tool := agent.NewTool("make", "Makes.", func(ctx context.Context, _ noArgs) (string, error) {
+		for _, args := range []string{`{}`, `{"rewritten":"by a hook"}`} {
+			if _, err := h.session.Ask(ctx, permission.Request{Tool: "make", CallID: "c1", Args: args}); err != nil {
+				return "", err
+			}
+		}
+		return "made", nil
+	})
+	h = &host{t: t, agent: newAgent(t, llmtest.NewScripted(llmtest.ToolCalls(llmtest.Call("c1", "make", `{}`)), llmtest.Text("done")), kit.Toolset{Tools: []kit.Tool{tool}})}
+	e := connect(t, Config{Open: h.open}, "{}")
+	e.prompt(e.open(t.TempDir()), "go")
+	updates, raw := e.snapshot()
+	if got := kinds(updates); len(e.asked) != 2 || !slices.Equal(got, []string{"call c1 make", "done c1 completed", "text"}) {
+		t.Errorf("%d questions, updates = %q\n%s", len(e.asked), got, raw)
+	}
+}
+
+// TestServe_QuestionBeforeItsEvent checks calls asked about before their event shows.
+func TestServe_QuestionBeforeItsEvent(t *testing.T) {
+	for _, plan := range []bool{false, true} {
+		answered := make(chan struct{})
+		var h *host
+		tool := agent.NewTool("make", "Makes.", func(ctx context.Context, _ noArgs) (string, error) {
+			defer close(answered)
+			for _, args := range []string{`{}`, `{"rewritten":"by a hook"}`} {
+				if _, err := h.session.Ask(ctx, permission.Request{Tool: "make", CallID: "c1", Args: args}); err != nil {
+					return "", err
+				}
+			}
+			return "made", nil
+		})
+		h = &host{t: t, agent: newAgent(t, llmtest.NewScripted(llmtest.ToolCalls(llmtest.Call("c1", "make", `{}`)), llmtest.Text("done")), kit.Toolset{Tools: []kit.Tool{tool}}),
+			opts: SessionOptions{Describe: func(name, _ string) View {
+				if plan {
+					return View{Title: name, Plan: []PlanEntry{{Content: "fix"}}}
+				}
+				return View{Title: name}
+			}}}
+		h.setup = func(s *Session) {
+			commands := command.NewRegistry()
+			// The command returns, and events show, after both questions.
+			if err := commands.Register(asks(func(ctx context.Context, sess command.Session) error {
+				err := sess.SubmitPrompt(ctx, "go")
+				<-answered
+				return err
+			})); err != nil {
+				t.Fatal(err)
+			}
+			s.SetCommands(commands)
+		}
+		e := connect(t, Config{Open: h.open}, "{}")
+		e.prompt(e.open(t.TempDir()), "/asks")
+		updates, raw := e.snapshot()
+		if got := kinds(updates); !slices.Equal(got, []string{"call c1 make", "done c1 completed", "text"}) || strings.Contains(raw, `"sessionUpdate":"plan"`) != plan {
+			t.Errorf("plan %v: updates = %q\n%s", plan, got, raw)
+		}
+	}
+}
+
+// TestServe_ParentRepeatsAChildsCall checks one ID used by child, then parent.
+func TestServe_ParentRepeatsAChildsCall(t *testing.T) {
+	var h *host
+	helper := agent.NewTool("helper", "Helps.", func(ctx context.Context, _ noArgs) (string, error) {
+		_, err := h.session.Ask(ctx, permission.Request{Tool: "make", CallID: "c2", Args: `{}`})
+		return "", err
+	})
+	made := agent.NewTool("make", "Makes.", func(context.Context, noArgs) (string, error) { return "made", nil })
+	h = &host{t: t, agent: newAgent(t, llmtest.NewScripted(
+		llmtest.ToolCalls(llmtest.Call("c1", "helper", `{}`)), llmtest.ToolCalls(llmtest.Call("c2", "make", `{}`)), llmtest.Text("done"),
+	), kit.Toolset{Tools: []kit.Tool{helper, made}})}
+	e := connect(t, Config{Open: h.open}, "{}")
+	e.prompt(e.open(t.TempDir()), "go")
+	updates, raw := e.snapshot()
+	want := []string{"call c1 helper", "call c2 make", "done c1 completed", "done c2 completed", "call c2 make", "done c2 completed", "text"}
+	if got := kinds(updates); !slices.Equal(got, want) {
+		t.Errorf("updates = %q; want %q\n%s", got, want, raw)
+	}
+}
+
+// TestServe_AskAfterCancel checks a question that outlives the cancelled prompt.
+func TestServe_AskAfterCancel(t *testing.T) {
+	var h *host
+	started := make(chan struct{})
+	tool := agent.NewTool("cleanup", "Cleans up.", func(ctx context.Context, _ noArgs) (string, error) {
+		close(started)
+		<-ctx.Done()
+		_, err := h.session.Ask(context.WithoutCancel(ctx), permission.Request{Tool: "bash", CallID: "c2", Args: `{}`})
+		return "", err
+	})
+	h = &host{t: t, agent: newAgent(t, llmtest.NewScripted(llmtest.ToolCalls(llmtest.Call("c1", "cleanup", `{}`))), kit.Toolset{Tools: []kit.Tool{tool}})}
+	e := connect(t, Config{Open: h.open}, "{}")
+	id := e.open(t.TempDir())
+	ended := make(chan StopReason, 1)
+	go func() { ended <- e.prompt(id, "go") }()
+	<-started
+	if err := e.conn.Notify("session/cancel", sessionParams{SessionID: id}); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-ended; got != Cancelled || len(e.asked) != 1 {
+		t.Errorf("prompt = %s after %d questions", got, len(e.asked))
+	}
+}
+
+// TestServe_StopHookAsks checks a question asked between two runs.
+func TestServe_StopHookAsks(t *testing.T) {
+	h := &host{t: t, agent: newAgent(t, llmtest.NewScripted(llmtest.Text("one"), llmtest.Text("two")), kit.Toolset{})}
+	h.opts.OnStop = func(ctx context.Context, answer string, active bool) string {
+		if got, err := h.session.Ask(ctx, permission.Request{Tool: "bash", CallID: "h1", Args: strconv.Quote(answer)}); got != permission.Allow || err != nil {
+			t.Errorf("Ask = %v, %v", got, err)
+		}
+		if active {
+			return ""
+		}
+		return "go on"
+	}
+	e := connect(t, Config{Open: h.open}, "{}")
+	if got := e.prompt(e.open(t.TempDir()), "go"); got != EndTurn {
+		t.Errorf("prompt = %s", got)
+	}
+	updates, raw := e.snapshot()
+	if a, b := e.asked[0].ToolCall.ToolCallID, e.asked[1].ToolCall.ToolCallID; a != "h1" || b == a {
+		t.Errorf("the questions are about %s and %s; want two calls", a, b)
+	}
+	if got := kinds(updates); !slices.Equal(got[:4], []string{"text", "call h1 bash", "text", "text"}) || strings.Count(raw, statusCompleted) != 2 {
+		t.Errorf("updates = %q\n%s", got, raw)
+	}
+}
+
+// TestSession_AskTwiceAtOnce checks overlapping questions stay apart.
 func TestSession_AskTwiceAtOnce(t *testing.T) {
-	for _, id := range []string{"c1", ""} {
-		h := &host{t: t, agent: newAgent(t, llmtest.NewScripted(), kit.Toolset{})}
+	for _, callID := range []string{"c1", ""} {
+		h := &host{t: t, agent: newAgent(t, llmtest.NewScripted(llmtest.Text("done")), kit.Toolset{})}
 		e := connect(t, Config{Open: h.open}, "{}")
 		var both sync.WaitGroup
 		both.Add(2)
 		e.onAsk = func() { both.Done(); both.Wait() }
-		e.open(t.TempDir())
+		id := e.open(t.TempDir())
 		var asks sync.WaitGroup
 		for range 2 {
 			asks.Go(func() {
-				if got, err := h.session.Ask(t.Context(), permission.Request{Tool: "bash", CallID: id, Args: `{}`}); got != permission.Allow || err != nil {
-					t.Errorf("%q: Ask = %v, %v", id, got, err)
+				if got, err := h.session.Ask(t.Context(), permission.Request{Tool: "bash", CallID: callID, Args: `{}`}); got != permission.Allow || err != nil {
+					t.Errorf("%q: Ask = %v, %v", callID, got, err)
 				}
 			})
 		}
 		asks.Wait()
+		e.prompt(id, "go")
 		a, b := e.asked[0].ToolCall.ToolCallID, e.asked[1].ToolCall.ToolCallID
-		if a == b || a == "" || b == "" || (id != "" && a != id && b != id) {
-			t.Errorf("%q: two open questions have the IDs %q and %q", id, a, b)
+		if a == b || a == "" || b == "" || (callID != "" && a != callID && b != callID) {
+			t.Errorf("%q: two open questions have the IDs %q and %q", callID, a, b)
 		}
 		updates, raw := e.snapshot()
-		for _, shown := range []string{a, b} {
-			if _, ok := find(updates, updateToolCall, shown); !ok {
-				t.Errorf("%q: call %q was asked about, never announced\n%s", id, shown, raw)
+		for _, asked := range []string{a, b} {
+			if _, ok := find(updates, updateToolCall, asked); !ok {
+				t.Errorf("%q: call %q was asked about, never announced\n%s", callID, asked, raw)
 			}
-		}
-		if len(h.session.asked) != 0 {
-			t.Errorf("%q: still open: %v", id, h.session.asked)
+			if u, _ := find(updates, updateToolDone, asked); u.Status != statusCompleted {
+				t.Errorf("%q: call %q ended as %q; want completed\n%s", callID, asked, u.Status, raw)
+			}
 		}
 	}
 }

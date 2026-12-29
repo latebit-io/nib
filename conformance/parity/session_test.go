@@ -74,7 +74,7 @@ func TestSession_Tools(t *testing.T) {
 	if len(lines) != len(want)+2 || lines[len(want)+1] != "Done." {
 		t.Fatalf("output:\n%s", got)
 	}
-	// Go may run both calls of one turn together.
+	// Sorts the lines of two calls that ran together.
 	slices.Sort(lines[2:6])
 	slices.Sort(want[2:6])
 	if !slices.Equal(lines[:6], want) {
@@ -122,7 +122,7 @@ func TestSession_Interrupt(t *testing.T) {
 		s.expect(prompt)
 		s.ask("two")
 		s.end()
-		// Every call has its answer, or endpoints refuse the request.
+		// Every call has an answer, also one that never ran.
 		req := m.seen(2)[1]
 		if got := req.roles(); got != "user assistant tool tool user" {
 			t.Fatalf("roles = %s", got)
@@ -164,11 +164,14 @@ func TestSession_Signals(t *testing.T) {
 	}
 }
 
-// gated answers with then once open is closed.
+// gated answers with then once open closes, unless hung up.
 func gated(open <-chan struct{}, then turn) turn {
 	return func(w http.ResponseWriter, r *http.Request) {
-		<-open
-		then(w, r)
+		select {
+		case <-open:
+			then(w, r)
+		case <-r.Context().Done():
+		}
 	}
 }
 
@@ -302,7 +305,7 @@ func TestSession_Input(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer func() { _ = f.Close() }() // read-only: nothing to lose
+		defer func() { _ = f.Close() }() // drops the error of closing an input
 		run := p.command()
 		run.cmd.Stdin = f
 		run.launch()
@@ -326,7 +329,7 @@ func TestSession_Input(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer func() { _ = dir.Close() }() // read-only: nothing to lose
+		defer func() { _ = dir.Close() }() // drops the error of closing an input
 		run := newProject(t, newModel(t)).command()
 		run.cmd.Stdin = dir
 		run.launch()
@@ -405,8 +408,8 @@ func TestSession_Approve(t *testing.T) {
 		}
 		s.expect(prompt)
 		s.end()
-		if a, b, c, d := result(m, 6, 2), result(m, 6, 3), result(m, 6, 4), result(m, 6, 5); a != "one\n" || !strings.Contains(b, "rejected") || c != "three\n" || d != c {
-			t.Errorf("results = %q, %q, %q, %q", a, b, c, d)
+		if a, b, c, d, e := result(m, 6, 2), result(m, 6, 3), result(m, 6, 4), result(m, 6, 5), result(m, 6, 6); a != "one\n" || !strings.Contains(b, "rejected") || c != "three\n" || d != c || !strings.Contains(e, "rejected") {
+			t.Errorf("results = %q, %q, %q, %q, %q", a, b, c, d, e)
 		}
 	})
 	t.Run("guarded", func(t *testing.T) {
@@ -427,7 +430,7 @@ func TestSession_Approve(t *testing.T) {
 		if got := result(m, 6, 2); got != "(no output)" {
 			t.Errorf("approved write = %q", got)
 		}
-		if got := result(m, 6, 3); !strings.Contains(got, "search_project") {
+		if got := result(m, 6, 3); !strings.Contains(got, "command starts with") {
 			t.Errorf("search = %q; want it refused", got)
 		}
 		if got := result(m, 6, 4); got != "     1\tx\n" {

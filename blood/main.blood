@@ -25,8 +25,7 @@ priv struct Flags {
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Signals, std.sys.Dns, std.sys.Random, std.sys.TlsRoots } {
     let args = std.os.args()
     if args.len() == 2 && args[0] == LOOKUP_FLAG {
-        print_addresses(args[1])
-        return 0
+        return print_addresses(args[1])
     }
     try {
         let flags = cli.parse<Flags>(long_flags(args))?
@@ -42,7 +41,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net,
         check_key(at)?
         let roots = if std.text.ascii_lower_str(at.url).starts_with("https:") { extra_roots()? } else { "" }
         let program = std.sys.Process.self_path()?
-        let report = provide { std.tasks.PoolTasks, http.tls.Live, ChildLookup(program), FileRoots(roots) } {
+        let report = provide { std.tasks.PoolTasks, http.tls.Live, ChildLookup(program), FileRoots(roots), Terminal } {
             if message.is_empty() {
                 run_session(at, project, flags.approve)?
                 return 0
@@ -72,6 +71,7 @@ priv fn complain(why: str) needs { std.sys.Stdio } {
 /// Rewrites Go flag forms (-root x, -m=x) as long flags.
 fn long_flags(args: Vec<str>) -> Vec<str> {
     let out: Vec<str> = []
+    let approve = false
     let at: u64 = 0
     while at < args.len() {
         let arg = args[at].clone()
@@ -80,8 +80,8 @@ fn long_flags(args: Vec<str>) -> Vec<str> {
         let end = bare.find("=") ?? bare.len()
         if bare[..end] == "approve" {
             match if end < bare.len() { bare[end + 1..].clone() } else { "true" } {
-                "1" | "t" | "T" | "true" | "TRUE" | "True" => out.push("--approve"),
-                "0" | "f" | "F" | "false" | "FALSE" | "False" => {},
+                "1" | "t" | "T" | "true" | "TRUE" | "True" => approve = true,
+                "0" | "f" | "F" | "false" | "FALSE" | "False" => approve = false,
                 _ => out.push("--$bare"),
             }
             continue
@@ -91,7 +91,7 @@ fn long_flags(args: Vec<str>) -> Vec<str> {
             "output" => "--output",
             "root" => "--root",
             _ => {
-                // Go has no joined short flags: -mx is unknown.
+                // A joined short flag, such as -mx, stays unknown.
                 out.push(if arg.starts_with("-m") || arg.starts_with("-h") && arg.len() > 2 { "-$arg" } else { arg })
                 continue
             },
@@ -105,7 +105,10 @@ fn long_flags(args: Vec<str>) -> Vec<str> {
             out.push(long)
         }
     }
-    out
+    // Keeps a flag that lacks its value last.
+    let all: Vec<str> = if approve { ["--approve"] } else { [] }
+    all.append_move(move out)
+    all
 }
 
 /// Runs `message` until it ends or a signal cancels it.
@@ -113,7 +116,7 @@ priv fn run_until_signal(at: Endpoint, project: Project, message: str) -> Report
     needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Signals, std.tasks.Tasks, http.Tls, http.HostLookup }
     fails { std.sys.IoError } {
     let watcher = std.sys.Signals.open([.Int, .Term, .Hup])?
-    // A failed close loses nothing: the process is ending.
+    // Drops the error of a failed close.
     defer (try std.sys.Signals.close(move watcher))
     let .Some(fd) = std.sys.Signals.poll_fd(watcher) else {
         fail std.sys.io(.Invalid, "signals")
@@ -219,10 +222,10 @@ priv fn message_from(message: str) -> str needs { std.sys.Stdio } fails { SetupE
 priv fn print_report(report: Report, as_json: bool) needs { std.sys.Stdio } fails { std.sys.IoError } {
     if as_json {
         let json = std.json.encode(report)
-        // Encoded text always parses, so it always prints.
+        // Falls back to one line.
         std.sys.Stdio.write_out("${std.json.format_pretty(json) ?? json}\n")?
     } else if !report.summary.is_empty() {
         let end = std.text.rskip_bytes(report.summary, report.summary.len(), { b => b == '\n' })
-        std.sys.Stdio.write_out("${report.summary[..end]}\n")?
+        std.sys.Stdio.write_out("${visible(report.summary[..end])}\n")?
     }
 }

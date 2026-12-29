@@ -40,7 +40,7 @@ fn Link.release(move l: Link) {
 
 /// Queues `event`, waiting for room, and wakes the session.
 fn Link.tell(l: Link, waker: std.sys.Waker, move event: RunEvent) {
-    // Only a cancelled run's event is refused.
+    // Drops a cancelled run's event.
     let _sent = l.events.send(move event)
     waker.wake()
 }
@@ -52,7 +52,7 @@ fn Link.wait_for_answer(l: Link) -> bool {
 
 /// Answers the run's one open question.
 fn Link.reply(l: Link, yes: bool) {
-    // The channel has room: one question, one answer.
+    // Drops nothing: the channel has room for one answer.
     let _sent = l.answers.send(yes)
 }
 
@@ -105,7 +105,7 @@ linear struct Inbox {
 }
 
 /// Watches signals and standard input; close it with [[Inbox.close]].
-fn Inbox.open() -> Inbox needs { std.sys.Poll, std.sys.Signals, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+fn Inbox.open() -> Inbox needs { std.sys.Poll, std.sys.Signals, std.sys.Fs, std.sys.Stdio, Terminal } fails { std.sys.IoError } {
     let signals = std.sys.Signals.open([.Int, .Term, .Hup])?
     errdefer (try std.sys.Signals.close(move signals))
     let poller = std.sys.Poll.open()?
@@ -119,8 +119,14 @@ fn Inbox.open() -> Inbox needs { std.sys.Poll, std.sys.Signals, std.sys.Fs, std.
     Inbox { signals: move signals, poller, ready: [], waiting: std.VecDeque.new(), typed: std.bytes.Bytes.new(), open: true, watched }
 }
 
+/// Asks which terminal controls this process.
+extern service Terminal {
+    /// Fails for a descriptor of any other terminal.
+    fn foreground_group(fd: i32) -> i32 fails { std.os.Errno } = "tcgetpgrp";
+}
+
 /// Watches the input; `.None` means reading it never waits.
-priv fn watch_input(mut poller: std.sys.Poller) -> Option<i32> needs { std.sys.Poll, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn watch_input(mut poller: std.sys.Poller) -> Option<i32> needs { std.sys.Poll, std.sys.Fs, std.sys.Stdio, Terminal } fails { std.sys.IoError } {
     if std.sys.Stdio.stdin_stat() is .Some(stat) && stat.kind is .File {
         return .None
     }
@@ -133,9 +139,9 @@ priv fn watch_input(mut poller: std.sys.Poller) -> Option<i32> needs { std.sys.P
     if !std.sys.Stdio.is_tty(0) {
         return .None
     }
-    // macOS refuses /dev/tty; an output on the same terminal serves.
+    // An output stands in for /dev/tty, the controlling terminal.
     for fd in [2i32, 1] {
-        if std.sys.Stdio.is_tty(fd) && (try std.sys.Poll.register(mut poller, fd, token, readable)) is .Ok(_) {
+        if (try Terminal.foreground_group(fd)) is .Ok(_) && (try std.sys.Poll.register(mut poller, fd, token, readable)) is .Ok(_) {
             return .Some(fd)
         }
     }
@@ -149,7 +155,7 @@ fn Inbox.waker(mut i: Inbox) -> std.sys.Waker fails { std.sys.IoError } {
 
 fn Inbox.close(move i: Inbox) needs { std.sys.Poll, std.sys.Signals } {
     let Inbox { signals, poller, .. } = move i
-    // A failed close loses nothing: the session is over.
+    // Drops the errors of failed closes.
     let _polling = try std.sys.Poll.close(mut poller)
     let _watching = try std.sys.Signals.close(move signals)
 }
@@ -200,18 +206,23 @@ fn Inbox.settle(mut i: Inbox, link: std.sync.Shared<Link>, asked: bool) -> Vec<R
     let last: Vec<RunEvent> = []
     for _ in 0..i.waiting.len() {
         let .Some(happening) = i.waiting.pop_front() else { break }
-        // An answer that came with the interrupt is no message.
+        // Drops an answer that came with the interrupt.
         if asked && happening is .Line(_) {
             continue
         }
         match happening {
-            // A stopped run's question is not shown.
+            // Drops a stopped run's question.
             .Interrupt | .Run(.Asked { .. }) => {},
             .Run(event) => last.push(event),
             other => i.waiting.push_back(other),
         }
     }
     last
+}
+
+/// The first line's length in `typed`, searching from byte `from`.
+priv fn first_line_bytes(typed: std.bytes.Bytes, from: u64) -> u64 {
+    from + (std.bytes.find_byte_opt(typed.view_range(from, typed.len()), '\n') ?? typed.len() - from)
 }
 
 /// Reads once and queues each finished line.
@@ -221,17 +232,19 @@ priv fn Inbox.read(mut i: Inbox) needs { std.sys.Poll, std.sys.Stdio } {
         .Ok(count) => count,
         .Err(e) => { std.sys.Stdio.eprintln("nib: read input: ${e.kind.message()}"); 0 },
     }
+    if first_line_bytes(i.typed, before) > MAX_LINE_BYTES {
+        std.sys.Stdio.eprintln("nib: read input: a line is over $MAX_LINE_BYTES bytes")
+        i.typed.clear()
+        i.end_input()
+        return
+    }
     if std.bytes.rfind_byte(i.typed.view_range(before, i.typed.len()), '\n') is .Some(last) {
         for line in std.text.from_utf8_lossy(i.typed.view_range(0, before + last)).split("\n") {
             i.waiting.push_back(.Line(line.clone()))
         }
         i.typed.consume(before + last + 1)
     }
-    if i.typed.len() > MAX_LINE_BYTES {
-        std.sys.Stdio.eprintln("nib: read input: a line is over $MAX_LINE_BYTES bytes")
-        i.typed.clear()
-        i.end_input()
-    } else if count == 0 {
+    if count == 0 {
         i.end_input()
     }
 }
@@ -245,7 +258,7 @@ priv fn Inbox.end_input(mut i: Inbox) needs { std.sys.Poll } {
     i.waiting.push_back(.InputEnded)
     i.open = false
     if i.watched is .Some(fd) {
-        // A descriptor the poller lost needs no removal.
+        // Drops the error of a descriptor already gone.
         let _removed = try std.sys.Poll.deregister(mut i.poller, fd)
     }
 }

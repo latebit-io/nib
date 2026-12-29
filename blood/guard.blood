@@ -1,6 +1,15 @@
 /// Refuses shell commands that bypass a tool or destroy state.
 namespace nib
 
+/// Matches one shell word; an opening quote is honoured.
+const WORD: str = r"(?:(?:QUOTED)PART*|PART+)"
+/// Parts of a shell word, without separators or redirects.
+const QUOTED: str = r#""(?:SUBSTITUTION|\\.|[^"\\|;&<>])*"|'[^'|;&<>]*'"#
+const PART: str = r"(?:SUBSTITUTION|`[^`\t\n\f\r |;&<>][^`|;&<>\n]*`|[^\t\n\f\r |;&<>()])"
+const SUBSTITUTION: str = r"\$\([^()|;&<>]*\)"
+
+const NO_EDIT_TOOL: str = "There is no tool for edits yet: ask the developer to make this one."
+
 /// The guard a command tripped.
 @derive(Copy, Eq, Show)
 pub enum GuardClass { Search, FileWrite, Destructive }
@@ -17,14 +26,19 @@ pub struct Guard {
     priv in_place: regex.Matcher,
     priv tee: regex.Matcher,
     priv redirect: regex.Matcher,
+    priv any_redirect: regex.Matcher,
+    priv descriptor: regex.Matcher,
+    priv word: regex.Matcher,
+    priv tee_option: regex.Matcher,
     priv rm: regex.Matcher,
     priv rm_split: regex.Matcher,
     priv git: regex.Matcher,
 }
 
-/// Compiles `pattern`; `\s` is tab, newline, form feed, return, space.
+/// Compiles `pattern` with [[WORD]] put in; `\s` is ASCII blanks.
 priv fn ascii_pattern(pattern: str) -> regex.Matcher fails { regex.Refused } {
-    let spaced = pattern.replace(r"\s", r"[\t\n\f\r ]").replace(r"\S", r"[^\t\n\f\r ]")
+    let filled = pattern.replace("WORD", WORD).replace("QUOTED", QUOTED).replace("PART", PART).replace("SUBSTITUTION", SUBSTITUTION)
+    let spaced = filled.replace(r"\s", r"[\t\n\f\r ]").replace(r"\S", r"[^\t\n\f\r ]")
     regex.Matcher.compile(spaced, regex.CompileOptions { unicode: false, budget: .Runtime })?
 }
 
@@ -33,8 +47,12 @@ pub fn Guard.new() -> Guard fails { regex.Refused } {
     Guard {
         search: ascii_pattern(r"(?m)(?:^|[;&|(\n])\s*\b(grep|rg|ripgrep|ag|ack|find)\b")?,
         in_place: ascii_pattern(r"\b(sed|perl)\b[^|;&]*(?:--in-place|-[a-zA-Z0-9]*i[a-zA-Z0-9.]*)\b")?,
-        tee: ascii_pattern(r"\btee\s+(?:-a\s+)?(\S+)")?,
-        redirect: ascii_pattern(r">(?:>|\|)?\s*(\S+)")?,
+        tee: ascii_pattern(r"\btee((?:[ \t]+WORD)+)")?,
+        redirect: ascii_pattern(r">([>|&]?)\s*(WORD)")?,
+        any_redirect: ascii_pattern(r"(?:&|[0-9]+)?(?:<{1,3}[&-]?|>[>|&]?)\s*WORD")?,
+        descriptor: ascii_pattern(r#"^(?:[0-9]+-?|-)(?:\.?[\\"'`}\],]*$|\\[nrt])"#)?,
+        word: ascii_pattern("WORD")?,
+        tee_option: ascii_pattern(r"^-[a-zA-Z=-]+$")?,
         rm: ascii_pattern(r"\brm\b\s+(?:-[a-zA-Z]*(?:rf|fr|r[a-zA-Z]+f|f[a-zA-Z]+r)[a-zA-Z]*\b|--recursive\b[^|;&]*--force\b|--force\b[^|;&]*--recursive\b)")?,
         rm_split: ascii_pattern(r"\brm\b[^|;&]*\s-[a-zA-Z]*r[a-zA-Z]*\b[^|;&]*\s-[a-zA-Z]*f[a-zA-Z]*\b|\brm\b[^|;&]*\s-[a-zA-Z]*f[a-zA-Z]*\b[^|;&]*\s-[a-zA-Z]*r[a-zA-Z]*\b")?,
         git: ascii_pattern(r"\bgit\s+(?:push\b|checkout\b|switch\b|reset\b[^|;&]*--hard\b|clean\b[^|;&]*(?:-[a-zA-Z]*f[a-zA-Z]*\b|--force\b))")?,
@@ -63,31 +81,87 @@ priv fn first_group(m: regex.Matcher, text: str, n: u64) -> Option<str> {
 
 priv fn search_refusal(tool: str) -> str {
     let quoted = std.text.fmt_quoted(tool)
-    "Error: command starts with $quoted, which bypasses the structured search tools.\nUse search_project for code search (returns file:line results, respects gitignore) or glob for file-name patterns. If you must use bash for a one-off filesystem operation, ask the developer to run it themselves."
+    "Error: command starts with $quoted, and searching through the shell is refused.\nUse read_file for a file you know, or ask the developer to run the search."
 }
 
-priv fn Guard.write_refusal(g: Guard, command: str) -> Option<str> {
+priv fn Guard.write_refusal(g: Guard, given: str) -> Option<str> {
+    // Joins continued lines.
+    let command = given.replace("\\\n", "")
     if first_group(g.in_place, command, 0) is .Some(edit) {
-        return .Some("Error: command modifies files in-place (${edit.trim()}), bypassing the edit approval flow.\nUse edit_file or write_file instead.")
+        return .Some("Error: command modifies files in-place (${edit.trim()}), bypassing the edit approval flow.\n$NO_EDIT_TOOL")
     }
-    if first_group(g.tee, command, 1) is .Some(target) {
+    for target in g.tee_targets(command) {
         if !is_safe_target(target) {
-            return .Some("Error: command writes to $target via tee, bypassing the edit approval flow.\nUse edit_file or write_file instead.")
+            return .Some("Error: command writes to $target via tee, bypassing the edit approval flow.\n$NO_EDIT_TOOL")
         }
     }
     for found in g.redirect.captures_all(command) {
-        let .Some(target) = found.text(command, 1) else { continue }
+        let .Some(target) = found.text(command, 2) else { continue }
+        // Skips a redirect to an open descriptor.
+        if found.text(command, 1) == .Some("&") && regex.is_match(g.descriptor, target) {
+            continue
+        }
         if !is_safe_target(target) {
-            return .Some("Error: command writes to $target via shell redirect, bypassing the edit approval flow.\nUse edit_file or write_file instead.\nIf you need a scratch file, redirect to /tmp/ instead.")
+            return .Some("Error: command writes to $target via shell redirect, bypassing the edit approval flow.\n$NO_EDIT_TOOL\nIf you need a scratch file, redirect to /tmp/ instead.")
         }
     }
     .None
 }
 
+/// Returns the files every `tee` in `command` writes.
+priv fn Guard.tee_targets(g: Guard, command: str) -> Vec<str> {
+    let targets: Vec<str> = []
+    let operator = std.bytes.of_str("&0123456789<>|- \t\r\n\u{0C}")
+    // A substitution in a redirect's word may hold a tee.
+    for redirect in g.any_redirect.captures_all(command) {
+        let whole = redirect.text(command, 0) ?? ""
+        let start = std.text.skip_bytes(whole, 0, { b => operator.contains(b) })
+        if whole[start..].contains("tee") {
+            targets.append_move(g.tee_targets(whole[start..]))
+        }
+    }
+    let plain = blanked(g.any_redirect, command)
+    for found in g.tee.captures_all(plain) {
+        let options = true
+        let arguments = found.text(plain, 1) ?? ""
+        for word in g.word.captures_all(arguments) {
+            let .Some(argument) = word.text(arguments, 0) else { continue }
+            // The rest is a comment.
+            if argument.starts_with("#") {
+                break
+            }
+            if options && regex.is_match(g.tee_option, argument) {
+                options = argument != "--"
+            } else {
+                targets.push(argument)
+            }
+        }
+    }
+    targets
+}
+
+/// Returns `text` with each match of `m` made a space.
+priv fn blanked(m: regex.Matcher, text: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    for found in m.captures_all(text) {
+        let .Some((start, end)) = found.group(0) else { continue }
+        out.push("${text[from..start]} ")
+        from = end
+    }
+    out.push(text[from..])
+    out
+}
+
 /// Whether a redirect to `target` writes no project file.
 priv fn is_safe_target(target: str) -> bool {
-    let bare = std.text.trim_matches(target, "\"'")
-    ["&", "/dev/", "/tmp/", "(", ">("].any { prefix => bare.starts_with(prefix) }
+    // The name goes on after a quoted or escaped blank.
+    if target.ends_with("\\") || ["\"", "'"].any({ quote => target.starts_with(quote) && target.split(quote).len() == 2 }) {
+        return false
+    }
+    let path = target.replace("\"", "").replace("'", "").replace("\\", "")
+    let parts = path.replace("{", "/").replace("}", "/").replace(",", "/").split("/")
+    ["/dev/", "/tmp/"].any({ prefix => path.starts_with(prefix) }) && !parts.any { part => part == ".." }
 }
 
 priv fn Guard.destructive_refusal(g: Guard, command: str) -> Option<str> {

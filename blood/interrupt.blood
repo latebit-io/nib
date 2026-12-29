@@ -5,7 +5,7 @@ namespace nib
 priv fn cancel_on_signal(fd: std.os.BorrowedFd, run: std.tasks.CancelToken)
     needs { std.sys.Poll, std.tasks.Tasks } fails { std.sys.IoError } {
     let poller = std.sys.Poll.open()?
-    // A failed close loses nothing: the process is ending.
+    // Drops the error of a failed close.
     defer (try std.sys.Poll.close(mut poller))
     std.sys.Poll.register_fd(mut poller, fd, std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable))?
     let events: Vec<std.sys.PollEvent> = []

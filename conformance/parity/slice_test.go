@@ -363,6 +363,11 @@ func TestSlice_BashGuard(t *testing.T) {
 		{"echo x >& /dev/null", ""},
 		{`echo x > "/dev/null" # keep`, ""},
 		{"echo x | tee /dev/$(echo null) keep/file", "via tee"},
+		{"D=..; echo x > /dev/$D/$PWD/keep/file", "shell redirect"},
+		{"echo x | tee /tmp/.{.,x}/$PWD/keep/file", "via tee"},
+		{`mkdir 1n; echo x >&1\n/../keep/file`, "shell redirect"},
+		{`echo x > '\/tmp/victim'`, "shell redirect"},
+		{"for i in null; do echo x > /dev/$i; done", ""},
 		{"ls keep 2>&1 >/dev/null", ""},
 		{"rm keep/file && ls keep", ""},
 	}
@@ -472,7 +477,7 @@ func TestSlice_Interrupt(t *testing.T) {
 		t.Run("answer/"+sig.String(), func(t *testing.T) {
 			t.Parallel()
 			started := make(chan struct{})
-			// The second request proves the first answer was read.
+			// started closes at the second request.
 			first := ask("Looking.", bash("c1", "true"))
 			run := newProject(t, newModel(t, first, hang("half", started))).start("", "-m", "go", "--output", "json")
 			run.until(started)

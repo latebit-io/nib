@@ -213,10 +213,16 @@ func (s *Session) prompt(ctx context.Context, blocks []ContentBlock) (StopReason
 		s.settleRest(reason == Cancelled)
 	}()
 	if err := s.take(ctx, text, images); err != nil {
+		if ctx.Err() != nil {
+			reason = Cancelled
+		}
 		s.Display("error: " + err.Error())
 		return reason, nil
 	}
 	reason, err = s.pump(ctx)
+	if err == nil && ctx.Err() != nil {
+		reason = Cancelled
+	}
 	if err != nil {
 		// The failure is shown in the conversation too.
 		s.Display("error: " + err.Error())
@@ -356,7 +362,7 @@ func (s *Session) again(ctx context.Context, answer string) {
 	}
 	// The hook uses the turn's context, the run s.runs.
 	sent, err := s.conv.Continue(s.runs, func(_ context.Context, answer string, active bool) string {
-		// Questions the hook asks cannot wait for this goroutine.
+		// The hook's questions do not wait for earlier events.
 		s.stopPumping()
 		defer s.startPumping()
 		return s.onStop(ctx, answer, active)

@@ -933,6 +933,47 @@ func TestServe_AskAfterCancel(t *testing.T) {
 	}
 }
 
+// TestServe_CancelledCommandAsks checks a command cancelled after its question.
+func TestServe_CancelledCommandAsks(t *testing.T) {
+	t.Run("returns the cancellation", func(t *testing.T) { cancelledCommandAsks(t, context.Canceled) })
+	t.Run("returns nothing", func(t *testing.T) { cancelledCommandAsks(t, nil) })
+}
+
+// cancelledCommandAsks cancels a command that then returns result.
+func cancelledCommandAsks(t *testing.T, result error) {
+	allowed := make(chan struct{})
+	h := &host{t: t, agent: newAgent(t, llmtest.NewScripted(), kit.Toolset{})}
+	h.setup = func(s *Session) {
+		commands := command.NewRegistry()
+		if err := commands.Register(asks(func(ctx context.Context, _ command.Session) error {
+			if _, err := s.Ask(ctx, permission.Request{Tool: "bash", CallID: "directive-1", Args: `{}`}); err != nil {
+				return err
+			}
+			close(allowed)
+			<-ctx.Done()
+			return result
+		})); err != nil {
+			t.Fatal(err)
+		}
+		s.SetCommands(commands)
+	}
+	e := connect(t, Config{Open: h.open}, "{}")
+	id := e.open(t.TempDir())
+	ended := make(chan StopReason, 1)
+	go func() { ended <- e.prompt(id, "/asks") }()
+	<-allowed
+	if err := e.conn.Notify("session/cancel", sessionParams{SessionID: id}); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-ended; got != Cancelled {
+		t.Errorf("prompt = %s; want %s", got, Cancelled)
+	}
+	updates, raw := e.snapshot()
+	if u, ok := find(updates, updateToolDone, "directive-1"); !ok || u.Status != statusFailed {
+		t.Errorf("the call did not end as failed\n%s", raw)
+	}
+}
+
 // TestServe_StopHookAsks checks a question asked between two runs.
 func TestServe_StopHookAsks(t *testing.T) {
 	h := &host{t: t, agent: newAgent(t, llmtest.NewScripted(llmtest.Text("one"), llmtest.Text("two")), kit.Toolset{})}

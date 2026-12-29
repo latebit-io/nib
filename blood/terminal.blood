@@ -52,7 +52,7 @@ fn Link.wait_for_answer(l: Link) -> bool {
 
 /// Answers the run's one open question.
 fn Link.reply(l: Link, yes: bool) {
-    // Drops nothing: the channel has room for one answer.
+    // Drops the result; the channel holds one answer.
     let _sent = l.answers.send(yes)
 }
 

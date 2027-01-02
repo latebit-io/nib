@@ -86,8 +86,8 @@ func (r *responses) Stream(ctx context.Context, messages []Message, tools []Tool
 	if err != nil {
 		return nil, err
 	}
-	return startSSEReader(ctx, resp, func(ctx context.Context, body io.ReadCloser, ch chan<- StreamEvent) {
-		readResponsesSSE(ctx, body, ch, r.provider)
+	return startSSEReader(ctx, req, resp, func(ctx context.Context, body io.ReadCloser, ch chan<- StreamEvent, keys sentKeys) {
+		readResponsesSSE(ctx, body, ch, r.provider, keys)
 	}), nil
 }
 
@@ -439,9 +439,9 @@ func responsesUsageOf(evt responsesSSEEvent) *Usage {
 }
 
 // readResponsesSSE dispatches Responses SSE events through [scanSSE].
-func readResponsesSSE(ctx context.Context, body io.ReadCloser, ch chan<- StreamEvent, provider string) {
+func readResponsesSSE(ctx context.Context, body io.ReadCloser, ch chan<- StreamEvent, provider string, keys sentKeys) {
 	state := &responsesStreamState{calls: map[int]*pendingCall{}}
-	scanSSE(ctx, body, ch, provider, func(_, data string) (bool, error) {
+	scanSSE(ctx, body, ch, provider, keys, func(_, data string) (bool, error) {
 		raw := []byte(data)
 		var evt responsesSSEEvent
 		if err := json.Unmarshal(raw, &evt); err != nil {

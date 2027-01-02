@@ -409,7 +409,7 @@ func (a *AnthropicAPI) Stream(ctx context.Context, messages []Message, tools []T
 	if err != nil {
 		return nil, err
 	}
-	return startSSEReader(ctx, resp, a.readAnthropicSSE), nil
+	return startSSEReader(ctx, req, resp, a.readAnthropicSSE), nil
 }
 
 // anthropicBlockState tracks the state of an in-progress content block.
@@ -564,9 +564,9 @@ func (s *anthropicStreamState) dispatchEvent(ctx context.Context, eventType, dat
 }
 
 // readAnthropicSSE dispatches Anthropic SSE events through [scanSSE].
-func (a *AnthropicAPI) readAnthropicSSE(ctx context.Context, body io.ReadCloser, ch chan<- StreamEvent) {
+func (a *AnthropicAPI) readAnthropicSSE(ctx context.Context, body io.ReadCloser, ch chan<- StreamEvent, keys sentKeys) {
 	state := &anthropicStreamState{blocks: make(map[int]*anthropicBlockState)}
-	scanSSE(ctx, body, ch, anthropicProviderName, func(eventType, data string) (bool, error) {
+	scanSSE(ctx, body, ch, anthropicProviderName, keys, func(eventType, data string) (bool, error) {
 		return state.dispatchEvent(ctx, eventType, data, ch)
 	}, state.finalEvent)
 }
@@ -656,7 +656,7 @@ func (a *AnthropicAPI) ListModels(ctx context.Context) ([]ModelInfo, error) {
 
 	resp, err := a.client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("llm: list models: %w", err)
+		return nil, keysOf(req).hide(fmt.Errorf("llm: list models: %w", err))
 	}
 	defer func() { _ = resp.Body.Close() }() // close error dropped
 

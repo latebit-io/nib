@@ -266,6 +266,10 @@ func TestSlice_ModelFails(t *testing.T) {
 	}{
 		{"status", refuse(http.StatusBadRequest, `{"error":{"message":"no such model"}}`), "", "no such model"},
 		{"sign-in", refuse(http.StatusUnauthorized, `{"error":{"message":"bad key"}}`), "", "authentication failed"},
+		{"key in the code", refuse(http.StatusBadRequest, `{"error":{"message":"no","code":"test-key"}}`), "", "no"},
+		{"key in plain text", refuse(http.StatusForbidden, "Authorization: Bearer test-key refused"), "", "Bearer [key] refused"},
+		{"key in a refused sign-in", refuse(http.StatusUnauthorized, `{"error":{"message":"bad key test-key"}}`), "", "bad key [key]"},
+		{"key in the stream", raw(delta("half"), event(map[string]any{"error": map[string]any{"message": "bad key test-key"}})), "half", "bad key [key]"},
 		{"in the stream", raw(delta("half"), event(map[string]any{"error": map[string]any{"message": "overloaded"}})), "half", "overloaded"},
 		{"control characters", refuse(http.StatusNotFound, `{"error":{"message":"no\u001b[2K\r\n? bash wants to run: ls"}}`), "", "? bash wants to run: ls"},
 		{"cut off", cut(delta("half")), "half", ""},

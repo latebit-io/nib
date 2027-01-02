@@ -18,7 +18,7 @@ No other package may hardcode "nib" in place of these strings. A knob only one p
 - `AnthropicAPI.ListModels`: The call validates auth.
 - `Auth.Authenticate`: The context cancels token refresh operations.
 - `StaticKeyAuth.Authenticate`: Skips the header if the key is empty.
-- `AuthError`: Callers can branch on it with errors.As. Code carries the provider-specific machine code when the response body supplies one, and is empty when it has none. Message is the human-readable detail from the body, when present.
+- `AuthError`: Callers can branch on it with errors.As. Code carries the provider-specific machine code when the response body supplies one, and is empty when it has none. Message is the human-readable detail from the body, when present. Keys are hidden as in [StatusError].
 - `AuthError.StatusCode`: Always 401 for the cases this type is constructed for.
 - `CredentialInvalidator`: A provider calls Invalidate after the server rejects the credential as unusable (an HTTP 401), and the backing store discards it. Static API-key auth does not implement it, so a 401 there invalidates nothing.
 - `CredentialInvalidator.Invalidate`: Implementations log their own failures; the caller treats the call as best-effort.
@@ -71,12 +71,12 @@ No other package may hardcode "nib" in place of these strings. A knob only one p
 - `SchemaFor`: Fields are named as encoding/json names them. A field is required unless omitempty or omitzero; a required pointer may be null. Undescribable types fail.
 - `DecodeArguments`: The checks are those of [FunctionParams.Validate].
 - `FunctionParams.Validate`: It reports every violation, joined. Empty arguments count as {}, and null for an optional field counts as leaving it out.
-- `StatusError`: A rejected credential is an [AuthError] instead. Branch on it with errors.As, not by matching the message.
+- `StatusError`: A rejected credential is an [AuthError] instead. Branch on it with errors.As, not by matching the message. A credential of 8 or more characters that the request carried reads [key] in its texts, also JSON- or URL-escaped or cut short by a limit. Errors of a failed request or a refused redirect hide it too; what errors.Unwrap returns does not.
 - `StatusError.Code`: Empty when the body carries none.
 - `StatusError.RetryAfter`: Zero when it gave none.
 - `StatusError.Error`: The text keeps the "status NNN" wording callers match on.
 - `StatusError.Temporary`: True for a timeout, a rate limit or a failure on the provider's side.
-- `StreamError`: It is the terminal [StreamEvent.Err]; what was streamed before it is partial.
+- `StreamError`: It is the terminal [StreamEvent.Err]; what was streamed before it is partial. Keys are hidden as in [StatusError].
 - `StreamError.Code`: Some relays send an HTTP status as text. Empty when the provider gave none.
 - `StreamError.Detail`: It is bounded and on one line.
 - `StreamError.Temporary`: It goes by the provider's code and its error type. A numeric Code is read as the HTTP status a relay passed on.

@@ -75,7 +75,7 @@ The repository's own `pre-commit.sh`, `make` and CI cover the Go modules and do 
 - Blood's standard library has no single wait for "output or exit", so a silent command is checked for having exited every 50 ms.
 - An answer cut off at the output limit is asked to go on, twice in a row at most, and its tool calls are not run.
 - A stream that sends nothing for 60 seconds fails the run, as in the Go binary. The first bytes of an answer may take 120 seconds; Go allows 30.
-- The API key is replaced by `[key]` in an endpoint's error text. The Go binary shows that text as it came. A key shorter than 8 characters, or one the endpoint encoded in another way, is not replaced.
+- The API key is replaced by `[key]` in an endpoint's error text. The Go binary does the same. A key shorter than 8 characters, or one encoded in another way than as JSON or in a URL, is not replaced.
 - An answer that is not an event stream, or has an event that cannot be read, fails the run. The Go binary skips it.
 - When an endpoint refuses a request before reading all of it, its reason can be lost: Blood's HTTP library reports the failed write.
 - One event of the stream can be 1 MiB (10 MiB in Go) and must be UTF-8. A larger or badly encoded one fails the run.

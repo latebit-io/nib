@@ -81,6 +81,15 @@ test "an error repeats no key" {
     assert refused(500, "no model x", "x").why.ends_with("no model x")
     let escaped = refused(500, r#"{"detail":"Invalid key sk-abc\/def+ghi=="}"#, "sk-abc/def+ghi==").why
     std.test.assert_msg(escaped.contains("[key]") && !escaped.contains("def"), escaped)
+    for body in [
+        r#"{"detail":"bad key sk-secret\/abc\u002B0123\u003d\u003D given"}"#, "GET /?key=sk-secret%2Fabc%2B0123%3d%3D given",
+        r"bad key sk-secret/abc\u00",
+    ] {
+        let why = refused(500, body, "sk-secret/abc+0123==").why
+        std.test.assert_msg(why.contains("[key]") && !why.contains("secret"), "$body: $why")
+    }
+    assert refused(500, r"bad key sk-\u0075ser-12345 given", "sk-user-12345").why.ends_with("bad key [key] given")
+    assert refused(500, "é sk-secret-1é 100%", key).why.ends_with("é [key]é 100%")
     let cut = refused(500, "Invalid key sk-secret-", key).why
     std.test.assert_msg(cut.ends_with("Invalid key [key]"), cut)
     let number = refused(400, r#"{"error":{"message":"bad","code":123456789012}}"#, "123456789012").why

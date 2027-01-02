@@ -28,7 +28,7 @@ func TestCodexSSE_ScannerErrorEmitsTerminalErr(t *testing.T) {
 			"data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"f\"}}\n",
 		errors.New("connection reset"))
 	ch := make(chan StreamEvent, 8)
-	readResponsesSSE(context.Background(), body, ch, codexProviderName)
+	readResponsesSSE(context.Background(), body, ch, codexProviderName, nil)
 	close(ch)
 
 	last, tokens := terminalOf(t, collectStream(ch))
@@ -50,7 +50,7 @@ func TestScanSSE_CleanEOFEmitsTerminal(t *testing.T) {
 		"event: ping\ndata: a1\ndata: a2\n\n: comment\nid: 7\ndata: b\n\ndata:  sp \n\ndata\n\ndatabase: nope\ndata: c\n"))
 	ch := make(chan StreamEvent, 4)
 	var seen []string
-	scanSSE(context.Background(), body, ch, "test", func(eventType, data string) (bool, error) {
+	scanSSE(context.Background(), body, ch, "test", nil, func(eventType, data string) (bool, error) {
 		seen = append(seen, eventType+"/"+data)
 		return false, nil
 	}, func() StreamEvent { return StreamEvent{Done: true} })
@@ -90,7 +90,7 @@ func TestScanSSE_EndOfStreamPolicy(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ch := make(chan StreamEvent, 4)
 			var seen []string
-			scanSSE(context.Background(), io.NopCloser(strings.NewReader(tc.body)), ch, "test", func(_, data string) (bool, error) {
+			scanSSE(context.Background(), io.NopCloser(strings.NewReader(tc.body)), ch, "test", nil, func(_, data string) (bool, error) {
 				seen = append(seen, data)
 				if data == "fail" {
 					return false, boom
@@ -206,7 +206,7 @@ func TestScanSSE_StalledReadEmitsStalledNotTerminal(t *testing.T) {
 	body := newBlockingBody("data: a\n\n")
 	ch := make(chan StreamEvent, 4)
 	var seen []string
-	scanSSE(context.Background(), body, ch, "test", func(_, data string) (bool, error) {
+	scanSSE(context.Background(), body, ch, "test", nil, func(_, data string) (bool, error) {
 		seen = append(seen, data)
 		return false, nil
 	}, func() StreamEvent { return StreamEvent{Done: true} })
@@ -233,7 +233,7 @@ func TestScanSSE_SlowConsumerIsNotAStall(t *testing.T) {
 	body := io.NopCloser(strings.NewReader("data: a\n\ndata: b\n\n"))
 	ch := make(chan StreamEvent, 4)
 	var seen []string
-	scanSSE(context.Background(), body, ch, "test", func(_, data string) (bool, error) {
+	scanSSE(context.Background(), body, ch, "test", nil, func(_, data string) (bool, error) {
 		seen = append(seen, data)
 		time.Sleep(3 * sseIdleTimeout)
 		return false, nil
@@ -256,7 +256,7 @@ func TestScanSSE_SlowConsumerIsNotAStall(t *testing.T) {
 func TestScanSSE_OversizedLineSurfacesErr(t *testing.T) {
 	body := io.NopCloser(strings.NewReader("data: " + strings.Repeat("x", sseMaxLineBytes+1) + "\n\n"))
 	ch := make(chan StreamEvent, 4)
-	scanSSE(context.Background(), body, ch, "test", func(_, _ string) (bool, error) { return false, nil },
+	scanSSE(context.Background(), body, ch, "test", nil, func(_, _ string) (bool, error) { return false, nil },
 		func() StreamEvent { return StreamEvent{Done: true} })
 	close(ch)
 
@@ -273,7 +273,7 @@ func TestScanSSE_OversizedLineSurfacesErr(t *testing.T) {
 func TestErrorDetail(t *testing.T) {
 	cases := []struct{ body, want string }{
 		{`{"error":{"message":"rate limited","type":"rate_limit"},"request_id":"secret-req"}`, "rate limited"},
-		{`{"error":"bad thing"}`, "bad thing"},
+		{`{"error":"bad\n thing"}`, "bad thing"},
 		{`{"error":{"type":"x"}}`, "(json error body without message)"},
 		{"boom\n  more", "boom more"},
 		{"", "(empty body)"},

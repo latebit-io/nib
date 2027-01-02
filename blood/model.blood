@@ -267,23 +267,60 @@ priv fn shown_detail(text: str, key: str) -> str {
     visible_line(without_key(text, key), MAX_DETAIL)
 }
 
-/// Replaces `key`, also JSON-escaped or cut short by the end.
+/// Replaces `key`, also escaped or cut short by the end.
 priv fn without_key(text: str, key: str) -> str {
     if key.len() < MIN_HIDDEN_KEY {
         return text.clone()
     }
-    let out = text.clone()
-    for form in [key.clone(), key.replace("/", "\\/")] {
-        out = out.replace(form, "[key]")
-        for missing in 1..form.len() - MIN_HIDDEN_KEY + 1 {
-            let start = std.text.floor_char_boundary(form, form.len() - missing)
-            if out.ends_with(form[..start]) {
-                out = "${out[..out.len() - start]}[key]"
-                break
-            }
+    let from = std.bytes.of_str(text)
+    let out = std.bytes.Bytes.new()
+    let at = 0u64
+    while at < text.len() {
+        let length = key_length(from[at..], std.bytes.of_str(key))
+        if length > 0 {
+            out.push_str("[key]")
+            at += length
+        } else {
+            out.push_bytes(from[at..at + 1])
+            at += 1
         }
     }
-    out
+    out.into_str_lossy()
+}
+
+/// The length of `key` at `text`'s start, else 0.
+priv fn key_length(text: [u8], key: [u8]) -> u64 {
+    let at = 0u64
+    for i in 0..key.len() {
+        if at == text.len() && i >= MIN_HIDDEN_KEY {
+            return at
+        }
+        let length = byte_length(text[at..], key[i])
+        if length == 0 {
+            return 0
+        }
+        at += length
+    }
+    at
+}
+
+/// The length of `c` at `text`'s start, also when escaped.
+priv fn byte_length(text: [u8], c: u8) -> u64 {
+    if text.is_empty() {
+        return 0
+    }
+    if text[0] == c {
+        return 1
+    }
+    let hex = std.text.fmt_hex_u64(c.to_u64(), 2)
+    for escaped in ["\\u00$hex", "%$hex"] {
+        // An escape cut short by the end counts as well.
+        let length = std.num.min(text.len(), escaped.len())
+        if std.bytes.eq_ignore_ascii_case(text, 0, length, escaped[..length]) {
+            return length
+        }
+    }
+    if text[0] == '\\' && text.len() > 1 && text[1] == c { 2 } else { 0 }
 }
 
 /// Words a provider's error value without `key`: code and message.

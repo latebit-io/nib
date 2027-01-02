@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -274,7 +275,7 @@ func (a *Agent) processTurn(ctx context.Context, msgs []llm.Message, tools []llm
 			if !ev.Done {
 				continue
 			}
-			toolCalls = ev.ToolCalls
+			toolCalls = distinct(ev.ToolCalls)
 			usage = ev.Usage
 			truncated = ev.Truncated
 			a.setStreaming(false)
@@ -291,6 +292,20 @@ func (a *Agent) processTurn(ctx context.Context, msgs []llm.Message, tools []llm
 			return turnResult{Assistant: assistant, Truncated: truncated, Usage: usage}, nil
 		}
 	}
+}
+
+// distinct renames repeated call IDs; empty ones stay empty.
+func distinct(calls []llm.ToolCall) []llm.ToolCall {
+	calls = slices.Clone(calls)
+	seen := make(map[string]bool, len(calls))
+	for i := range calls {
+		id := calls[i].ID
+		for n := 2; id != "" && seen[id]; n++ {
+			id = calls[i].ID + "_" + strconv.Itoa(n)
+		}
+		calls[i].ID, seen[id] = id, true
+	}
+	return calls
 }
 
 // handleTruncation asks [Hooks.OnTruncated] whether to retry, appending its messages.
@@ -444,11 +459,11 @@ func (a *Agent) settle() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	answered := make(map[string]bool)
+	answered := make(map[string]int) // results per ID
 	for i, m := range slices.Backward(a.messages) {
 		switch m.Role {
 		case "tool":
-			answered[m.ToolCallID] = true
+			answered[m.ToolCallID]++
 		case "assistant":
 			// Results go right after the ones already there.
 			at := i + 1
@@ -457,7 +472,7 @@ func (a *Agent) settle() {
 			}
 			var open []llm.Message
 			for _, call := range m.ToolCalls {
-				if !answered[call.ID] {
+				if answered[call.ID]--; answered[call.ID] < 0 {
 					open = append(open, llm.Message{Role: "tool", ToolCallID: call.ID, Content: unfinishedToolResult})
 				}
 			}

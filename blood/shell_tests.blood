@@ -1,0 +1,53 @@
+/// Shell output capture and result wording.
+namespace nib
+
+test "a short output is kept whole" {
+    let h = HeadTail.new()
+    h.add(b"one\n")
+    h.add(b"two\n")
+    assert h.text() == "one\ntwo\n"
+}
+
+test "a long output loses its middle" {
+    let h = HeadTail.new()
+    for _ in 0..KEEP_BYTES { h.add(b"a") }
+    for _ in 0..10 { h.add(b"b") }
+    for _ in 0..KEEP_BYTES { h.add(b"c") }
+    let text = h.text()
+    assert text.contains("[... 10 bytes collapsed — showing first 4096 and last 4096 bytes ...]")
+    assert !text.contains("b\n") && text.starts_with("aaaa") && text.ends_with("cccc")
+}
+
+test "an output of exactly both ends is kept whole" {
+    let h = HeadTail.new()
+    h.add(Vec.filled<u8>(2 * KEEP_BYTES, 'x'))
+    assert h.text().len() == 2 * KEEP_BYTES
+}
+
+test "a timeout is bounded" {
+    assert timeout_seconds(0) == 30 && timeout_seconds(-5) == 30
+    assert timeout_seconds(7) == 7
+    assert timeout_seconds(500) == 120 && timeout_seconds(std.i64.MAX) == 120
+}
+
+test "a failing command's status outlives a held output" {
+    assert result_text(.Held(.Code(1)), "x", 30) == "Exit code: 1\n\nx"
+    assert result_text(.Held(.Signal(9)), "x", 30) == "Exit code: -1\n\nx"
+    assert result_text(.Held(.Code(0)), "x", 30).starts_with("Error: the shell exited")
+    assert result_text(.Exited(.Signal(9)), "", 30) == "Exit code: -1\n\n"
+}
+
+test "durations read as Go prints them" {
+    assert go_seconds(1) == "1s"
+    assert go_seconds(60) == "1m0s"
+    assert go_seconds(119) == "1m59s"
+}
+
+test "a command is judged as the shell runs it" {
+    let guard = Guard.new()?
+    assert shell_question(guard, "{\"command\":\"grep x\"}") is .None
+    assert shell_question(guard, "{\"command\":\" \\t\\n\"}") is .None
+    for space in ["\\u000b", "\\u0085", "\\u00a0", "\\u2003"] {
+        assert shell_question(guard, "{\"command\":\"${space}grep x; echo y\"}") is .Some(_)
+    }
+}

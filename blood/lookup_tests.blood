@@ -1,0 +1,27 @@
+/// How a lookup's outcome reaches the parent process.
+namespace nib
+
+/// What a parent makes of `host` in the outer table.
+priv fn seen_by_parent(host: str) -> str needs { std.sys.Dns } fails { std.Malformed, http.FetchError } {
+    provide { std.sys.Stdio.Capture } {
+        let code = print_addresses(host)
+        let output = std.sys.Stdio.Capture.stdout_text()?
+        try { std.text.join(looked_up(host, code, output)?, " ") } catch {
+            http.FetchError.NoAddress { .. } => "no address",
+            http.FetchError.Network { .. } => "network",
+            e => fail e,
+        }
+    }
+}
+
+test "a resolver's failure is not a missing host" {
+    provide { std.sys.Dns.Memory } {
+        std.sys.DnsTable.set("up.example", ["192.0.2.1", "2001:db8::1"])
+        std.sys.DnsTable.set_error("later.example", .TemporaryFailure { host: "later.example" })
+        std.sys.DnsTable.set_error("broken.example", .ServerFailure { host: "broken.example" })
+        std.test.assert_eq("found", seen_by_parent("up.example")?, "192.0.2.1 2001:db8::1")
+        std.test.assert_eq("unknown", seen_by_parent("gone.example")?, "no address")
+        std.test.assert_eq("temporary", seen_by_parent("later.example")?, "network")
+        std.test.assert_eq("server", seen_by_parent("broken.example")?, "network")
+    }
+}

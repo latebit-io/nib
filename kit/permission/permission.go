@@ -48,14 +48,26 @@ type Check struct {
 	Preview func() string
 }
 
+// about adds the check's detail, reason and preview to r.
+func (c Check) about(r Request) Request {
+	r.Detail = cmp.Or(r.Detail, c.Detail, r.Args)
+	if c.Reason != "" {
+		r.Reason = strings.TrimPrefix(r.Reason+"; "+c.Reason, "; ")
+	}
+	if c.Preview != nil && r.Preview == "" {
+		r.Preview = c.Preview()
+	}
+	return r
+}
+
 // Policy inspects a call's raw JSON arguments.
 type Policy func(args string) Check
 
 // Unasked is the policy for a tool that only reads.
 func Unasked(string) Check { return Check{Skip: true} }
 
-// Asked is the policy that asks, showing the arguments.
-func Asked(args string) Check { return Check{Detail: preview(args)} }
+// Asked is the policy that asks, showing all arguments.
+func Asked(args string) Check { return Check{Detail: args} }
 
 // Request is one call the person is asked about.
 type Request struct {
@@ -84,8 +96,6 @@ const (
 	rejected = "The person rejected this call. Try a different approach or move on."
 	// nobody tells the model approve mode has no frontend.
 	nobody = "This call needs the person's approval and this session has no way to ask. Do without it."
-	// maxDetail bounds what is shown for a policy-less tool.
-	maxDetail = 200
 )
 
 // Gate applies the mode to every tool call.
@@ -159,29 +169,24 @@ func (g *Gate) Ask(ctx context.Context, r Request) (decision Decision, asked boo
 	if asker == nil {
 		return Deny, false, nil
 	}
-	// The tool's policy fills in detail, reason and preview.
-	g.mu.Lock()
-	policy := g.policies[r.Tool]
-	g.mu.Unlock()
-	if policy != nil {
-		check := policy(r.Args)
-		r.Detail = cmp.Or(r.Detail, check.Detail)
-		if check.Reason != "" {
-			r.Reason = strings.TrimPrefix(r.Reason+"; "+check.Reason, "; ")
-		}
-		if check.Preview != nil && r.Preview == "" {
-			r.Preview = check.Preview()
-		}
-	}
-	if r.Detail == "" {
-		r.Detail = preview(r.Args)
-	}
+	r = g.check(r.Tool, r.Args).about(r)
 	decision, err = asker(ctx, r)
 	// A yes covers this call as asked about, for [Gate.Approved].
 	if err == nil && decision != Deny && r.CallID != "" {
 		g.allow(kit.BeforeToolCallInput{CallID: r.CallID, Name: r.Tool, Args: r.Args})
 	}
 	return decision, true, err
+}
+
+// check judges a call; [Asked] stands in for no policy.
+func (g *Gate) check(tool, args string) Check {
+	g.mu.Lock()
+	policy := g.policies[tool]
+	g.mu.Unlock()
+	if policy == nil {
+		policy = Asked
+	}
+	return policy(args)
 }
 
 // grant is the tool and arguments one approval covers.
@@ -214,14 +219,7 @@ func (g *Gate) before(ctx context.Context, c kit.BeforeToolCallInput) (kit.Befor
 	if g.Mode() == Autonomous {
 		return kit.BeforeToolCallResult{}, nil
 	}
-	g.mu.Lock()
-	policy := g.policies[c.Name]
-	g.mu.Unlock()
-	// A tool without a policy is asked about.
-	if policy == nil {
-		policy = Asked
-	}
-	check := policy(c.Args)
+	check := g.check(c.Name, c.Args)
 	key := c.Name + "\x00" + check.Scope
 	g.s.mu.Lock()
 	known := g.s.always[key]
@@ -236,11 +234,7 @@ func (g *Gate) before(ctx context.Context, c kit.BeforeToolCallInput) (kit.Befor
 	if asker == nil {
 		return kit.BeforeToolCallResult{Block: true, Reason: nobody}, nil
 	}
-	req := Request{Tool: c.Name, CallID: c.CallID, Args: c.Args, Detail: check.Detail, Reason: check.Reason}
-	if check.Preview != nil {
-		req.Preview = check.Preview()
-	}
-	decision, err := asker(ctx, req)
+	decision, err := asker(ctx, check.about(Request{Tool: c.Name, CallID: c.CallID, Args: c.Args}))
 	if err != nil {
 		return kit.BeforeToolCallResult{}, err
 	}
@@ -276,12 +270,4 @@ func (g *Gate) allow(c kit.BeforeToolCallInput) kit.BeforeToolCallResult {
 	g.s.approved[c.CallID] = grant{tool: c.Name, args: c.Args}
 	g.s.mu.Unlock()
 	return kit.BeforeToolCallResult{}
-}
-
-// preview shortens raw arguments to something a person can read.
-func preview(args string) string {
-	if len(args) <= maxDetail {
-		return args
-	}
-	return strings.ToValidUTF8(args[:maxDetail], "") + "…"
 }

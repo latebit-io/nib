@@ -10,21 +10,22 @@ files() {
 		done
 }
 
-# Go files: directives and example output are not counted.
-files '*.go' | xargs -0 awk -v max=10 '
+# Go and Blood: directives and example output are not counted.
+files '*.go' '*.blood' | xargs -0 awk -v max=10 '
 function flush() {
 	if (words > max) { printf "%s:%d: comment has %d words, limit %d\n", file, start, words, max; bad++ }
 	words = 0; start = 0; skip = 0
 }
 # comment returns the comment on line and sets full.
 function comment(line,    i, c, n, state) {
+	if (!index(line, "`") && (raw || !index(line, "//"))) return ""
 	n = length(line); state = raw ? "raw" : "code"; full = 0
 	for (i = 1; i <= n; i++) {
 		c = substr(line, i, 1)
 		if (state == "raw") { if (c == "`") state = "code"; continue }
 		if (state == "str") { if (c == "\\") i++; else if (c == "\"") state = "code"; continue }
 		if (state == "rune") { if (c == "\\") i++; else if (c == "\047") state = "code"; continue }
-		if (c == "`") state = "raw"
+		if (c == "`" && FILENAME ~ /\.go$/) state = "raw"
 		else if (c == "\"") state = "str"
 		else if (c == "\047") state = "rune"
 		else if (c == "/" && substr(line, i, 2) == "//") {
@@ -43,10 +44,10 @@ FNR == 1 { flush(); raw = 0 }
 	if (text ~ /^\/\/(go:|nolint|line |export |lint:)/) { if (!full) flush(); next }
 	if (words == 0 && start == 0 && text ~ /^\/\/[ \t]*(Unordered output|Output):/) skip = 1
 	if (start == 0) { start = FNR; file = FILENAME; sub(/^\.\//, "", file) }
-	if (!skip) { sub(/^\/\/[ \t]*/, "", text); words += split(text, parts, " ") }
+	if (!skip) { sub(/^\/\/\/?[ \t]*/, "", text); words += split(text, parts, " ") }
 	if (!full) flush()
 }
-END { flush(); if (bad) { printf "%d Go comments over the limit\n", bad; exit 1 } }
+END { flush(); if (bad) { printf "%d Go or Blood comments over the limit\n", bad; exit 1 } }
 ' || status=1
 
 # Scripts and configs: whole-line comment blocks.

@@ -49,7 +49,7 @@ func (h *helpCommand) Handle(_ context.Context, sess Session, _ string) error {
 		if l := len(nameField); l < namePadWidth {
 			pad = strings.Repeat(" ", namePadWidth-l)
 		}
-		fmt.Fprintf(&b, "  %s%s  %s", nameField, pad, d.Description)
+		fmt.Fprintf(&b, "  %s%s  %s", nameField, pad, strings.Join(strings.Fields(d.Description), " "))
 		if label := sourceLabel(d.Source.Kind); label != "" {
 			fmt.Fprintf(&b, "  [%s]", label)
 		}

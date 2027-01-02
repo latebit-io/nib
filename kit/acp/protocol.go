@@ -191,6 +191,11 @@ type Resource struct {
 // textBlock is a text content block.
 func textBlock(text string) *ContentBlock { return &ContentBlock{Type: "text", Text: text} }
 
+// textContent is text as a tool call's content.
+func textContent(text string) toolContent {
+	return toolContent{Type: "content", Content: textBlock(text)}
+}
+
 // updateParams is a session/update; Update holds one update type.
 type updateParams struct {
 	SessionID string `json:"sessionId"`

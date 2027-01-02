@@ -42,7 +42,7 @@ func (a *AgentAPI) ListModels(ctx context.Context) ([]ModelInfo, error) {
 
 	resp, err := a.client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("llm: list models: %w", err)
+		return nil, keysOf(req).hide(fmt.Errorf("llm: list models: %w", err))
 	}
 	defer func() { _ = resp.Body.Close() }() // close error dropped
 

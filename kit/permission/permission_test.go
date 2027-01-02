@@ -91,8 +91,23 @@ func TestGate_Approve(t *testing.T) {
 	if first := a.seen[0]; first.Tool != "bash" || first.Detail != "rm" || first.Reason != "destructive" {
 		t.Errorf("request = %+v, want the tool, the detail and the reason", first)
 	}
-	if last := a.seen[3]; last.Tool != "mcp__srv__do" || len(last.Detail) > maxDetail+4 {
-		t.Errorf("a tool with no policy must be asked about with a short view of its arguments: %+v", last)
+	if last := a.seen[3]; last.Tool != "mcp__srv__do" || last.Detail != long {
+		t.Errorf("a tool with no policy must be asked about with all its arguments: %+v", last)
+	}
+}
+
+// TestGate_DetailMissing checks a policy without detail shows the arguments.
+func TestGate_DetailMissing(t *testing.T) {
+	a := &answers{next: []Decision{Allow}}
+	g := New()
+	g.SetAsker(a.ask)
+	g.Register("write_file", func(string) Check { return Check{Reason: "unreadable"} })
+	g.SetMode(Approve)
+	if call(t, g, "1", "write_file", `{"path":`).Block || len(a.seen) != 1 {
+		t.Fatalf("asked %d times, want the call asked about once and allowed", len(a.seen))
+	}
+	if got := a.seen[0]; got.Detail != `{"path":` || got.Reason != "unreadable" {
+		t.Errorf("request = %+v; want the raw arguments and the reason", got)
 	}
 }
 

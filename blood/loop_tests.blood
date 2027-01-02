@@ -1,0 +1,22 @@
+/// The transcript and the JSON that leaves the program.
+namespace nib
+
+test "text after a tool call starts a line" {
+    let t = Transcript.new()
+    t.add("Looking.")
+    t.after_tool = true
+    t.add("")
+    t.add("Done")
+    t.add(".")
+    assert t.text == "Looking.\nDone."
+}
+
+test "empty fields stay out of messages and reports" {
+    assert std.json.encode(Message { role: "user", content: "hi" }) == r#"{"role":"user","content":"hi"}"#
+    assert std.json.encode(Report { success: true, summary: "" }) == r#"{"success":true,"summary":""}"#
+}
+
+test "the tool list is JSON naming both tools" {
+    let tools = std.json.decode<std.json.Value>(TOOLS_JSON)?
+    assert std.json.encode(tools).contains("\"name\":\"bash\"") && std.json.encode(tools).contains("\"name\":\"read_file\"")
+}

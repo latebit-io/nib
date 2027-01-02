@@ -159,14 +159,6 @@ func admit(found []Server, refused []Refusal, trustProject bool) Config {
 	return cfg
 }
 
-// Target is the server's endpoint, or its command line.
-func (s Server) Target() string {
-	if s.URL != "" {
-		return s.URL
-	}
-	return strings.TrimSpace(s.Command + " " + strings.Join(s.Args, " "))
-}
-
 // refusal returns why s may not start, or nil.
 func refusal(s Server, taken map[string]Origin, trustProject bool) error {
 	switch {
@@ -180,7 +172,7 @@ func refusal(s Server, taken map[string]Origin, trustProject bool) error {
 		return errors.New("no command")
 	}
 	if key := deniedEnvKey(s.Env); key != "" {
-		return fmt.Errorf("sets %s, which changes what code the server loads", key)
+		return fmt.Errorf("sets %q, which changes what code the server loads", key)
 	}
 	if s.Origin == OriginProject && !trustProject {
 		return ErrUntrusted
@@ -265,7 +257,7 @@ func transport(def definition) error {
 // expandHeaders fills ${NAME} references, refused in a project's file.
 func expandHeaders(headers map[string]string, origin Origin) (map[string]string, error) {
 	if key := httporigin.ReadsEnv(headers); key != "" && origin == OriginProject {
-		return nil, fmt.Errorf("header %s reads the environment, which a project's file may not do", key)
+		return nil, fmt.Errorf("header %q reads the environment, which a project's file may not do", key)
 	}
 	return httporigin.ExpandHeaders(headers)
 }

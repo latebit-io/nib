@@ -142,3 +142,20 @@ func TestSend_ImagesFromAnEarlierTurnAreDropped(t *testing.T) {
 		t.Errorf("after the refusal the request was %+v; want no image in it", reqs)
 	}
 }
+
+// TestCatchUp_ClosedAgent checks a closed agent's events end.
+func TestCatchUp_ClosedAgent(t *testing.T) {
+	ag, err := kit.New(kit.Config{Provider: llmtest.NewScripted()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := New(ag, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ag.Close()
+	c.CatchUp()
+	if c.Events() != nil {
+		t.Error("the closed inbox is still read")
+	}
+}

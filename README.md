@@ -123,7 +123,9 @@ ai → agent → kit → cmd/nib
 | `agent/` | The multi-turn loop, tool dispatch and hooks. It knows nothing of coding, memory or frontends. `kit` is the curated way in; import `agent` for the bare loop and its events |
 | `kit/` | The blocks: `kit.Tool`, commands, skills, plugins, MCP, A2A, permissions, LSP, extensions, and `kit/nib`, which assembles them |
 | `cmd/nib` | `nib`, the binary, on `kit/` and `ai/` only, with the memory plugin it bundles |
-| `conformance/` | Checks against the standards' own documents. Not released |
+| `conformance/` | Checks against the standards' own documents, and `parity/`, which runs a built nib against a scripted model. Not released |
+
+[`blood/`](blood/README.md) is an early nib binary in [Blood](https://blood-lang.org), checked by the same `parity/` tests. It is not a Go module and nothing here depends on it.
 
 ### Stability
 
@@ -136,7 +138,11 @@ make build           # compile every module and produce cmd/nib/bin/nib
 make test            # go test -race across every module
 bash pre-commit.sh   # gofmt, module tidy, vet and golangci-lint per module
 make api-check       # compare the stable surface with the last release
+bash blood/pre-commit.sh  # needs Blood: check, lint, test and build blood/
+make blood-parity    # needs Blood: the same, then the parity tests on it
 ```
+
+`conformance/parity` builds `cmd/nib` and runs it. Set `NIB_BIN` to an absolute path to run another binary instead.
 
 Runtime knobs are `NIB_*` environment variables (such as `NIB_MCP`, `NIB_TASK_TOKEN_BUDGET`, `NIB_TOOL_OUTPUT_CAP_DISABLED`). Each is documented beside the code that reads it: the binary's own in `cmd/nib/env.go`, the rest in their packages (`NIB_A2A` in `kit/a2a`).
 

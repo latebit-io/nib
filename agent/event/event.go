@@ -91,7 +91,7 @@ type MessageEnd struct {
 
 // ToolStart announces a tool call about to execute.
 type ToolStart struct {
-	// CallID uniquely identifies this tool call within the conversation.
+	// CallID identifies the call within its turn; possibly empty.
 	CallID string
 	// Name is the tool name (e.g., "read_file").
 	Name string

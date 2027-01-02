@@ -460,7 +460,7 @@ func TestWords(t *testing.T) {
 	if got := fix(here, "loc", false, false); strings.Contains(got, "--root") {
 		t.Errorf("a terminal hint from the project's folder = %q; want no --root", got)
 	}
-	for name, want := range map[string]string{"gemini": "gemini", "team proxy": `"team proxy"`, `"odd`: `"\"odd"`, "": `""`} {
+	for name, want := range map[string]string{"gemini": "gemini", "team proxy": `"team proxy"`, `"odd`: `"\"odd"`, "": `""`, "a\x1b[2K\u202e": `"a\x1b[2K\u202e"`, "wörld": "wörld"} {
 		if got := arg(name); got != want {
 			t.Errorf("arg(%q) = %q; want %q", name, got, want)
 		}

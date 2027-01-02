@@ -25,6 +25,8 @@ go.work.sum
 # Build output
 bin/
 cmd/nib/nib
+blood/nib
+*.dSYM/
 
 .mcp.json
 # The bundled memory plugin's server list is tracked.

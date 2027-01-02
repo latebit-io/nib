@@ -1,0 +1,249 @@
+/// The line-based terminal session.
+namespace nib
+
+/// How many characters of a call's arguments are shown.
+const MAX_SHOWN: u64 = 100
+
+/// A question over either size ends with a summary.
+const LONG_LINES: u64 = 10
+const LONG_CHARACTERS: u64 = 400
+
+/// The screen; remembers whether the cursor starts a line.
+@derive(Copy)
+struct Screen { mid_line: bool = false, trouble: Option<std.sys.IoKind> = .None }
+
+/// Prints `text` made [[visible]]; `trouble` keeps the first failure.
+fn Screen.print(mut s: Screen, text: str) needs { std.sys.Stdio } {
+    let shown = visible(text)
+    if shown.is_empty() || s.trouble is .Some(_) {
+        return
+    }
+    if (try std.sys.Stdio.write_out_no_sigpipe(shown)) is .Err(e) {
+        s.trouble = .Some(e.kind)
+    }
+    s.mid_line = !shown.ends_with("\n")
+}
+
+/// Prints `text` on a line of its own.
+fn Screen.line(mut s: Screen, text: str) needs { std.sys.Stdio } {
+    s.print(if s.mid_line { "\n$text\n" } else { "$text\n" })
+}
+
+/// Ends the line the cursor is in.
+fn Screen.end_line(mut s: Screen) needs { std.sys.Stdio } {
+    if s.mid_line {
+        s.print("\n")
+    }
+}
+
+/// Asks for the next message.
+fn Screen.prompt(mut s: Screen) needs { std.sys.Stdio } {
+    s.end_line()
+    s.print("> ")
+}
+
+/// What a session keeps between messages.
+struct Session {
+    screen: Screen = Screen {},
+    /// Whether commands are approved first.
+    asks: bool,
+    /// Commands approved for the whole session.
+    always: Vec<str> = [],
+    /// The question the next line answers.
+    question: Option<ShellQuestion> = .None,
+    /// Messages waiting for their turn.
+    queued: Vec<str> = [],
+    /// Whether no more lines will come.
+    input_over: bool = false,
+    /// Whether the session is over.
+    left: bool = false,
+    /// Whether a signal ended it.
+    terminated: bool = false,
+}
+
+/// Runs a session until it is left or signalled.
+fn run_session(at: Endpoint, project: Project, asks: bool)
+    needs { http.Tls, http.HostLookup, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.tasks.Tasks, Terminal }
+    fails { std.sys.IoError } {
+    let inbox = Inbox.open()?
+    defer Inbox.close(move inbox)
+    let waker = inbox.waker()?
+    defer waker.release()
+    let link = std.sync.Shared.new(Link.new())
+    defer release_link(move link)
+
+    std.sys.Stdio.eprintln("nib: /help lists commands; Ctrl-C stops a run, or leaves when nothing is running.")
+    let s = Session { asks }
+    let said: Vec<Message> = [system_message(project)]
+    s.screen.prompt()
+    while !s.left && s.screen.trouble is .None {
+        if s.queued.try_remove(0) is .Some(text) {
+            said.push(user_message(text))
+            said = s.converse(at, project, said, mut inbox, link, waker)?
+            if s.queued.is_empty() && !s.input_over && !s.left {
+                s.screen.prompt()
+            }
+            continue
+        }
+        if s.input_over {
+            break
+        }
+        match inbox.next(link)? {
+            .Line(text) => if s.typed(text) {
+                said.truncate(1)
+            },
+            .InputEnded => s.input_over = true,
+            .Interrupt => s.left = true,
+            .Terminate => s.terminate(),
+            // Shows every event of the run first.
+            .Run(_) => {},
+        }
+    }
+    s.screen.end_line()
+    // Drops the error of a closed terminal.
+    if s.screen.trouble is .Some(kind) && !s.terminated && !inbox.terminated()? {
+        fail std.sys.io(kind, "standard output")
+    }
+}
+
+/// Ends the session because of a signal.
+priv fn Session.terminate(mut s: Session) {
+    s.left = true
+    s.terminated = true
+}
+
+/// Answers the last of `said`; returns the conversation after it.
+priv fn Session.converse(mut s: Session, at: Endpoint, project: Project, said: Vec<Message>, mut inbox: Inbox, link: std.sync.Shared<Link>, waker: std.sys.Waker) -> Vec<Message>
+    needs { http.Tls, http.HostLookup, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.tasks.Tasks }
+    fails { std.sys.IoError } {
+    link.with { l => l.reset() }
+    let asks = s.asks
+    let interrupted = false
+    let trouble: Option<std.sys.IoError> = .None
+    let done = scope {
+        let run = std.tasks.scope_token()
+        let task = fork {
+            let done = provide { Frontend.Session(link.share(), waker.share()) } { answer(at, project, said, asks, run) }
+            link.with { l => l.tell(waker, .Ended) }
+            done
+        }
+        while !s.left && s.screen.trouble is .None {
+            match try inbox.next(link) {
+                .Ok(.Run(.Ended)) => break,
+                .Ok(.Run(event)) => s.show_event(event, link),
+                .Ok(.Line(text)) => s.typed_during_run(text, link),
+                .Ok(.InputEnded) => {
+                    s.input_over = true
+                    s.refuse(link)
+                },
+                .Ok(.Interrupt) => { interrupted = true; break },
+                .Ok(.Terminate) => s.terminate(),
+                .Err(e) => { trouble = .Some(e); break },
+            }
+        }
+        // Has no effect on a run that ended.
+        run.cancel()
+        std.tasks.Task.join_ok(move task)
+    }
+    let asked = s.question is .Some(_)
+    s.question = .None
+    if trouble is .Some(e) {
+        fail e
+    }
+    if s.left {
+        return done.messages
+    }
+    if interrupted {
+        s.queued.clear()
+        for event in inbox.settle(link, asked)? {
+            s.show_event(event, link)
+        }
+        s.screen.line("(stopped)")
+    } else if done.end is .Failed(why) {
+        s.screen.line("error: $why")
+    }
+    s.screen.end_line()
+    done.messages
+}
+
+/// Shows one event of the run.
+fn Session.show_event(mut s: Session, event: RunEvent, link: std.sync.Shared<Link>) needs { std.sys.Stdio } {
+    match event {
+        .Text(piece) => s.screen.print(piece),
+        .Calling { name, arguments } => s.screen.line("· ${visible_line(name, MAX_SHOWN)} ${visible_line(arguments, MAX_SHOWN)}"),
+        .Failed(name) => s.screen.line("  ! ${visible_line(name, MAX_SHOWN)} failed"),
+        .Asked(question) => {
+            if s.always.contains(question.command) {
+                link.with { l => l.reply(true) }
+                return
+            }
+            s.question = .Some(question.clone())
+            if s.input_over {
+                s.refuse(link)
+            } else {
+                s.show_question()
+            }
+        },
+        .Ended => {},
+    }
+}
+
+priv fn Session.show_question(mut s: Session) needs { std.sys.Stdio } {
+    let .Some(q) = s.question else { return }
+    let reason = if q.reason.is_empty() { "" } else { "  (${q.reason})" }
+    let command = shown_command(q.command)
+    let shown = escaped(command)
+    s.screen.line("? bash wants to run: $shown$reason")
+    let lines = std.text.count(command, "\n") + 1
+    if lines > LONG_LINES || std.text.char_count(shown) > LONG_CHARACTERS {
+        s.screen.line("  in short: bash wants to run: ${visible_line(shown, MAX_SHOWN)}  ($lines line(s), ${std.text.char_count(command)} characters)")
+    }
+    s.screen.print("  allow? [y]es, [a]lways, [n]o: ")
+}
+
+/// Answers no when a question has nobody left to answer.
+priv fn Session.refuse(mut s: Session, link: std.sync.Shared<Link>) needs { std.sys.Stdio } {
+    if s.question is .Some(_) {
+        s.question = .None
+        s.screen.line("(no input left to answer with; refused)")
+        link.with { l => l.reply(false) }
+    }
+}
+
+/// Handles a line typed while the agent works.
+fn Session.typed_during_run(mut s: Session, text: str, link: std.sync.Shared<Link>) needs { std.sys.Stdio } {
+    s.screen.mid_line = false
+    let line = text.trim()
+    if s.question is .Some(q) {
+        let yes = match std.text.ascii_lower_str(line) {
+            "y" | "yes" => true,
+            "a" | "always" => { s.always.push(q.command.clone()); true },
+            "n" | "no" => false,
+            _ => { s.show_question(); return },
+        }
+        s.question = .None
+        link.with { l => l.reply(yes) }
+    } else if parse_command(line) is .Some(command) {
+        s.screen.line(if is_command(command.name) { "(the agent is working; press Ctrl-C to stop it first)" } else { unknown_command(command.name) })
+    } else if !line.is_empty() {
+        s.queued.push(line)
+        s.screen.line("(queued; the agent reads it next)")
+    }
+}
+
+/// Handles a line typed at the prompt; true forgets everything.
+fn Session.typed(mut s: Session, text: str) -> bool needs { std.sys.Stdio } {
+    s.screen.mid_line = false
+    let line = text.trim()
+    let forget = false
+    if parse_command(line) is .Some(command) {
+        forget = s.obey(command)
+    } else if !line.is_empty() {
+        s.queued.push(line)
+        return false
+    }
+    if !s.left {
+        s.screen.prompt()
+    }
+    forget
+}

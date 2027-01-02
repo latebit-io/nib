@@ -54,7 +54,7 @@ func TestLists(t *testing.T) {
 	for _, s := range cfg.Servers {
 		switch s.Name {
 		case "mine":
-			if s.Target() != "/bin/mine serve --x" || s.Env["A"] != "b" || s.Origin != OriginUser {
+			if s.Command != "/bin/mine" || strings.Join(s.Args, " ") != "serve --x" || s.Env["A"] != "b" || s.Origin != OriginUser {
 				t.Errorf("mine = %+v", s)
 			}
 		case "web":

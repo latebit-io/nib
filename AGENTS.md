@@ -17,12 +17,12 @@ They apply to every change built with an agent.
 
 - **No sycophancy — code or ideas.** Critically review code before presenting: layering violations, missing edge cases, state desync, stale references, channel blocking, rune vs byte vs cell-width confusion, silent error paths, leaky abstractions, wrong architectural layer. Challenge ideas and proposals before agreeing: what's the downside? What breaks? What's the simpler alternative? Is this solving the right problem? Push back when something doesn't hold up — disagreement backed by reasoning is expected.
 - **Never silently swallow errors.** Every error must be explicitly handled — logged or surfaced. No `_ = fn()` without a comment saying what is dropped.
-- **Comments document, never justify.** A comment says what a symbol, field or step does: inputs, outputs, errors, and the order, locking and concurrency a caller relies on. It never defends a design choice, argues against an alternative, answers a review, cites another project, or explains why the code is right; rationale goes in the PR, the commit message or an ADR. A comment is at most 10 words, counting the whole block; directives (`//go:`, `//nolint`, `// Code generated`) are not counted, and what does not fit goes in `docs/`. Rewrite a justifying or longer comment in any line you change. `make comment-check` (run by pre-commit.sh and CI) fails on a longer one, in Go files, scripts and configs; caller contracts live in `docs/reference/`. CodeRabbit's two comment checks block a PR that adds one.
+- **Comments document, never justify.** A comment says what a symbol, field or step does: inputs, outputs, errors, and the order, locking and concurrency a caller relies on. It never defends a design choice, argues against an alternative, answers a review, cites another project, or explains why the code is right; rationale goes in the PR, the commit message or an ADR. A comment is at most 10 words, counting the whole block; directives (`//go:`, `//nolint`, `// Code generated`) are not counted, and what does not fit goes in `docs/`. Rewrite a justifying or longer comment in any line you change. `make comment-check` (run by pre-commit.sh and CI) fails on a longer one, in Go and Blood files, scripts and configs; caller contracts live in `docs/reference/`. CodeRabbit's two comment checks block a PR that adds one.
 - **No timer where an event exists.** Before `time.Sleep`, `time.After`, a timer or ticker, `context.WithTimeout`, a deadline, `WaitDelay`, a polling loop or retry backoff, find the event the code waits for and wait on that: a channel, a context's cancellation, a process exit, a descriptor becoming ready. Use a timer only where time itself is the requirement, and say why in the PR. Never fix a bug or a review finding with a timer; when no event exists, say so. CodeRabbit questions every timer in review.
 - **Never hand-roll stdlib functions.** Use `slices.Sort`, `maps.Copy`, `strings.Cut`, etc. — never reimplement standard library functionality to "avoid an import."
 - **After each implementation, check for SOLID/hexagonal violations, verify no tui↔engine abstraction leaks, and ensure doc comments on all exported symbols.**
 - **If pre-existing issues are found, fix, always leave the code in better state for the next feature**
-- **After each implementation run tests and pre-commit.sh.**
+- **After each implementation run tests and pre-commit.sh.** For a change in `blood/`, follow [blood/AGENTS.md](blood/AGENTS.md) and run `make blood-parity`, which runs `blood/pre-commit.sh` first.
 - **A commit message is one line:** a type prefix (`feat:`, `fix:`, `chore:`) and at most five words after it.
 
 ## demarkus-soul
@@ -45,7 +45,7 @@ All project context — architecture, patterns, build commands, conventions, deb
 - Update soul pages when learning something new
 - Use `mark_append` for journal entries and incremental notes
 - Always use `expected_version` from a prior fetch when publishing or appending
-- After each implementation run tests and pre-commit.sh
+- After each implementation run tests and pre-commit.sh; for `blood/`, `make blood-parity`
 
 ### End of Session
 

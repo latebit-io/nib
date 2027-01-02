@@ -113,11 +113,29 @@ type Session struct {
 	prompting bool       // a prompt has been taken and not yet answered
 	mode      string
 	options   []Option
-	cancel    context.CancelFunc    // stops the current prompt; nil when there is none
-	deferred  []func()              // posted work waiting for the prompt to end
-	announced map[string]*sync.Once // the tool calls the editor was told of, still open
-	planned   map[string]bool       // calls held back as plans, still open
-	planShown bool                  // the editor shows a plan with steps
+	cancel    context.CancelFunc // stops the current prompt; nil when there is none
+	deferred  []func()           // posted work waiting for the prompt to end
+	pumping   context.Context    // lives while a run's events are shown, or nil
+	unpump    context.CancelFunc // ends pumping
+
+	// marks carries requests to show all delivered events.
+	marks chan chan struct{}
+
+	// calls guards what follows, also while the editor is told.
+	calls     sync.Mutex
+	open      map[string]*openCall // the calls shown as running, by ID
+	planned   map[string]bool      // calls held back as plans, still open
+	planShown bool                 // the editor shows a plan with steps
+}
+
+// openCall is a call the editor shows as running.
+type openCall struct {
+	name    string
+	args    string // as last asked about
+	event   bool   // an event told of it, so one will end it
+	early   bool   // its question may be ahead of its event
+	waiting bool   // its question is open
+	allowed bool   // the person allowed it
 }
 
 // NewSession returns a session on opts.Agent, subscribed to its events.
@@ -129,7 +147,7 @@ func NewSession(opts SessionOptions) (*Session, error) {
 		client: opts.Client, onPrompt: opts.OnPrompt, onStop: opts.OnStop, describe: opts.Describe,
 		onMode: opts.OnMode, onOption: opts.OnOption, onClose: opts.OnClose, size: opts.ContextSize, offered: opts.Modes,
 		notes: opts.Notes, mode: opts.Mode, options: opts.Options,
-		announced: map[string]*sync.Once{}, planned: map[string]bool{},
+		marks: make(chan chan struct{}), open: map[string]*openCall{}, planned: map[string]bool{},
 	}
 	s.free = sync.NewCond(&s.state)
 	if len(s.offered) > 0 && !s.hasMode(s.mode) {
@@ -189,12 +207,22 @@ func (s *Session) prompt(ctx context.Context, blocks []ContentBlock) (StopReason
 		s.Display(s.notes)
 		s.notes = ""
 	}
+	reason := EndTurn
+	defer func() {
+		s.stopPumping()
+		s.settleRest(reason == Cancelled)
+	}()
 	if err := s.take(ctx, text, images); err != nil {
+		if ctx.Err() != nil {
+			reason = Cancelled
+		}
 		s.Display("error: " + err.Error())
-		return EndTurn, nil
+		return reason, nil
 	}
-	defer s.settleRest()
-	reason, err := s.pump(ctx)
+	reason, err = s.pump(ctx)
+	if err == nil && ctx.Err() != nil {
+		reason = Cancelled
+	}
 	if err != nil {
 		// The failure is shown in the conversation too.
 		s.Display("error: " + err.Error())
@@ -213,33 +241,101 @@ func (s *Session) take(ctx context.Context, text string, images []llm.Image) err
 			return err
 		}
 	}
-	return s.send(ctx, text, images)
+	return s.send(ctx, text, images, s.startPumping)
 }
 
 // pump shows the run's events, returning why it stopped.
 func (s *Session) pump(ctx context.Context) (StopReason, error) {
 	reason, failure := EndTurn, error(nil)
+	// handle takes an event the conversation has observed.
+	handle := func(ev event.Event) {
+		switch e := ev.(type) {
+		case event.AgentWaiting:
+			s.allShown()
+			reason, failure = EndTurn, nil
+			s.again(ctx, s.conv.LastAnswer())
+		case event.AgentDone:
+			s.allShown()
+			if reason, failure = s.ended(e); e.Success {
+				s.again(ctx, e.FinalText)
+			}
+		default:
+			s.show(ev)
+		}
+	}
+	s.startPumping()
 	for s.conv.Phase() == conversation.Running {
 		select {
 		case <-ctx.Done(): // cancelled, or the editor is gone
+			// Stop waits for the agent and its open questions.
+			s.stopPumping()
 			s.conv.Stop()
 			return Cancelled, nil
+		case mark := <-s.marks:
+			s.conv.Drain(handle)
+			close(mark)
 		case ev := <-s.conv.Events():
 			s.conv.Observe(ev)
-			switch e := ev.(type) {
-			case event.AgentWaiting:
-				reason, failure = EndTurn, nil
-				s.again(ctx, s.conv.LastAnswer())
-			case event.AgentDone:
-				if reason, failure = s.ended(e); e.Success {
-					s.again(ctx, e.FinalText)
-				}
-			default:
-				s.show(ev)
-			}
+			handle(ev)
 		}
 	}
 	return reason, failure
+}
+
+// allShown notes that every event of a run was shown.
+func (s *Session) allShown() {
+	s.calls.Lock()
+	defer s.calls.Unlock()
+	for _, call := range s.open {
+		call.early = false
+	}
+}
+
+// startPumping has a prompt's questions wait for earlier events.
+func (s *Session) startPumping() {
+	s.state.Lock()
+	defer s.state.Unlock()
+	if s.pumping == nil {
+		s.pumping, s.unpump = context.WithCancel(s.runs)
+	}
+}
+
+// stopPumping releases the questions that wait.
+func (s *Session) stopPumping() {
+	s.state.Lock()
+	defer s.state.Unlock()
+	if s.pumping != nil {
+		s.unpump()
+		s.pumping = nil
+	}
+}
+
+// catchUp shows the editor all earlier events, reporting success.
+func (s *Session) catchUp(ctx context.Context) bool {
+	s.state.Lock()
+	pumping := s.pumping
+	s.state.Unlock()
+	if pumping == nil {
+		return false
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(pumping, cancel)()
+	if s.conv.Flush(ctx) != nil {
+		return false
+	}
+	mark := make(chan struct{})
+	select {
+	case s.marks <- mark:
+	case <-ctx.Done():
+		return false
+	}
+	select {
+	case <-mark:
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }
 
 // ended says why a finished run stopped.
@@ -266,6 +362,9 @@ func (s *Session) again(ctx context.Context, answer string) {
 	}
 	// The hook uses the turn's context, the run s.runs.
 	sent, err := s.conv.Continue(s.runs, func(_ context.Context, answer string, active bool) string {
+		// The hook's questions do not wait for earlier events.
+		s.stopPumping()
+		defer s.startPumping()
 		return s.onStop(ctx, answer, active)
 	}, answer)
 	if sent != "" {
@@ -288,14 +387,7 @@ func (s *Session) show(ev event.Event) {
 			s.client.update(chunkUpdate{SessionUpdate: updateThought, Content: textBlock(e.Text)})
 		}
 	case event.AgentToolCall:
-		// A plan call is held back, not announced.
-		if s.describe.view(e.Name, e.Args).Plan != nil {
-			s.state.Lock()
-			s.planned[e.CallID] = true
-			s.state.Unlock()
-			return
-		}
-		s.announce(s.describe.call(e.CallID, e.Name, e.Args))
+		s.begin(e)
 	case event.AgentToolResult:
 		if s.endPlan(e) {
 			return
@@ -307,6 +399,8 @@ func (s *Session) show(ev event.Event) {
 		if len(out) > maxOutput {
 			out = strings.ToValidUTF8(out[:maxOutput], "") + "\n[cut: the agent has the rest]"
 		}
+		s.calls.Lock()
+		defer s.calls.Unlock()
 		s.settle(e.CallID, status, out)
 	case event.AgentError:
 		s.lastErr = e.Err
@@ -317,65 +411,90 @@ func (s *Session) show(ev event.Event) {
 	}
 }
 
+// begin tells the editor of a call; plans are held.
+func (s *Session) begin(e event.AgentToolCall) {
+	plan := s.describe.view(e.Name, e.Args).Plan != nil
+	tc := s.describe.call(e.CallID, e.Name, e.Args)
+	s.calls.Lock()
+	defer s.calls.Unlock()
+	call := s.open[e.CallID]
+	if call == nil || !call.early || call.name != e.Name {
+		// An earlier call left open under this ID ends here.
+		s.settleOpen(e.CallID, false)
+		call = nil
+	}
+	switch {
+	case plan:
+		s.planned[e.CallID] = true
+		return
+	case e.CallID == "":
+		return
+	case call == nil:
+		call = s.announce(tc)
+	}
+	call.event, call.early = true, false
+}
+
 // endPlan sends a held-back plan, reporting whether it did.
 func (s *Session) endPlan(e event.AgentToolResult) bool {
-	s.state.Lock()
-	planned := s.planned[e.CallID]
-	delete(s.planned, e.CallID)
-	s.state.Unlock()
-	if !planned {
+	plan, tc := s.describe.view(e.Name, e.Args).Plan, s.describe.call(e.CallID, e.Name, e.Args)
+	s.calls.Lock()
+	defer s.calls.Unlock()
+	if !s.planned[e.CallID] {
 		return false
 	}
-	if plan := s.describe.view(e.Name, e.Args).Plan; plan != nil && !e.IsError {
+	delete(s.planned, e.CallID)
+	if plan != nil && !e.IsError {
 		s.planShown = len(plan) > 0
 		s.client.update(planUpdate{SessionUpdate: updatePlan, Entries: plan})
 		// A permission question's announcement of the call is settled.
 		s.settle(e.CallID, statusCompleted, "")
 		return true
 	}
-	s.announce(s.describe.call(e.CallID, e.Name, e.Args))
+	if e.CallID != "" && s.open[e.CallID] == nil {
+		s.announce(tc)
+	}
 	return false
 }
 
-// announce tells the editor, once, that a call started.
-func (s *Session) announce(tc toolCall) {
-	if tc.ToolCallID == "" {
-		return
-	}
-	s.state.Lock()
-	once := s.announced[tc.ToolCallID]
-	if once == nil {
-		once = new(sync.Once)
-		s.announced[tc.ToolCallID] = once
-	}
-	s.state.Unlock()
-	once.Do(func() { s.client.update(toolUpdate{SessionUpdate: updateToolCall, toolCall: tc}) })
+// announce tells the editor that tc started; calls is held.
+func (s *Session) announce(tc toolCall) *openCall {
+	call := &openCall{name: tc.Name}
+	s.open[tc.ToolCallID] = call
+	s.client.update(toolUpdate{SessionUpdate: updateToolCall, toolCall: tc})
+	return call
 }
 
-// settle reports once how an announced call ended.
+// settle reports how an open call ended; calls is held.
 func (s *Session) settle(id, status, output string) {
-	s.state.Lock()
-	_, known := s.announced[id]
-	delete(s.announced, id)
-	s.state.Unlock()
-	if !known {
-		return
+	if call := s.open[id]; call == nil || call.waiting {
+		return // unknown, or another call's result
 	}
+	delete(s.open, id)
 	tc := toolCall{ToolCallID: id, Status: status}
 	if output != "" {
-		tc.Content = []toolContent{{Type: "content", Content: textBlock(output)}}
+		tc.Content = []toolContent{textContent(output)}
 	}
 	s.client.update(toolUpdate{SessionUpdate: updateToolDone, toolCall: tc})
 }
 
-// settleRest ends the calls a run left open.
-func (s *Session) settleRest() {
-	s.state.Lock()
-	open := slices.Collect(maps.Keys(s.announced))
+// settleOpen ends a call without its result; calls is held.
+func (s *Session) settleOpen(id string, cancelled bool) {
+	status := statusFailed
+	// Only a question told of it, and it was allowed.
+	if call := s.open[id]; call != nil && call.allowed && !call.event && !cancelled {
+		status = statusCompleted
+	}
+	s.settle(id, status, "")
+}
+
+// settleRest ends the calls a prompt left open.
+func (s *Session) settleRest(cancelled bool) {
+	s.calls.Lock()
+	defer s.calls.Unlock()
 	s.planned = map[string]bool{} // a plan call with no end shows nothing
-	s.state.Unlock()
-	for _, id := range open {
-		s.settle(id, statusFailed, "")
+	for _, id := range slices.Collect(maps.Keys(s.open)) {
+		s.settleOpen(id, cancelled)
 	}
 }
 
@@ -386,18 +505,50 @@ const (
 	optionReject = "reject"
 )
 
+// question opens req's question; early: ahead of its call's event.
+func (s *Session) question(req permission.Request, early bool) (toolCall, *openCall) {
+	tc := s.describe.call(req.CallID, req.Tool, req.Args)
+	s.calls.Lock()
+	defer s.calls.Unlock()
+	call := s.open[req.CallID]
+	// The ID is missing, or another call's.
+	if req.CallID == "" || call != nil && (call.name != req.Tool || call.waiting || !call.event && !call.early && call.args != req.Args) {
+		tc.ToolCallID, call = "ask_"+rand.Text(), nil
+	}
+	if call == nil {
+		call = s.announce(tc)
+		call.early = early
+	}
+	call.waiting, call.args = true, req.Args
+	return tc, call
+}
+
+// answered closes call's question; a refused call ends as failed.
+func (s *Session) answered(id string, call *openCall, allowed bool) {
+	s.calls.Lock()
+	defer s.calls.Unlock()
+	call.waiting, call.allowed = false, allowed
+	// A new call may have taken the ID meanwhile.
+	if !allowed && s.open[id] == call {
+		s.settle(id, statusFailed, "")
+	}
+}
+
 // Ask puts a tool call to the person.
 func (s *Session) Ask(ctx context.Context, req permission.Request) (permission.Decision, error) {
-	// A call without an id gets a random one.
-	tc := s.describe.call(cmp.Or(req.CallID, "ask_"+rand.Text()), req.Tool, req.Args)
-	s.announce(tc)
+	tc, call := s.question(req, !s.catchUp(ctx))
+	decision, err := s.request(ctx, req, tc)
+	s.answered(tc.ToolCallID, call, decision != permission.Deny)
+	return decision, err
+}
+
+// request sends req's question about tc and reads the answer.
+func (s *Session) request(ctx context.Context, req permission.Request, tc toolCall) (permission.Decision, error) {
 	// The preview is added only without a diff.
-	if req.Preview != "" && len(tc.Content) == 0 {
-		tc.Content = append(tc.Content, toolContent{Type: "content", Content: textBlock("```diff\n" + req.Preview + "\n```")})
+	if len(tc.Content) > 0 {
+		req.Preview = ""
 	}
-	if req.Reason != "" {
-		tc.Content = append(tc.Content, toolContent{Type: "content", Content: textBlock(req.Reason)})
-	}
+	tc.Content = append(tc.Content, about(req)...)
 	raw, err := s.client.conn.Call(ctx, "session/request_permission", permissionParams{
 		SessionID: s.client.sessionID, ToolCall: tc,
 		Options: []permissionOption{
@@ -418,8 +569,6 @@ func (s *Session) Ask(ctx context.Context, req permission.Request) (permission.D
 			return permission.AllowAlways, nil
 		}
 	}
-	// A refused call is settled as failed here.
-	s.settle(tc.ToolCallID, statusFailed, "")
 	if err != nil {
 		return permission.Deny, fmt.Errorf("acp: asking the editor: %w", err)
 	}
@@ -429,28 +578,33 @@ func (s *Session) Ask(ctx context.Context, req permission.Request) (permission.D
 // Display shows text in the editor, bypassing the model.
 func (s *Session) Display(text string) {
 	if strings.Contains(text, "\n") {
-		text = "```\n" + text + "\n```"
+		text = fenced("", text)
 	}
 	s.client.update(chunkUpdate{SessionUpdate: updateMessage, Content: textBlock(text + "\n\n")})
 }
 
 // SubmitPrompt sends the agent text as the person's message.
-func (s *Session) SubmitPrompt(ctx context.Context, text string) error { return s.send(ctx, text, nil) }
+func (s *Session) SubmitPrompt(ctx context.Context, text string) error {
+	return s.send(ctx, text, nil, func() {})
+}
 
-// send hands the agent text and images via OnPrompt.
-func (s *Session) send(ctx context.Context, text string, images []llm.Image) error {
+// send passes text through OnPrompt, calls ready, starts the agent.
+func (s *Session) send(ctx context.Context, text string, images []llm.Image, ready func()) error {
 	if s.onPrompt != nil {
 		var err error
 		if text, err = s.onPrompt(ctx, text); err != nil {
 			return err
 		}
 	}
+	ready()
 	return s.conv.Send(s.runs, text, images...)
 }
 
 // Clear forgets the conversation, stopping any run first.
 func (s *Session) Clear() {
 	s.conv.Clear()
+	s.calls.Lock()
+	defer s.calls.Unlock()
 	// The editor's plan is emptied too.
 	if s.planShown {
 		s.planShown = false

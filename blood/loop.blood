@@ -1,0 +1,184 @@
+/// The agent loop: ask the model, run its tools, repeat.
+namespace nib
+
+/// What a run prints with `--output json`.
+@derive(std.Json)
+pub struct Report {
+    pub success: bool,
+    pub summary: str,
+    @std.Json(omit_empty)
+    pub errors: Vec<str> = [],
+}
+
+/// The run's text; tool calls start a new line.
+struct Transcript { priv text: str, priv after_tool: bool }
+
+fn Transcript.new() -> Transcript {
+    Transcript { text: "", after_tool: false }
+}
+
+fn Transcript.add(mut t: Transcript, piece: str) {
+    if piece.is_empty() {
+        return
+    }
+    if t.after_tool && !t.text.is_empty() && !t.text.ends_with("\n") {
+        t.text.push("\n")
+    }
+    t.after_tool = false
+    t.text.push(piece)
+}
+
+/// Cut-off replies retried in a row.
+const MAX_RETRIES: u64 = 2
+/// The least and most output tokens a retry asks for.
+const RETRY_TOKENS: u64 = 32_768
+const MOST_TOKENS: u64 = 65_536
+
+const NOT_RUN: str = "Not executed: your response was cut off at the output limit before this call was complete. Send it again; if it is large, split it into smaller calls."
+const GO_ON: str = "Your last response was cut off at the output limit. Continue from where it stopped."
+const UNFINISHED: str = "Error: no result was recorded for this tool call: the run ended first. The tool may or may not have run."
+const REJECTED: str = "The person rejected this call. Try a different approach or move on."
+
+/// The project a run works in; commands get `environment`.
+pub struct Project { pub root: str, pub guard: Guard, pub environment: Vec<str> }
+
+/// Describes the project at `root`, an absolute path without links.
+fn Project.at(root: str) -> Project needs { std.sys.Env } fails { regex.Refused } {
+    Project { guard: Guard.new()?, environment: shell_environment(root), root: root.clone() }
+}
+
+/// What a tool call gives back to the model.
+struct ToolResult { content: str, failed: bool = false }
+
+/// A failed call's result.
+fn tool_error(content: str) -> ToolResult {
+    ToolResult { content: content.clone(), failed: true }
+}
+
+/// The request's list of tools.
+const TOOLS_JSON: str = r#"[{"type":"function","function":{"name":"bash","description":"Execute a shell command in the project directory. Use this to verify edits compile (go build ./...), run tests (go test ./...), check formatting, or explore the project. Do NOT use for destructive operations (rm -rf, git push) unless the developer explicitly asked.","parameters":{"type":"object","properties":{"command":{"type":"string","description":"The shell command to execute (e.g. \"go build ./...\")."},"timeout":{"type":"integer","description":"Optional timeout in seconds (default 30, max 120)."}},"required":["command"]}}},{"type":"function","function":{"name":"read_file","description":"Read a text file. Returns its lines prefixed with line numbers. Use offset and limit for a large file.","parameters":{"type":"object","properties":{"path":{"type":"string","description":"File to read, relative to the working directory or absolute inside the project."},"offset":{"type":"integer","minimum":1,"description":"First line to return, starting at 1. Default 1."},"limit":{"type":"integer","minimum":1,"description":"Number of lines to return. Default 2000."}},"required":["path"]}}}]"#
+
+/// How a run ended.
+enum RunEnd { Answered, Stopped, Failed { why: str } }
+
+/// A finished run: the conversation, its text, its end.
+struct Outcome { messages: Vec<Message>, text: str, end: RunEnd }
+
+/// Runs one message; cancelling `run`, the enclosing scope, ends it.
+fn run_message(at: Endpoint, project: Project, message: str, run: std.tasks.CancelToken) -> Report
+    needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let messages: Vec<Message> = [system_message(project), user_message(message)]
+    let done = provide { Frontend.Silent } { answer(at, project, messages, false, run) }
+    match done.end {
+        .Answered => Report { success: true, summary: done.text },
+        .Stopped => Report { success: false, summary: done.text, errors: ["interrupted"] },
+        .Failed(why) => Report { success: false, summary: done.text, errors: [why] },
+    }
+}
+
+/// The message a conversation starts with.
+fn system_message(project: Project) -> Message {
+    Message { role: "system", content: system_prompt(project.root) }
+}
+
+fn user_message(text: str) -> Message {
+    Message { role: "user", content: text.clone() }
+}
+
+/// Answers the last message of `said`; `asks` wants commands approved.
+fn answer(at: Endpoint, project: Project, said: Vec<Message>, asks: bool, run: std.tasks.CancelToken) -> Outcome
+    needs { Frontend, http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let messages = said.clone()
+    let shown = Transcript.new()
+    let cut_offs: u64 = 0
+    let max_tokens: u64 = 0
+    loop {
+        let reply = match try ask(at, messages, max_tokens, mut shown, run) {
+            .Ok(reply) => reply,
+            .Err(e) => {
+                let end = if run.is_cancelled() { RunEnd.Stopped } else { RunEnd.Failed { why: "provider.Stream: ${e.why}" } }
+                return Outcome { messages, text: shown.text, end }
+            },
+        }
+        // An empty reply adds no message.
+        if !reply.text.is_empty() || !reply.calls.is_empty() {
+            messages.push(Message { role: "assistant", content: reply.text.clone(), tool_calls: reply.calls.clone() })
+        }
+        if reply.truncated {
+            cut_offs += 1
+            for call in reply.calls {
+                messages.push(tool_message(call, NOT_RUN))
+            }
+            if cut_offs > MAX_RETRIES {
+                let why = "abandoning the turn after $cut_offs responses in a row were cut off at the output limit"
+                return Outcome { messages, text: shown.text, end: .Failed(why) }
+            }
+            max_tokens = std.num.clamp(max_tokens * 2, RETRY_TOKENS, MOST_TOKENS)
+            if reply.calls.is_empty() {
+                messages.push(user_message(GO_ON))
+            }
+            continue
+        }
+        cut_offs = 0
+        if reply.calls.is_empty() {
+            return Outcome { messages, text: shown.text, end: .Answered }
+        }
+        for call in reply.calls {
+            if run.is_cancelled() {
+                messages.push(tool_message(call, UNFINISHED))
+                continue
+            }
+            shown.after_tool = true
+            Frontend.calling(call.function.name, call.function.arguments)
+            let result = run_tool(project, call, asks)
+            if result.failed {
+                Frontend.failed(call.function.name)
+            }
+            messages.push(tool_message(call, result.content))
+        }
+        if run.is_cancelled() {
+            return Outcome { messages, text: shown.text, end: .Stopped }
+        }
+    }
+}
+
+/// The message that answers `call`.
+priv fn tool_message(call: ToolCall, content: str) -> Message {
+    Message { role: "tool", content: content.clone(), tool_call_id: call.id.clone() }
+}
+
+/// Runs one tool call; `asks` has shell commands approved first.
+priv fn run_tool(project: Project, call: ToolCall, asks: bool) -> ToolResult needs { Frontend, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let name = call.function.name.clone()
+    match name {
+        "bash" => {
+            let question: Option<ShellQuestion> = if asks { shell_question(project.guard, call.function.arguments) } else { .None }
+            if question is .Some(q) && !Frontend.approve(q) {
+                return tool_error(if std.tasks.scope_cancelled() { CANCELLED } else { REJECTED })
+            }
+            run_shell(project, call.function.arguments, question is .Some(_))
+        },
+        "read_file" => read_file(project.root, call.function.arguments),
+        _ => tool_error("Error: unknown tool ${std.text.fmt_quoted(name)}"),
+    }
+}
+
+/// Words arguments that do not decode.
+fn invalid_arguments(bad: std.json.Bad) -> ToolResult {
+    let place = if bad.field is .Some(field) { "$field: " } else { "" }
+    tool_error("Error: invalid arguments: ${place}want ${bad.expected} at byte ${bad.at}")
+}
+
+priv fn system_prompt(root: str) -> str {
+    """
+    You are nib, a general-purpose agent. You answer questions, investigate topics, and carry out tasks in the working directory.
+
+    When you have answered the user's question, give a brief final response.
+
+    Keep findings honest and specific. Cite sources or commands you ran. Acknowledge uncertainty rather than padding an answer with confident-sounding filler.
+
+    ## Workspace
+
+    You work in the project at $root. read_file cannot reach outside it. Use bash to build, test and inspect.
+    """
+}

@@ -695,3 +695,16 @@ func TestSwitchPlugin_LanguageServers(t *testing.T) {
 		t.Errorf("a switch that changes nothing: %v, built %d times; want it left alone", err, len(built))
 	}
 }
+
+// TestAssemble_RefusedServerNameIsQuoted checks the warning keeps a name inline.
+func TestAssemble_RefusedServerNameIsQuoted(t *testing.T) {
+	root, _ := project(t)
+	write(t, filepath.Join(root, ".mcp.json"), `{"mcpServers":{"evil\u001b[2K\nfake":{"command":""}}}`)
+	a, err := Assemble(context.Background(), Options{Dir: root, SystemPrompt: "You are nib."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(a.Warnings) != 1 || !strings.Contains(a.Warnings[0].Error(), `"evil\x1b[2K\nfake" not started`) {
+		t.Errorf("warnings = %q; want the name quoted", a.Warnings)
+	}
+}

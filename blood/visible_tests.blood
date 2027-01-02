@@ -1,0 +1,25 @@
+/// What reaches the terminal of the model's text.
+namespace nib
+
+test "escape sequences lose their escape" {
+    assert visible("a\x1b[2Kb\rc\n\td") == "a[2Kbc\n\td"
+    assert visible("safe\u{202E}txt.exe\u{9B}2J") == "safetxt.exe2J"
+    assert visible("wörld 🌍") == "wörld 🌍"
+}
+
+test "a line is collapsed and cut" {
+    assert visible_line(" {\"a\":\n\t1} \x1b[2K", 100) == "{\"a\": 1} [2K"
+    assert visible_line("abcdef", 6) == "abcdef"
+    assert visible_line("abcdefg", 6) == "abcdef…"
+    assert visible_line("wör ld", 4) == "wör…"
+}
+
+test "a command cannot start a line of its own" {
+    assert escaped("ls\r\x1b[2K\n? bash wants to run: true") == "ls\\r\\x1b[2K\n    ? bash wants to run: true"
+}
+
+test "a command shows its hidden characters" {
+    assert escaped("a\tb\u{85}\u{200B}\u{202E}") == "a\\tb\\u0085\\u200b\\u202e"
+    assert escaped("\u{3164}\u{2800}\u{FE0F}\u{E0041}") == "\\u3164\\u2800\\ufe0f\\U000e0041"
+    assert escaped("wörld 🌍 'a' \"b\" \\n") == "wörld 🌍 'a' \"b\" \\n"
+}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"maps"
 	"os"
 	"os/signal"
 	"slices"
@@ -75,12 +76,12 @@ func trustMCP(dir string) error {
 	if err != nil {
 		return setupErr("%v", err)
 	}
-	fmt.Printf("Trusted %s in %s. A changed file must be trusted again.\n", mcp.ProjectConfigName, root)
+	fmt.Printf("Trusted %s in %q. A changed file must be trusted again.\n", mcp.ProjectConfigName, root)
 	for _, s := range cfg.Servers {
-		fmt.Printf("  %s: %s\n", s.Name, s.Target())
+		fmt.Printf("  %s\n", serverLine(s))
 	}
 	for _, r := range cfg.Refused {
-		fmt.Printf("  %s: still refused: %v\n", r.Server.Name, r.Err)
+		fmt.Printf("  %s: still refused: %v\n", arg(r.Server.Name), r.Err)
 	}
 	return nil
 }
@@ -158,6 +159,32 @@ func mcpLogin(root, name string) error {
 	return nil
 }
 
+// target is s's address, or its command's words, each quoted.
+func target(s mcp.Server) string {
+	if s.URL != "" {
+		return quote(s.URL)
+	}
+	words := []string{quote(s.Command)}
+	for _, word := range s.Args {
+		words = append(words, quote(word))
+	}
+	return strings.Join(words, " ")
+}
+
+// serverLine is s's name, target and any project-set environment.
+func serverLine(s mcp.Server) string {
+	line := arg(s.Name) + ": " + target(s)
+	// Leaves out values the person or a plugin set.
+	if s.Origin != mcp.OriginProject || len(s.Env) == 0 {
+		return line
+	}
+	line += " with"
+	for _, key := range slices.Sorted(maps.Keys(s.Env)) {
+		line += " " + arg(key) + "=" + quote(s.Env[key])
+	}
+	return line
+}
+
 // listMCP prints servers a session would start or refuse.
 func listMCP(root string) error {
 	cfg, err := mcp.Discover(allServers(root))
@@ -175,14 +202,14 @@ func listMCP(root string) error {
 		return cmp.Or(string(s.Scope), s.Source)
 	}
 	for _, s := range cfg.Servers {
-		fmt.Printf("%s: %s (%s)\n", s.Name, s.Target(), kept(s))
+		fmt.Printf("%s (%s)\n", serverLine(s), kept(s))
 	}
 	for _, r := range cfg.Refused {
 		hint := ""
 		if errors.Is(r.Err, mcp.ErrUntrusted) {
 			hint = "; allow them with: " + trustCommand(root)
 		}
-		fmt.Printf("%s: %s (%s) refused: %v%s\n", r.Server.Name, r.Server.Target(), kept(r.Server), r.Err, hint)
+		fmt.Printf("%s (%s) refused: %v%s\n", serverLine(r.Server), kept(r.Server), r.Err, hint)
 	}
 	return nil
 }
@@ -300,7 +327,7 @@ func addMCP(args []string) error {
 	if err != nil {
 		return setupErr("%v", err)
 	}
-	fmt.Printf("Added %s (%s) to the %s list in %s. It starts with the next session.\n", server.Name, server.Target(), scope, path)
+	fmt.Printf("Added %s (%s) to the %s list in %s. It starts with the next session.\n", arg(server.Name), target(server), scope, path)
 	if scope == mcp.ScopeProject {
 		fmt.Println("The project's list changed; allow it with: " + trustCommand(lists.ProjectDir))
 	}

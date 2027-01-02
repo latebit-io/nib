@@ -5,6 +5,12 @@ import (
 	"github.com/latebit-io/nib/kit/event"
 )
 
+// flushMark is [Agent.Flush]'s place among the events.
+type flushMark struct {
+	agentevent.Event // nil: makes the mark an event
+	reached          chan struct{}
+}
+
 // translateEvents republishes foundation events as kit events on [Agent.bus].
 func (a *Agent) translateEvents() {
 	// Closed on exit; Close waits for it.
@@ -29,6 +35,8 @@ func (a *Agent) translateEvents() {
 // translate maps one foundation event to its kit equivalent.
 func (a *Agent) translate(ev agentevent.Event) {
 	switch e := ev.(type) {
+	case flushMark:
+		close(e.reached)
 	case agentevent.TurnStart:
 		a.bus.Publish(event.AgentTurnStart{})
 	case agentevent.MessageUpdate:

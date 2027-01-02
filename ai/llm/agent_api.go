@@ -308,7 +308,7 @@ func (a *AgentAPI) Stream(ctx context.Context, messages []Message, tools []ToolD
 	if err != nil {
 		return nil, err
 	}
-	return startSSEReader(ctx, resp, a.readSSE), nil
+	return startSSEReader(ctx, req, resp, a.readSSE), nil
 }
 
 // toolCallAccumulator accumulates streamed tool call deltas.
@@ -434,9 +434,9 @@ func (s *sseStreamState) handleChunk(ctx context.Context, data string, ch chan<-
 }
 
 // readSSE dispatches OpenAI-compatible SSE data lines through [scanSSE].
-func (a *AgentAPI) readSSE(ctx context.Context, body io.ReadCloser, ch chan<- StreamEvent) {
+func (a *AgentAPI) readSSE(ctx context.Context, body io.ReadCloser, ch chan<- StreamEvent, keys sentKeys) {
 	var state sseStreamState
-	scanSSE(ctx, body, ch, agentAPIProviderName, func(_, data string) (bool, error) {
+	scanSSE(ctx, body, ch, agentAPIProviderName, keys, func(_, data string) (bool, error) {
 		return state.handleChunk(ctx, data, ch)
 	}, state.terminalEvent)
 }

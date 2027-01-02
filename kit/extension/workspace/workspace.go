@@ -61,8 +61,10 @@ func build(_ context.Context, env extension.Env) (extension.Extension, error) {
 
 // shellPolicy shows the command and the shell's refusal reason.
 func shellPolicy(args string) permission.Check {
-	command := strings.TrimSpace(bash.CommandOf(args))
-	if command == "" {
+	command := bash.CommandOf(args)
+	// Trims blanks a shell skips; trailing spaces stay.
+	shown := strings.TrimRight(strings.TrimLeft(command, " \t\n"), "\n")
+	if shown == "" {
 		// Bad arguments skip the question; the shell reports them.
 		return permission.Check{Skip: true}
 	}
@@ -70,7 +72,7 @@ func shellPolicy(args string) permission.Check {
 	if class == bash.GuardSearch {
 		return permission.Check{Skip: true}
 	}
-	return permission.Check{Detail: command, Reason: class.Reason(), Scope: command}
+	return permission.Check{Detail: shown, Reason: class.Reason(), Scope: command}
 }
 
 // changePolicy shows a file change's path and its preview.

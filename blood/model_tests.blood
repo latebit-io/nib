@@ -1,0 +1,103 @@
+/// Endpoint rules and how chunks become a reply.
+namespace nib
+
+/// Merges JSON chunks into the reply and its text.
+priv fn merged(chunks: Vec<str>) -> (Reply, str) fails { ModelError, std.json.Bad } {
+    let reply = Reply {}
+    let answer = Transcript.new()
+    for chunk in chunks {
+        provide { Frontend.Silent } { reply.merge(std.json.decode<Chunk>(chunk)?, mut answer)? }
+    }
+    (reply, answer.text)
+}
+
+test "a call's pieces join by index" {
+    let (reply, text) = merged([
+        r#"{"choices":[{"delta":{"content":"hi","tool_calls":[{"index":1,"id":"b","type":"function","function":{"name":"bash","arguments":"{\"a"}}]}}]}"#,
+        r#"{"choices":[{"delta":{"content":null,"tool_calls":[{"index":1,"function":{"arguments":"\":1}"}}]},"finish_reason":"tool_calls"}]}"#,
+        r#"{"choices":[],"usage":{"prompt_tokens":1}}"#,
+    ])?
+    assert text == "hi" && reply.text == "hi"
+    assert reply.calls.len() == 2
+    assert reply.calls[1].id == "b" && reply.calls[1].function.arguments == "{\"a\":1}"
+}
+
+test "a null index is the first call and a cut-off is noticed" {
+    let (reply, _) = merged([r#"{"choices":[{"delta":{"tool_calls":[{"index":null,"id":"a"}]},"finish_reason":"length"}]}"#])?
+    assert reply.calls[0].id == "a" && reply.truncated
+}
+
+test "a password in the address is not shown" {
+    let why = try { check_endpoint("http://user:hunter2@127.0.0.1/v1")? } catch { ModelError { why } => why }
+    assert why.contains("LLM_BASE_URL") && !why.contains("hunter2")
+}
+
+test "an index out of bounds fails" {
+    for index in ["-1", "128"] {
+        let why = try { merged(["{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":$index}]}}]}"])?; "" } catch {
+            ModelError { why } => why,
+            std.json.Bad { expected, .. } => "undecodable: $expected",
+        }
+        assert why.contains("tool call stream exceeded limits")
+    }
+}
+
+test "HTTPS anywhere and plain HTTP on this machine are accepted" {
+    assert check_endpoint("http://127.0.0.1:8080/v1//")? == "http://127.0.0.1:8080/v1"
+    assert check_endpoint("http://localhost:1/v1")? == "http://localhost:1/v1"
+    assert check_endpoint("https://example.com/v1/")? == "https://example.com/v1"
+    for url in [
+        "https://key@example.com/v1", "https://", "http://example.com/v1", "http://127.0.0.1@example.com/v1", "http://127.0.0.1.example.com/v1",
+        "http://localhost.example.com", "http://10.0.0.1/v1", "ftp://127.0.0.1", "127.0.0.1:80", "", "http://",
+        "http://127.0.0.1\\@example.com/", "http://127.0.0.1#@example.com/", "http://[::1]:80/v1", "http://127.0.0.1:80@example.com/",
+    ] {
+        let taken = try { check_endpoint(url)?; "taken" } catch { ModelError { .. } => "refused" }
+        std.test.assert_eq(url, taken, "refused")
+    }
+}
+
+test "a refusal names the provider's reason" {
+    assert refused(400, r#"{"error":{"message":"no\n such  model","code":"bad"}}"#, "my-key").why == "openai-compat: api error: status 400: bad: no such model"
+    assert refused(400, r#"{"error":{"message":"no","code":17}}"#, "my-key").why == "openai-compat: api error: status 400: 17: no"
+    assert !refused(401, "bad header Authorization: Bearer my-key", "my-key").why.contains("my-key")
+    assert refused(500, "", "my-key").why == "openai-compat: api error: status 500: (empty body)"
+    assert refused(502, "<html>", "my-key").why == "openai-compat: api error: status 502: <html>"
+    assert refused(401, r#"{"error":"nope"}"#, "my-key").why == "openai-compat authentication failed (nope) — re-authenticate, then restart"
+}
+
+test "an error repeats no key" {
+    let key = "sk-secret-1"
+    for body in [
+        r#"{"error":{"message":"bad key sk-secret-1","code":"sk-secret-1"}}"#, r#"{"error":{"type":"sk-secret-1"}}"#,
+        r#"{"error":"bad key sk-secret-1"}"#, "bad key sk-secret-1",
+    ] {
+        for status in [400u16, 401, 500] {
+            let why = refused(status, body, key).why
+            std.test.assert_msg(!why.contains("secret"), "$status $body: $why")
+        }
+    }
+    let long = "x".repeat(MAX_DETAIL - 4)
+    assert !refused(500, "$long$key", key).why.contains("sk-")
+    assert refused(500, "no model x", "x").why.ends_with("no model x")
+    let escaped = refused(500, r#"{"detail":"Invalid key sk-abc\/def+ghi=="}"#, "sk-abc/def+ghi==").why
+    std.test.assert_msg(escaped.contains("[key]") && !escaped.contains("def"), escaped)
+    for body in [
+        r#"{"detail":"bad key sk-secret\/abc\u002B0123\u003d\u003D given"}"#, "GET /?key=sk-secret%2Fabc%2B0123%3d%3D given",
+        r"bad key sk-secret/abc\u00",
+    ] {
+        let why = refused(500, body, "sk-secret/abc+0123==").why
+        std.test.assert_msg(why.contains("[key]") && !why.contains("secret"), "$body: $why")
+    }
+    assert refused(500, r"bad key sk-\u0075ser-12345 given", "sk-user-12345").why.ends_with("bad key [key] given")
+    assert refused(500, "é sk-secret-1é 100%", key).why.ends_with("é [key]é 100%")
+    let cut = refused(500, "Invalid key sk-secret-", key).why
+    std.test.assert_msg(cut.ends_with("Invalid key [key]"), cut)
+    let number = refused(400, r#"{"error":{"message":"bad","code":123456789012}}"#, "123456789012").why
+    std.test.assert_msg(number.ends_with("[key]: bad"), number)
+}
+
+test "repeated call IDs are told apart" {
+    let calls = [ToolCall { id: id.clone(), function: FunctionCall { name: "bash", arguments: "{}" } } for id in ["a", "a", "a_2", "", "", "a"]]
+    rename_repeats(mut calls)
+    std.test.assert_eq("ids", std.text.join([call.id.clone() for call in calls], " "), "a a_2 a_2_2   a_3")
+}

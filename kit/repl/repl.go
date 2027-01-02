@@ -54,16 +54,16 @@ type REPL struct {
 	openURL   func(string) error // opens a page a server asks the person to visit
 	onPrompt  func(context.Context, string) (string, error)
 	onStop    func(context.Context, string, bool) string
-	asks      chan interaction // questions on their way into the loop
-	posted    chan func()      // work handed to the loop from other goroutines
-	stopped   chan struct{}    // closed when Run returns
-	deferred  []func()         // posted work waiting for the run to end
+	asks      chan *asked   // questions on their way into the loop
+	posted    chan func()   // work handed to the loop from other goroutines
+	stopped   chan struct{} // closed when Run returns
+	deferred  []func()      // posted work waiting for the run to end
 
 	conv    *conversation.Conversation // the agent and what was said so far
 	pending string                     // a typed line the running agent did not take
-	asking  interaction                // the question the person is answering
+	asking  *asked                     // the question the person is answering, or nil
+	held    strings.Builder            // text streamed while a question waits
 	shown   *string                    // the error the current run printed, or nil
-	ended   bool                       // the input is at its end: nobody can answer
 	midLine bool                       // output so far does not end with a newline
 	quit    bool
 }
@@ -76,7 +76,7 @@ func New(opts Options) (*REPL, error) {
 	r := &REPL{
 		in: opts.In, out: opts.Out, commands: opts.Commands, interrupt: opts.Interrupt,
 		openURL: oauth.OpenBrowser, onPrompt: opts.OnPrompt, onStop: opts.OnStop,
-		asks:    make(chan interaction),
+		asks:    make(chan *asked),
 		posted:  make(chan func()),
 		stopped: make(chan struct{}),
 	}
@@ -97,12 +97,16 @@ func (r *REPL) Run(ctx context.Context) error {
 	lines := make(chan string)
 	go readLines(readCtx, r.in, lines)
 	r.prompt()
-	// Past end of input, the loop runs while busy.
-	for !r.quit && (lines != nil || r.Busy()) {
+	for {
+		r.settle(ctx, lines == nil)
+		// Past end of input, the loop runs while busy.
+		if r.quit || (lines == nil && !r.Busy()) {
+			return nil
+		}
 		// The next question waits until this one is answered.
-		asks := r.asks
+		asks, gone := r.asks, (<-chan struct{})(nil)
 		if r.asking != nil {
-			asks = nil
+			asks, gone = nil, r.asking.gone
 		}
 		select {
 		case <-ctx.Done():
@@ -113,31 +117,61 @@ func (r *REPL) Run(ctx context.Context) error {
 				return nil
 			}
 			r.conv.Cancel()
+			// Cancels a server's question, which outlives the run.
+			if r.waiting() {
+				r.asking.cancel()
+			}
+			r.asking = nil
 		case line, ok := <-lines:
 			if !ok {
 				lines = nil
-				r.ended = true
-				r.refuse()
 				continue
 			}
 			r.line(ctx, line)
-		case in := <-asks:
-			r.asking = in
-			if r.ended {
-				r.refuse()
-				continue
+		case r.asking = <-asks: // settle shows it
+		case <-gone:
+			if r.asking.seen || !r.Busy() {
+				r.println("(the question was withdrawn)")
 			}
-			in.show(r)
+			r.asking = nil
+			r.promptUnlessRunning()
 		case fn := <-r.posted:
 			r.deferred = append(r.deferred, fn)
 			if r.runDeferred() {
 				r.promptUnlessRunning()
 			}
 		case ev := <-r.conv.Events():
+			r.conv.Observe(ev)
 			r.event(ctx, ev)
 		}
 	}
-	return nil
+}
+
+// settle keeps a waiting question last; ended refuses it.
+func (r *REPL) settle(ctx context.Context, ended bool) {
+	if r.asking != nil && (ended || !r.asking.last) {
+		r.conv.Drain(func(ev event.Event) { r.event(ctx, ev) })
+		switch {
+		case !r.waiting(): // nobody waits for an answer
+		case ended:
+			r.println("(no input left to answer with; refused)")
+			r.asking.cancel()
+			r.asking = nil
+		default:
+			r.asking.show(r)
+			r.asking.last, r.asking.seen = true, true
+		}
+	}
+	if r.asking == nil {
+		r.release()
+	}
+}
+
+// release prints the text held back for a question.
+func (r *REPL) release() {
+	text := r.held.String()
+	r.held.Reset()
+	r.print(text)
 }
 
 // readLines sends each line of in, then closes out.
@@ -165,12 +199,15 @@ func (r *REPL) line(ctx context.Context, line string) {
 		r.conv.PersonSpoke()
 	}
 	// While a question waits, a line is its answer.
-	if r.asking != nil {
+	if r.waiting() {
 		if r.asking.take(r, line) {
 			r.asking = nil
+		} else {
+			r.asking.last = true // take asked again itself
 		}
 		return
 	}
+	r.asking = nil
 	if line == "" {
 		return
 	}
@@ -179,20 +216,23 @@ func (r *REPL) line(ctx context.Context, line string) {
 		if errors.Is(err, command.ErrTurnInFlight) {
 			r.println("(the agent is working; press Ctrl-C to stop it first)")
 		} else if err != nil {
-			r.println("error: " + err.Error())
+			r.trouble(err)
 		}
 		if matched {
 			return
 		}
 	}
 	if err := r.SubmitPrompt(ctx, line); err != nil {
-		r.println("error: " + err.Error())
+		r.trouble(err)
 	}
 }
 
+// trouble prints err on one line.
+func (r *REPL) trouble(err error) { r.println("error: " + err.Error()) }
+
 // Display prints text without involving the model. It implements
 // [command.Session].
-func (r *REPL) Display(text string) { r.println(text) }
+func (r *REPL) Display(text string) { r.block(text) }
 
 // SubmitPrompt sends the agent text as the person's message.
 func (r *REPL) SubmitPrompt(ctx context.Context, text string) error {
@@ -235,7 +275,7 @@ func (r *REPL) flush(ctx context.Context) {
 		}
 	case conversation.Idle:
 		if err := r.conv.Send(ctx, text); err != nil {
-			r.println("error: your queued message was not sent: " + err.Error())
+			r.trouble(fmt.Errorf("your queued message was not sent: %w", err))
 		}
 	}
 }
@@ -257,29 +297,36 @@ func (r *REPL) printPlan(args string) {
 	}
 }
 
-// event has the conversation observe ev, then prints it.
+// event prints ev, which the conversation has observed.
 func (r *REPL) event(ctx context.Context, ev event.Event) {
-	r.conv.Observe(ev)
 	switch e := ev.(type) {
 	case event.AgentToken:
-		r.print(e.Text)
+		r.held.WriteString(e.Text) // settle prints it
+		return
+	case nil, event.AgentThought:
+		return // nothing to show
+	}
+	r.release()
+	switch e := ev.(type) {
 	case event.AgentToolCall:
 		// A to-do call that parses is not shown here.
-		if _, err := todo.Parse(e.Args); e.Name == todo.Name && err == nil {
-			return
+		if e.Name == todo.Name {
+			if _, err := todo.Parse(e.Args); err == nil {
+				return
+			}
 		}
-		// Arguments the model wrote may hold escape sequences: made safe.
-		r.println("· " + e.Name + " " + termsafe.Line(e.Args, maxArgPreview))
+		// Prints the model's name and arguments on one line.
+		r.println("· " + termsafe.Line(e.Name, maxArgPreview) + " " + termsafe.Line(e.Args, maxArgPreview))
 	case event.AgentToolResult:
 		if e.Name == todo.Name && !e.IsError {
 			r.printPlan(e.Args)
 		}
 		if e.IsError {
-			r.println("  ! " + e.Name + " failed")
+			r.println("  ! " + termsafe.Line(e.Name, maxArgPreview) + " failed")
 		}
 	case event.AgentError:
 		r.shown = &e.Err
-		r.println("error: " + termsafe.Text(e.Err))
+		r.println("error: " + e.Err)
 	case event.AgentWaiting:
 		r.flush(ctx)
 		r.runDeferred()
@@ -307,7 +354,7 @@ func (r *REPL) stopHook(ctx context.Context, answer string) {
 		r.println(conversation.ContinueNote(sent))
 	}
 	if err != nil {
-		r.println("error: " + err.Error())
+		r.trouble(err)
 	}
 }
 
@@ -334,14 +381,18 @@ func (r *REPL) runDeferred() bool {
 
 // finished says how a run ended, when that needs saying.
 func (r *REPL) finished(done event.AgentDone) {
-	r.asking = nil // the wait for an answer ends with the run
+	r.release()
+	// Questions from outside the run stay open.
+	if !r.waiting() {
+		r.asking = nil
+	}
 	shown := r.shown
 	r.shown = nil
 	switch {
 	case errors.Is(done.Err, kit.ErrAborted):
 		r.println("(stopped)")
 	case !done.Success && done.Err != nil && (shown == nil || done.Err.Error() != *shown):
-		r.println("error: " + done.Err.Error())
+		r.trouble(done.Err)
 	}
 }
 
@@ -391,8 +442,11 @@ func (r *REPL) print(text string) {
 	r.midLine = !strings.HasSuffix(text, "\n")
 }
 
-// println writes text on a line of its own.
-func (r *REPL) println(text string) {
+// println writes text as one line of its own.
+func (r *REPL) println(text string) { r.block(termsafe.Text(text)) }
+
+// block writes text of one or more lines, starting afresh.
+func (r *REPL) block(text string) {
 	if r.midLine {
 		r.write("\n")
 	}
@@ -411,12 +465,15 @@ func (r *REPL) prompt() {
 
 // promptUnlessRunning asks for a line when one is wanted.
 func (r *REPL) promptUnlessRunning() {
-	if !r.Busy() {
+	if !r.Busy() && r.asking == nil {
 		r.prompt()
 	}
 }
 
-// write sends text to Out, dropping any error.
+// write sends text to Out without control characters, dropping errors.
 func (r *REPL) write(text string) {
-	_, _ = io.WriteString(r.out, text)
+	if r.asking != nil {
+		r.asking.last = false
+	}
+	_, _ = io.WriteString(r.out, termsafe.Lines(text))
 }

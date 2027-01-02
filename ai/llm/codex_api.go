@@ -47,7 +47,7 @@ func (c *CodexAPI) ListModels(ctx context.Context) ([]ModelInfo, error) {
 
 	resp, err := c.client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("codex: list models: %w", err)
+		return nil, keysOf(req).hide(fmt.Errorf("codex: list models: %w", err))
 	}
 	defer func() { _ = resp.Body.Close() }() // close error dropped
 
@@ -59,7 +59,7 @@ func (c *CodexAPI) ListModels(ctx context.Context) ([]ModelInfo, error) {
 				// An unreadable body is dropped; the 401 still applies.
 				body = nil
 			}
-			return nil, authFailure(codexProviderName, c.auth, resp.StatusCode, body)
+			return nil, keysOf(req).hide(authFailure(codexProviderName, c.auth, resp.StatusCode, body))
 		}
 		// The body stays unread; the deferred Close releases it.
 		return nil, fmt.Errorf("codex: list models: HTTP %d", resp.StatusCode)

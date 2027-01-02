@@ -175,6 +175,26 @@ func (a *Agent) Subscribe(opts SubscribeOptions) (*Subscription, error) {
 	return &Subscription{inner: sub}, nil
 }
 
+// Flush waits until subscribers hold every event sent before.
+func (a *Agent) Flush(ctx context.Context) error {
+	mark := flushMark{reached: make(chan struct{})}
+	select {
+	case a.foundationEvents <- mark:
+	case <-a.translatorDone:
+		return ErrClosed
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	select {
+	case <-mark.reached:
+		return nil
+	case <-a.translatorDone:
+		return ErrClosed
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 // Prompt starts a new run with a user message.
 func (a *Agent) Prompt(ctx context.Context, content string) error {
 	return a.foundation.Prompt(ctx, content)

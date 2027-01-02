@@ -1,0 +1,267 @@
+/// Refuses shell commands that bypass a tool or destroy state.
+namespace nib
+
+/// Matches one shell word; an opening quote is honoured.
+const WORD: str = r"(?:(?:QUOTED)PART*|PART+)"
+/// Parts of a shell word, without separators or redirects.
+const QUOTED: str = r#""(?:SUBSTITUTION|\\.|[^"\\|;&<>])*"|'[^'|;&<>]*'"#
+const PART: str = r"(?:SUBSTITUTION|`[^`\t\n\f\r |;&<>][^`|;&<>\n]*`|[^\t\n\f\r |;&<>()])"
+const SUBSTITUTION: str = r"\$\((?:[^()|;&<>]|\([^()|;&<>]*\))*\)"
+
+/// Matches a date command that prints no blank.
+const DATE: str = r#"date(?:[ \t]+-u)?[ \t]+["']?\+["']?(?:%-?[1-9]?[aAbBCdDFgGhHIjmMNpRsSTuUVwWyYzZ]|[0-9A-Za-z_:+-]|\.[0-9A-Za-z_%])*["']?"#
+
+const NO_EDIT_TOOL: str = "There is no tool for edits yet: ask the developer to make this one."
+/// Tells the model which scratch files pass.
+const SCRATCH_HINT: str = "If you need a scratch file, use a plain name in /tmp/, without variables when the command has a \"..\" part."
+
+/// The guard a command tripped.
+@derive(Copy, Eq, Show)
+pub enum GuardClass { Search, FileWrite, Destructive }
+
+/// One refusal: its class and the message for the model.
+pub struct Refusal {
+    pub class: GuardClass,
+    pub message: str,
+}
+
+/// The compiled guard patterns.
+pub struct Guard {
+    priv search: regex.Matcher,
+    priv in_place: regex.Matcher,
+    priv tee: regex.Matcher,
+    priv redirect: regex.Matcher,
+    priv any_redirect: regex.Matcher,
+    priv descriptor: regex.Matcher,
+    priv scratch: regex.Matcher,
+    priv known: regex.Matcher,
+    priv expansion: regex.Matcher,
+    priv quoted: regex.Matcher,
+    priv prints_text: regex.Matcher,
+    priv operator: regex.Matcher,
+    priv gone_to: regex.Matcher,
+    priv parent: regex.Matcher,
+    priv dot: regex.Matcher,
+    priv word: regex.Matcher,
+    priv tee_option: regex.Matcher,
+    priv rm: regex.Matcher,
+    priv rm_split: regex.Matcher,
+    priv git: regex.Matcher,
+}
+
+/// Compiles `pattern` with [[WORD]] put in; `\s` is ASCII blanks.
+priv fn ascii_pattern(pattern: str) -> regex.Matcher fails { regex.Refused } {
+    let filled = pattern.replace("WORD", WORD).replace("QUOTED", QUOTED).replace("PART", PART).replace("SUBSTITUTION", SUBSTITUTION).replace("DATE", DATE)
+    let spaced = filled.replace(r"\s", r"[\t\n\f\r ]").replace(r"\S", r"[^\t\n\f\r ]")
+    regex.Matcher.compile(spaced, regex.CompileOptions { unicode: false, budget: .Runtime })?
+}
+
+/// Compiles every pattern; fails on one the engine cannot read.
+pub fn Guard.new() -> Guard fails { regex.Refused } {
+    Guard {
+        search: ascii_pattern(r"(?m)(?:^|[;&|(\n])\s*\b(grep|rg|ripgrep|ag|ack|find)\b")?,
+        in_place: ascii_pattern(r"\b(sed|perl)\b[^|;&]*(?:--in-place|-[a-zA-Z0-9]*i[a-zA-Z0-9.]*)\b")?,
+        tee: ascii_pattern(r"\btee((?:[ \t]+WORD)+)")?,
+        redirect: ascii_pattern(r">([>|&]?)\s*(WORD)")?,
+        any_redirect: ascii_pattern(r"(?:&|[0-9]+)?(?:<{1,3}[&-]?|>[>|&]?)\s*WORD")?,
+        descriptor: ascii_pattern(r#"^(?:[0-9]+-?|-)(?:\.?[\\"'}\],]*|(\\[nrt][^/$`]*))$"#)?,
+        scratch: ascii_pattern(r#"^(?:\\?["'])?/(?:dev|tmp)/"#)?,
+        known: ascii_pattern(r"\$\$|\$\(DATE\)|`DATE`")?,
+        expansion: ascii_pattern(r"\$[0-9A-Za-z_]+|\$\{[^{}]*\}|\$\((?:[^()]|\([^()]*\))*\)|`[^`]*`|\{[^{}]*\}|\$")?,
+        quoted: ascii_pattern(r#""[^"]*"|'[^']*'"#)?,
+        prints_text: ascii_pattern(r"(?:\$\(|`)\s*(?:cat|date|echo|printf)\b")?,
+        operator: ascii_pattern(r"\$\{[0-9A-Za-z_]+(?:[#%][^{}]*|\[[0-9A-Za-z_]+\])\}|\$\(\([0-9A-Za-z_ \t$+*/%-]*\)\)")?,
+        gone_to: ascii_pattern(r"(?:\b(?:cd|pushd)|\s-C)[ \t]+(?:--[ \t]+)?(?:\$\([^()]*\)|[^\t\n\f\r ;&|()<>])+|(?:^|[;&|(\n]|\{\s|\b(?:do|then|else|if|while|time|nohup|timeout[ \t]+[0-9A-Za-z_]+)\s)\s*\.\.[^\t\n\f\r ;&|()<>]*")?,
+        parent: ascii_pattern(r"(?:^|[^0-9A-Za-z_.])\.\.(?:[^0-9A-Za-z_.]|$)")?,
+        dot: ascii_pattern(r"=\.(?:[^0-9A-Za-z_./]|$)")?,
+        word: ascii_pattern("WORD")?,
+        tee_option: ascii_pattern(r"^-[a-zA-Z=-]+$")?,
+        rm: ascii_pattern(r"\brm\b\s+(?:-[a-zA-Z]*(?:rf|fr|r[a-zA-Z]+f|f[a-zA-Z]+r)[a-zA-Z]*\b|--recursive\b[^|;&]*--force\b|--force\b[^|;&]*--recursive\b)")?,
+        rm_split: ascii_pattern(r"\brm\b[^|;&]*\s-[a-zA-Z]*r[a-zA-Z]*\b[^|;&]*\s-[a-zA-Z]*f[a-zA-Z]*\b|\brm\b[^|;&]*\s-[a-zA-Z]*f[a-zA-Z]*\b[^|;&]*\s-[a-zA-Z]*r[a-zA-Z]*\b")?,
+        git: ascii_pattern(r"\bgit\s+(?:push\b|checkout\b|switch\b|reset\b[^|;&]*--hard\b|clean\b[^|;&]*(?:-[a-zA-Z]*f[a-zA-Z]*\b|--force\b))")?,
+    }
+}
+
+/// Returns the first refusal `command` earns: search, write, then destructive.
+pub fn Guard.check(g: Guard, command: str) -> Option<Refusal> {
+    if first_group(g.search, command, 1) is .Some(tool) {
+        return .Some(Refusal { class: .Search, message: search_refusal(tool) })
+    }
+    if g.write_refusal(command) is .Some(message) {
+        return .Some(Refusal { class: .FileWrite, message })
+    }
+    if g.destructive_refusal(command) is .Some(message) {
+        return .Some(Refusal { class: .Destructive, message })
+    }
+    .None
+}
+
+/// Returns group `n` of the first match in `text`.
+priv fn first_group(m: regex.Matcher, text: str, n: u64) -> Option<str> {
+    let .Some(found) = m.captures(text) else { return .None }
+    found.text(text, n)
+}
+
+priv fn search_refusal(tool: str) -> str {
+    let quoted = std.text.fmt_quoted(tool)
+    "Error: command starts with $quoted, and searching through the shell is refused.\nUse read_file for a file you know, or ask the developer to run the search."
+}
+
+priv fn Guard.write_refusal(g: Guard, given: str) -> Option<str> {
+    // Joins continued lines.
+    let command = given.replace("\\\n", "")
+    if first_group(g.in_place, command, 0) is .Some(edit) {
+        return .Some("Error: command modifies files in-place (${edit.trim()}), bypassing the edit approval flow.\n$NO_EDIT_TOOL")
+    }
+    let bare = replaced(g.gone_to, unquoted(command), { _ => " " })
+    let files = Writes { parent: regex.is_match(g.parent, bare), dot: regex.is_match(g.dot, bare), command: command.clone() }
+    for (start, end) in g.tee_targets(command, 0, command.len()) {
+        if !g.is_scratch(files, start, end, true) {
+            return .Some("Error: command writes to ${command[start..end]} via tee, bypassing the edit approval flow.\n$NO_EDIT_TOOL\n$SCRATCH_HINT")
+        }
+    }
+    for found in g.redirect.captures_all(command) {
+        let .Some((start, end)) = found.group(2) else { continue }
+        if found.text(command, 1) == .Some("&") && g.is_descriptor(files, start, end) {
+            continue
+        }
+        if !g.is_scratch(files, start, end, false) {
+            return .Some("Error: command writes to ${command[start..end]} via shell redirect, bypassing the edit approval flow.\n$NO_EDIT_TOOL\n$SCRATCH_HINT")
+        }
+    }
+    .None
+}
+
+/// A command and the dots in its values.
+priv struct Writes {
+    command: str,
+    /// Some value has a part "..".
+    parent: bool,
+    /// Some value is ".".
+    dot: bool,
+}
+
+/// Returns `text` without quotes and backslashes.
+priv fn unquoted(text: str) -> str {
+    text.replace("\"", "").replace("'", "").replace("\\", "")
+}
+
+/// Whether `text` has an odd number of `mark`.
+priv fn is_odd(text: str, mark: str) -> bool {
+    std.text.count(text, mark) % 2 == 1
+}
+
+/// Returns the word less closing marks, and whether one opens.
+priv fn Writes.word(w: Writes, start: u64, end: u64) -> (str, bool) {
+    let word = w.command[start..end].clone()
+    let opens = false
+    for mark in ["\"", "'", "`"] {
+        if !is_odd(word, mark) {
+            continue
+        }
+        if word.starts_with(mark) || !is_odd(w.command[..start], mark) {
+            opens = true
+        } else if (try std.text.rsplit_once(word, mark)).ok() is .Some(around) {
+            word = "${around.before}${around.after}"
+        }
+    }
+    (word, opens)
+}
+
+/// Whether the word names an open descriptor.
+priv fn Guard.is_descriptor(g: Guard, w: Writes, start: u64, end: u64) -> bool {
+    let (word, opens) = w.word(start, end)
+    let .Some(found) = g.descriptor.captures(word) else { return false }
+    if w.parent && (opens || word.contains("\\")) {
+        return false
+    }
+    // An escape such as \n ends it inside quotes only.
+    let before = w.command[..start]
+    found.group(1) is .None || is_odd(before, "\"") != is_odd(before, "'")
+}
+
+/// Whether the word names a file outside the project.
+priv fn Guard.is_scratch(g: Guard, w: Writes, start: u64, end: u64, tee: bool) -> bool {
+    let (word, opens) = w.word(start, end)
+    // The name goes on, or has a quote.
+    if !regex.is_match(g.scratch, word) || word.ends_with("\\") || ["\"", "'", "\\"].any({ mark => word.starts_with(mark) && std.text.count(word, mark) == 1 }) || word.starts_with("\\") && !is_odd(w.command[..start], "\"") {
+        return false
+    }
+    let path = replaced(g.known, word, { _ => "" })
+    let bare = replaced(g.quoted, replaced(g.operator, path, { _ => "" }), { _ => "" })
+    // More names than one.
+    if ["*", "?", "["].any({ mark => bare.contains(mark) }) || tee && regex.is_match(g.prints_text, bare) {
+        return false
+    }
+    // The part ".." may end up in it.
+    if w.parent && (opens || ["$$", "`", "{", "\\"].any({ mark => path.contains(mark) })) {
+        return false
+    }
+    for part in unquoted(replaced(g.expansion, path, { _ => "$$" })).split("/") {
+        let filler = part.trim_matches(".$$") == ""
+        // Only dots, and variables that may add dots.
+        if filler && (std.text.count(part, ".") > 1 || part.len() > 1 && (part.starts_with(".") || w.dot)) {
+            return false
+        }
+    }
+    true
+}
+
+/// Returns the positions of files every `tee` writes.
+priv fn Guard.tee_targets(g: Guard, command: str, start: u64, end: u64) -> Vec<(u64, u64)> {
+    let targets: Vec<(u64, u64)> = []
+    let operator = std.bytes.of_str("&0123456789<>|- \t\r\n\u{0C}")
+    let text = command[start..end]
+    // A substitution in a redirect's word may hold a tee.
+    for redirect in g.any_redirect.captures_all(text) {
+        let .Some((from, to)) = redirect.group(0) else { continue }
+        let inner = std.text.skip_bytes(text[from..to], 0, { b => operator.contains(b) })
+        if text[from + inner..to].contains("tee") {
+            targets.append_move(g.tee_targets(command, start + from + inner, start + to))
+        }
+    }
+    let plain = replaced(g.any_redirect, text, { length => " ".repeat(length) })
+    for found in g.tee.captures_all(plain) {
+        let options = true
+        let .Some((from, to)) = found.group(1) else { continue }
+        for word in g.word.captures_all(plain[from..to]) {
+            let .Some((first, last)) = word.group(0) else { continue }
+            let argument = plain[from + first..from + last]
+            // The rest is a comment.
+            if argument.starts_with("#") {
+                break
+            }
+            if options && regex.is_match(g.tee_option, argument) {
+                options = argument != "--"
+            } else {
+                targets.push((start + from + first, start + from + last))
+            }
+        }
+    }
+    targets
+}
+
+/// Returns `text`, each match replaced by `change` of its length.
+priv fn replaced(m: regex.Matcher, text: str, change: |u64| -> str) -> str {
+    let out = ""
+    let from: u64 = 0
+    for found in m.captures_all(text) {
+        let .Some((start, end)) = found.group(0) else { continue }
+        out.push(text[from..start])
+        out.push(change(end - start))
+        from = end
+    }
+    out.push(text[from..])
+    out
+}
+
+priv fn Guard.destructive_refusal(g: Guard, command: str) -> Option<str> {
+    if regex.is_match(g.rm, command) || regex.is_match(g.rm_split, command) {
+        return .Some("Error: command attempts a recursive force-delete (`rm -rf` or equivalent).\nThis is destructive and the developer has not explicitly asked for it. Ask before retrying, or limit the delete to specific files without `-rf`.")
+    }
+    if first_group(g.git, command, 0) is .Some(operation) {
+        let quoted = std.text.fmt_quoted(operation.trim())
+        return .Some("Error: command attempts a destructive git operation ($quoted).\nOperations that publish state (push), drop uncommitted changes (checkout/switch), or rewrite history (reset --hard, clean -f) are blocked unless the developer explicitly asked. Ask before retrying.")
+    }
+    .None
+}

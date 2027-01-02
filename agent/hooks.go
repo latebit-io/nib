@@ -36,7 +36,7 @@ type Hooks struct {
 
 // BeforeToolCallInput describes the pending tool call to BeforeToolCall.
 type BeforeToolCallInput struct {
-	// CallID is the tool call's unique identifier.
+	// CallID identifies the call within its turn; possibly empty.
 	CallID string
 	// Name is the tool name the LLM dispatched.
 	Name string

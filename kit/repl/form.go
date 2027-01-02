@@ -35,13 +35,12 @@ func (r *REPL) Elicit(ctx context.Context, req elicit.Request) (elicit.Result, e
 
 // show introduces the question and asks the first thing.
 func (f *form) show(r *REPL) {
-	from, message := termsafe.Text(f.req.From), termsafe.Text(f.req.Message)
 	if f.req.Mode != elicit.Page {
-		r.println("? " + from + " asks: " + message)
+		r.println("? " + f.req.From + " asks: " + f.req.Message)
 		f.ask(r)
 		return
 	}
-	r.println("? " + from + " asks you to open a page: " + message)
+	r.println("? " + f.req.From + " asks you to open a page: " + f.req.Message)
 	r.println("  " + f.req.URL)
 	host := ""
 	if u, err := url.Parse(f.req.URL); err == nil {
@@ -60,11 +59,11 @@ func (f *form) ask(r *REPL) {
 	case f.req.Mode == elicit.Page:
 		r.print("  open it in your browser? [y]es, [n]o: ")
 	case f.next < len(f.req.Fields):
-		r.print("  " + fieldPrompt(f.req.Fields[f.next], f.values) + ": ")
+		r.print("  " + termsafe.Text(fieldPrompt(f.req.Fields[f.next], f.values)) + ": ")
 	default:
 		for _, field := range f.req.Fields {
 			if v, ok := f.values[field.Name]; ok {
-				r.println(fmt.Sprintf("  %s = %v", termsafe.Text(field.Label()), v))
+				r.println(fmt.Sprintf("  %s = %v", field.Label(), v))
 			}
 		}
 		r.print("  send? [y]es, [e]dit, [d]ecline, [c]ancel: ")
@@ -78,7 +77,7 @@ func fieldPrompt(field elicit.Field, values map[string]any) string {
 	case len(field.Options) > 0:
 		opts := make([]string, len(field.Options))
 		for i, l := range field.Labels {
-			opts[i] = strconv.Itoa(i+1) + " " + termsafe.Text(l)
+			opts[i] = strconv.Itoa(i+1) + " " + l
 		}
 		hint := strings.Join(opts, ", ")
 		if field.Multiple {
@@ -99,9 +98,9 @@ func fieldPrompt(field elicit.Field, values map[string]any) string {
 	} else if !field.Required {
 		hints = append(hints, "optional")
 	}
-	text := termsafe.Text(field.Label())
+	text := field.Label()
 	if field.Description != "" {
-		text += " (" + termsafe.Text(field.Description) + ")"
+		text += " (" + field.Description + ")"
 	}
 	if len(hints) > 0 {
 		text += " [" + strings.Join(hints, "; ") + "]"
@@ -174,7 +173,4 @@ func (f *form) done(res elicit.Result) bool {
 	return true
 }
 
-func (f *form) dismiss(r *REPL) {
-	r.println("(no input left to answer with; dismissed)")
-	f.done(elicit.Result{Action: elicit.Cancel})
-}
+func (f *form) cancel() { f.done(elicit.Result{Action: elicit.Cancel}) }

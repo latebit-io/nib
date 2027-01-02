@@ -168,10 +168,10 @@ func trySend(ctx context.Context, ch chan<- StreamEvent, evt StreamEvent) bool {
 func openStream(client *http.Client, req *http.Request, provider string, auth Auth) (*http.Response, error) {
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%s: http request: %w", provider, err)
+		return nil, keysOf(req).hide(fmt.Errorf("%s: http request: %w", provider, err))
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, handleErrorStatus(provider, auth, resp)
+		return nil, keysOf(req).hide(handleErrorStatus(provider, auth, resp))
 	}
 	return resp, nil
 }
@@ -202,6 +202,9 @@ func handleErrorStatus(provider string, auth Auth, resp *http.Response) error {
 // maxErrorDetailBytes caps each provider-supplied text in an error.
 const maxErrorDetailBytes = 256
 
+// cutMark ends a text cut to maxErrorDetailBytes.
+const cutMark = "…"
+
 // errorDetail extracts the message from a provider error body.
 func errorDetail(body []byte) string {
 	var env struct {
@@ -214,7 +217,7 @@ func errorDetail(body []byte) string {
 		}
 		var msg string
 		if json.Unmarshal(env.Error, &msg) == nil && msg != "" {
-			return msg
+			return oneLine(msg)
 		}
 		return "(json error body without message)"
 	}
@@ -231,7 +234,7 @@ func oneLine(s string) string {
 	for cut > 0 && !utf8.RuneStart(s[cut]) {
 		cut--
 	}
-	return s[:cut] + "…"
+	return s[:cut] + cutMark
 }
 
 // apiError is the OpenAI-style error object providers stream.
@@ -292,13 +295,16 @@ func authFailure(provider string, auth Auth, statusCode int, body []byte) error 
 	return parseAuthError(provider, statusCode, body)
 }
 
+// sseReader sends body's events on ch, without keys in errors.
+type sseReader func(ctx context.Context, body io.ReadCloser, ch chan<- StreamEvent, keys sentKeys)
+
 // startSSEReader runs read on a goroutine, returning its channel.
-func startSSEReader(ctx context.Context, resp *http.Response, read func(ctx context.Context, body io.ReadCloser, ch chan<- StreamEvent)) <-chan StreamEvent {
+func startSSEReader(ctx context.Context, req *http.Request, resp *http.Response, read sseReader) <-chan StreamEvent {
 	ch := make(chan StreamEvent, 16)
 	go func() {
 		defer func() { _ = resp.Body.Close() }() // close error dropped
 		defer close(ch)
-		read(ctx, resp.Body, ch)
+		read(ctx, resp.Body, ch, keysOf(req))
 	}()
 	return ch
 }
@@ -306,8 +312,8 @@ func startSSEReader(ctx context.Context, resp *http.Response, read func(ctx cont
 // errStreamEnded reports a stream ending before its terminal event.
 var errStreamEnded = errors.New("stream ended before completion")
 
-// scanSSE assembles SSE events from body and feeds onEvent.
-func scanSSE(ctx context.Context, body io.ReadCloser, ch chan<- StreamEvent, provider string, onEvent func(eventType, data string) (stop bool, err error), terminal func() StreamEvent) {
+// scanSSE feeds body's events to onEvent, hiding keys in errors.
+func scanSSE(ctx context.Context, body io.ReadCloser, ch chan<- StreamEvent, provider string, keys sentKeys, onEvent func(eventType, data string) (stop bool, err error), terminal func() StreamEvent) {
 	scanner := bufio.NewScanner(body)
 	scanner.Buffer(make([]byte, 0, 64*1024), sseMaxLineBytes)
 
@@ -343,7 +349,7 @@ func scanSSE(ctx context.Context, body io.ReadCloser, ch chan<- StreamEvent, pro
 			} else {
 				err = fmt.Errorf("%s: %w", provider, err)
 			}
-			trySend(ctx, ch, StreamEvent{Done: true, Err: err})
+			trySend(ctx, ch, StreamEvent{Done: true, Err: keys.hide(err)})
 			return true
 		}
 		return stop
@@ -383,7 +389,7 @@ func scanSSE(ctx context.Context, body io.ReadCloser, ch chan<- StreamEvent, pro
 	}
 	if err := scanner.Err(); err != nil {
 		if ctx.Err() == nil {
-			trySend(ctx, ch, StreamEvent{Done: true, Err: fmt.Errorf("%s: read stream: %w", provider, err)})
+			trySend(ctx, ch, StreamEvent{Done: true, Err: keys.hide(fmt.Errorf("%s: read stream: %w", provider, err))})
 		}
 		return
 	}

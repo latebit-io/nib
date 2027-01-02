@@ -1,0 +1,22 @@
+/// The port between a run and whoever watches it.
+namespace nib
+
+/// Hears of a run's progress and approves its commands.
+pub service Frontend {
+    /// The next piece of the answer.
+    fn text(piece: str);
+    /// A tool call that is about to run.
+    fn calling(name: str, arguments: str);
+    /// The tool call that ran last failed.
+    fn failed(name: str);
+    /// Waits for the person's answer; cancellation answers no.
+    fn approve(question: ShellQuestion) -> bool;
+}
+
+/// Shows nothing and approves nothing.
+pub layer Frontend.Silent: Frontend {
+    fn text(_piece: str) {}
+    fn calling(_name: str, _arguments: str) {}
+    fn failed(_name: str) {}
+    fn approve(_question: ShellQuestion) -> bool { false }
+}

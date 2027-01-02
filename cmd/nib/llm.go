@@ -8,7 +8,6 @@ import (
 	"maps"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/latebit-io/nib/ai/llmconfig"
@@ -41,11 +40,11 @@ func runLLM(args []string) error {
 func trustLLM(root string, in io.Reader, out io.Writer, terminal bool) error {
 	_, err := llmconfig.TrustProject(root, func(cfg *llmconfig.Config) error {
 		var b strings.Builder
-		fmt.Fprintf(&b, ".project/llm.json in %s sets:\n", strconv.Quote(root))
+		fmt.Fprintf(&b, ".project/llm.json in %s sets:\n", quote(root))
 		set := 0
 		for _, name := range slices.Sorted(maps.Keys(cfg.Profiles)) {
 			if route := routing(cfg.Profiles[name]); route != "" {
-				fmt.Fprintf(&b, "  %s: %s\n", strconv.Quote(name), route)
+				fmt.Fprintf(&b, "  %s: %s\n", quote(name), route)
 				set++
 			}
 		}
@@ -74,7 +73,7 @@ func trustLLM(root string, in io.Reader, out io.Writer, terminal bool) error {
 	if err != nil {
 		return setupErr("%v", err)
 	}
-	if _, err := fmt.Fprintf(out, "Trusted .project/llm.json in %s. A changed file must be trusted again.\n", strconv.Quote(root)); err != nil {
+	if _, err := fmt.Fprintf(out, "Trusted .project/llm.json in %s. A changed file must be trusted again.\n", quote(root)); err != nil {
 		return setupErr("trusted, but: %v", err)
 	}
 	return nil
@@ -87,7 +86,7 @@ func routing(p llmconfig.Profile) string {
 		{"address ", p.BaseURL}, {"key from ", p.APIKeyEnv}, {"sign-in ", p.OAuthProvider}, {"api ", p.API},
 	} {
 		if f.value != "" {
-			set = append(set, f.label+strconv.Quote(f.value))
+			set = append(set, f.label+quote(f.value))
 		}
 	}
 	return strings.Join(set, ", ")

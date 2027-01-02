@@ -1,0 +1,231 @@
+/// nib: a coding agent in one binary.
+namespace nib
+
+const MAX_MESSAGE_BYTES: u64 = 10_485_760
+const MAX_ROOTS_BYTES: u64 = 10_485_760
+
+/// A setup mistake; the program ends with status 2.
+priv struct SetupError { why: str }
+
+/// Opens a session, or answers one message with -m.
+@derive(cli.Command)
+@cli.Command(name: "nib-blood")
+priv struct Flags {
+    @cli.Command(short: "m", long: "message", value_name: "TEXT", allow_hyphen_values: true, last_wins: true, help: "Answers this message instead of opening a session; - reads it from standard input")
+    message: Option<str>,
+    @cli.Command(value_name: "FORMAT", last_wins: true, help: "With -m, what to print: text (the default) or json (success, summary, errors)")
+    output: Option<str>,
+    @cli.Command(value_name: "DIR", allow_hyphen_values: true, last_wins: true, help: "The project to work in (default: the current directory)")
+    root: Option<str>,
+    @cli.Command(help: "Starts the session in approve mode: asks before each command")
+    approve: bool,
+}
+
+/// Exit status: 0 done, 1 failed, 2 bad usage.
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Signals, std.sys.Dns, std.sys.Random, std.sys.TlsRoots } {
+    let args = std.os.args()
+    if args.len() == 2 && args[0] == LOOKUP_FLAG {
+        return print_addresses(args[1])
+    }
+    try {
+        let flags = cli.parse<Flags>(long_flags(args))?
+        let as_json = wants_json(flags)?
+        let dir = flags.root ?? ""
+        let project = Project.at(project_root(if dir.is_empty() { "." } else { dir })?)?
+        let message = message_from(flags.message ?? "")?
+        let at = Endpoint {
+            url: check_endpoint(setting("LLM_BASE_URL")?)?,
+            key: setting("LLM_API_KEY")?,
+            model: setting("LLM_MODEL")?,
+        }
+        check_key(at)?
+        let roots = if std.text.ascii_lower_str(at.url).starts_with("https:") { extra_roots()? } else { "" }
+        let program = std.sys.Process.self_path()?
+        let report = provide { std.tasks.PoolTasks, http.tls.Live, ChildLookup(program), FileRoots(roots), Terminal } {
+            if message.is_empty() {
+                run_session(at, project, flags.approve)?
+                return 0
+            }
+            run_until_signal(at, project, message)?
+        }
+        print_report(report, as_json)?
+        if report.success {
+            return 0
+        }
+        let first = report.errors.get_cloned(0) ?? "failed"
+        complain("agent completed with errors: $first")
+        1
+    } catch {
+        SetupError { why } | ModelError { why } => { complain(why); 2 },
+        regex.Refused { why, .. } => { complain("compile the shell guard: $why"); 2 },
+        std.sys.IoError { path, kind } => { complain("$path: ${kind.message()}"); 1 },
+        usage => cli.report(usage),
+    }
+}
+
+/// Reports why the program fails, made [[visible]].
+priv fn complain(why: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("error: ${visible(why)}")
+}
+
+/// Rewrites Go flag forms (-root x, -m=x) as long flags.
+fn long_flags(args: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let approve = false
+    let at: u64 = 0
+    while at < args.len() {
+        let arg = args[at].clone()
+        at += 1
+        let bare = arg.strip_prefix("--") ?? arg.strip_prefix("-") ?? ""
+        let end = bare.find("=") ?? bare.len()
+        if bare[..end] == "approve" {
+            match if end < bare.len() { bare[end + 1..].clone() } else { "true" } {
+                "1" | "t" | "T" | "true" | "TRUE" | "True" => approve = true,
+                "0" | "f" | "F" | "false" | "FALSE" | "False" => approve = false,
+                _ => out.push("--$bare"),
+            }
+            continue
+        }
+        let long = match "${bare[..end]}" {
+            "m" | "message" => "--message",
+            "output" => "--output",
+            "root" => "--root",
+            _ => {
+                // A joined short flag, such as -mx, stays unknown.
+                out.push(if arg.starts_with("-m") || arg.starts_with("-h") && arg.len() > 2 { "-$arg" } else { arg })
+                continue
+            },
+        }
+        if end < bare.len() {
+            out.push("$long=${bare[end + 1..]}")
+        } else if at < args.len() {
+            out.push("$long=${args[at]}")
+            at += 1
+        } else {
+            out.push(long)
+        }
+    }
+    // Keeps a flag that lacks its value last.
+    let all: Vec<str> = if approve { ["--approve"] } else { [] }
+    all.append_move(move out)
+    all
+}
+
+/// Runs `message` until it ends or a signal cancels it.
+priv fn run_until_signal(at: Endpoint, project: Project, message: str) -> Report
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Signals, std.tasks.Tasks, http.Tls, http.HostLookup }
+    fails { std.sys.IoError } {
+    let watcher = std.sys.Signals.open([.Int, .Term, .Hup])?
+    // Drops the error of a failed close.
+    defer (try std.sys.Signals.close(move watcher))
+    let .Some(fd) = std.sys.Signals.poll_fd(watcher) else {
+        fail std.sys.io(.Invalid, "signals")
+    }
+    scope {
+        let run = std.tasks.scope_token()
+        let watch = fork { cancel_on_signal(fd, run)? }
+        let report = run_message(at, project, message, run)
+        run.cancel()
+        match std.tasks.Task.join(move watch) {
+            .Ok(_) => report,
+            .Err(e) => Report { success: false, summary: report.summary, errors: ["watch for signals: ${e.kind.message()}"] },
+        }
+    }
+}
+
+priv fn wants_json(flags: Flags) -> bool fails { SetupError } {
+    let output = flags.output ?? ""
+    if !(["", "text", "json"].any { known => known == output }) {
+        fail SetupError { why: "--output ${std.text.fmt_quoted(output)}: want text or json" }
+    }
+    let is_session = (flags.message ?? "").is_empty()
+    if is_session && !output.is_empty() {
+        fail SetupError { why: "--output needs -m: only a single run prints a result" }
+    }
+    if flags.approve && !is_session {
+        fail SetupError { why: "--approve needs a session: a single run has nobody to ask" }
+    }
+    output == "json"
+}
+
+/// Returns environment variable `name`; fails when unset or empty.
+priv fn setting(name: str) -> str needs { std.sys.Env } fails { SetupError } {
+    let .Some(value) = std.sys.Env.var_non_empty(name) else {
+        fail SetupError { why: "$name is not set" }
+    }
+    value
+}
+
+/// Trusts the certificates in `pem`, or the system's, read once.
+layer FileRoots(pem: str): std.sys.TlsRoots needs { std.sys.TlsRoots } {
+    let system: std.sync.Shared<std.sync.Mutex<Option<std.sys.RootSource>>> = std.sync.Shared.new_mutex<Option<std.sys.RootSource>>(.None)
+
+    fn system_roots() -> std.sys.RootSource fails { std.sys.IoError } {
+        if !pem.is_empty() {
+            return std.sys.RootSource.Pem { bytes: std.text.into_bytes(pem.clone()) }
+        }
+        std.sync.Shared.with_mutex(system) { mut kept =>
+            if kept is .Some(roots) {
+                roots.clone()
+            } else {
+                let roots = std.sys.TlsRoots.system_roots()?
+                kept = .Some(roots.clone())
+                roots
+            }
+        }
+    }
+}
+
+/// Returns the text of the file SSL_CERT_FILE names, else "".
+priv fn extra_roots() -> str needs { std.sys.Env, std.sys.Fs } fails { SetupError } {
+    let .Some(path) = std.sys.Env.var_non_empty("SSL_CERT_FILE") else { return "" }
+    let text = try { std.sys.Fs.read_regular_bounded(path, MAX_ROOTS_BYTES)?.into_str_lossy() } catch {
+        e => fail SetupError { why: "read SSL_CERT_FILE: $path: ${e.kind.message()}" },
+    }
+    if !text.contains("-----BEGIN CERTIFICATE-----") {
+        fail SetupError { why: "SSL_CERT_FILE: $path holds no certificate" }
+    }
+    text
+}
+
+/// Returns `dir` absolute, with its links resolved.
+priv fn project_root(dir: str) -> str needs { std.sys.Fs } fails { SetupError } {
+    let root = try { std.path.resolve(dir)? } catch {
+        e => fail SetupError { why: "resolve root: $dir: ${e.kind.message()}" },
+    }
+    let stat = try { std.sys.Fs.lstat(root)? } catch {
+        e => fail SetupError { why: "resolve root: $dir: ${e.kind.message()}" },
+    }
+    if !(stat.kind is .Dir) {
+        fail SetupError { why: "resolve root: $dir is not a directory" }
+    }
+    root
+}
+
+/// Returns `message`; "-" reads it from standard input.
+priv fn message_from(message: str) -> str needs { std.sys.Stdio } fails { SetupError, std.sys.IoError } {
+    if message != "-" {
+        return message.clone()
+    }
+    let data = std.sys.Stdio.read_all_bytes(MAX_MESSAGE_BYTES + 1)?
+    if data.len() > MAX_MESSAGE_BYTES {
+        fail SetupError { why: "the message on stdin is over $MAX_MESSAGE_BYTES bytes" }
+    }
+    let text = data.into_str_lossy().trim()
+    if text.is_empty() {
+        fail SetupError { why: "no message on stdin" }
+    }
+    text
+}
+
+/// Prints the report as JSON, or its summary alone.
+priv fn print_report(report: Report, as_json: bool) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if as_json {
+        let json = std.json.encode(report)
+        // Falls back to one line.
+        std.sys.Stdio.write_out("${std.json.format_pretty(json) ?? json}\n")?
+    } else if !report.summary.is_empty() {
+        let end = std.text.rskip_bytes(report.summary, report.summary.len(), { b => b == '\n' })
+        std.sys.Stdio.write_out("${visible(report.summary[..end])}\n")?
+    }
+}

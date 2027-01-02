@@ -1,0 +1,46 @@
+/// The file reader's window and its fence.
+namespace nib
+
+test "a window numbers lines and says what is left" {
+    assert window("f", "a\nb\nc\n", 2, 1)? == "     2\tb\n[1 more lines; continue with offset 3]\n"
+    assert window("f", "a\nb", 1, 9)? == "     1\ta\n     2\tb\n"
+    assert window("f", "", 1, 9)? == "The file is empty."
+}
+
+test "a window past the end fails" {
+    let why = try { window("f", "a\n", 2, 1)? } catch { ReadError { why } => why }
+    assert why == "f has 1 lines; offset 2 is past the end"
+}
+
+test "a long line goes out alone" {
+    let long = std.text.from_utf8(Vec.filled<u8>(MAX_REPLY_BYTES + 1, 'x'))?
+    let out = window("f", "$long\nnext\n", 1, 9)?
+    assert out.ends_with("x\n[1 more lines; continue with offset 2]\n")
+}
+
+test "a sibling with the root's name as prefix is outside" {
+    assert is_within("/p", "/p/a")
+    assert is_within("/p", "/p")
+    assert !is_within("/p", "/pq/a")
+    assert is_within("/", "/etc")
+}
+
+test "links are followed inside the project only" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("nib")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let top = std.path.resolve(dir.path())?
+        let root = "$top/project"
+        std.sys.Fs.make_dir_all("$root/sub")?
+        std.sys.write_text("$top/secret", "secret")?
+        std.sys.write_text("$root/a", "inside")?
+        std.sys.Fs.symlink("../secret", "$root/out")?
+        std.sys.Fs.symlink("..", "$root/up")?
+        std.sys.Fs.symlink("../a", "$root/sub/in")?
+        assert load(root, "sub/in")? == "inside"
+        for path in ["out", "up/secret", "../secret", "$top/secret"] {
+            let why = try { load(root, path)? } catch { ReadError { why } => why }
+            std.test.assert_eq(path, why, "$path is outside the project")
+        }
+    }
+}

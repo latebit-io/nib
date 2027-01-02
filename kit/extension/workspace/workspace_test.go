@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -86,7 +87,20 @@ func TestPolicies(t *testing.T) {
 	if asked[0].Detail != "rm -rf build" || asked[0].Reason == "" {
 		t.Errorf("request = %+v, want the command and why it is risky", asked[0])
 	}
+	if run("4", `\n  rm -rf build\\ \n`); asked[len(asked)-1].Detail != `rm -rf build\ ` {
+		t.Errorf("request = %+v, want the escaped space kept", asked[len(asked)-1])
+	}
+	// Unicode spaces are part of the command's first word.
+	for i, space := range []string{"\\u000b", "\\u0085", "\\u00a0", "\\u2003"} {
+		before := len(asked)
+		if run(fmt.Sprint("s", i), space+"grep x; echo y"); len(asked) != before+1 {
+			t.Errorf("a command after %s ran without a question", space)
+		}
+	}
 	before := len(asked)
+	if blocked, _ := run("5", ` \t\n`); blocked || len(asked) != before {
+		t.Errorf("a blank command was asked about")
+	}
 	for tool, args := range map[string]string{"read_file": `{"path":"a"}`, "glob": `{"pattern":"*"}`, "bash": `{"command":"grep -r x ."}`} {
 		res, err := gate.Hooks().BeforeToolCall(context.Background(), kit.BeforeToolCallInput{CallID: tool, Name: tool, Args: args})
 		if err != nil || res.Block {

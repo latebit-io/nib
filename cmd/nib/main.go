@@ -11,6 +11,8 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -54,7 +56,7 @@ func main() {
 	if err == nil {
 		return
 	}
-	fmt.Fprintf(os.Stderr, "error: %v\n", err)
+	fmt.Fprintln(os.Stderr, failure(err))
 	if _, ok := errors.AsType[setupError](err); ok {
 		os.Exit(2)
 	}
@@ -245,9 +247,45 @@ func cancelOn(ctx context.Context, interrupt <-chan os.Signal) (startCtx context
 	})
 }
 
+// hidden reports a character that shows nothing or moves others.
+func hidden(c rune) bool {
+	return !unicode.IsPrint(c) || c == '\u2800' || c == '\U0001d159' ||
+		unicode.In(c, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
+}
+
+// padding matches spaces enough to push text out of view.
+var padding = regexp.MustCompile(` {8,}`)
+
+// quote is [strconv.Quote] with blank characters and padding escaped too.
+func quote(text string) string {
+	var b strings.Builder
+	for _, c := range strconv.Quote(text) {
+		if hidden(c) {
+			b.WriteString(strings.Trim(strconv.QuoteRuneToASCII(c), "'"))
+		} else {
+			b.WriteRune(c)
+		}
+	}
+	return padding.ReplaceAllStringFunc(b.String(), func(spaces string) string { return strings.Repeat(`\x20`, len(spaces)) })
+}
+
+// printable replaces text's unprintable characters and indents its later lines.
+func printable(text string) string {
+	text = strings.Map(func(c rune) rune {
+		if c != '\n' && hidden(c) {
+			return ' '
+		}
+		return c
+	}, text)
+	return strings.ReplaceAll(strings.TrimRight(text, "\n"), "\n", "\n  ")
+}
+
+// failure is the text that reports err on stderr.
+func failure(err error) string { return printable(fmt.Sprintf("error: %v", err)) }
+
 // warn reports a survivable problem on stderr and slog.
 func warn(what string, err error) {
-	fmt.Fprintf(os.Stderr, "warning: %s: %v\n", what, err)
+	fmt.Fprintln(os.Stderr, printable(fmt.Sprintf("warning: %s: %v", what, err)))
 	slog.Warn(what, "err", err)
 }
 
